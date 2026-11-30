@@ -11,7 +11,8 @@
     "nearMiss": 3,
     "unrelated": 2
   },
-  "command": "node --env-file=.env <temporary copy of scripts/evaluate-note-search.ts with maximum key limit set to 5 USD>",
+  "command": "node scripts/evaluate-note-search.ts --max-key-limit-usd=5",
+  "maxKeyLimitUsd": 5,
   "embeddings": "real OpenRouter embeddings",
   "hitAt3": {
     "hits": 20,

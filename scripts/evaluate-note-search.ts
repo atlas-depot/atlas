@@ -10,7 +10,12 @@ import {
 } from "../shared/embedding.ts";
 import { projectNotePassages } from "../server/passages.ts";
 
-import { scoreSearchResults, summarizeHitAt3 } from "./note-search-evaluation.ts";
+import {
+  isEvaluationKeyWithinLimit,
+  parseEvaluationOptions,
+  scoreSearchResults,
+  summarizeHitAt3,
+} from "./note-search-evaluation.ts";
 
 const fixtureSchema = z.strictObject({
   description: z.string(),
@@ -95,15 +100,14 @@ const configuration = {
   queryCounts,
 };
 const args = process.argv.slice(2);
-if (args.length === 1 && args[0] === "--check-fixture") {
+const options = parseEvaluationOptions(args);
+if (options.checkFixture) {
   console.log(JSON.stringify(configuration, null, 2));
-} else if (args.length === 0) {
-  await runLiveEvaluation();
 } else {
-  throw new Error("Usage: node scripts/evaluate-note-search.ts [--check-fixture]");
+  await runLiveEvaluation(options.maxKeyLimitUsd);
 }
 
-async function runLiveEvaluation() {
+async function runLiveEvaluation(maxKeyLimitUsd: number) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey)
     throw new Error(
@@ -114,14 +118,6 @@ async function runLiveEvaluation() {
   const maxRequests = Math.ceil(passages.length / 16) + Math.ceil(fixture.queries.length / 16);
   let requests = 0;
   const reportedCosts: Array<number | null> = [];
-  const keyBudgetSchema = z.object({
-    data: z.object({
-      limit: z.number().positive().max(1),
-      limit_remaining: z.number().positive(),
-      limit_reset: z.null(),
-      include_byok_in_limit: z.literal(true),
-    }),
-  });
   const embed = createNoteEmbedder({
     apiKey,
     fetch: async (input, init) => {
@@ -134,8 +130,10 @@ async function runLiveEvaluation() {
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-      if (!preflight.ok || !keyBudgetSchema.safeParse(await preflight.json()).success)
-        throw new Error("Evaluation requires a non-resetting key capped at $1, including BYOK.");
+      if (!preflight.ok || !isEvaluationKeyWithinLimit(await preflight.json(), maxKeyLimitUsd))
+        throw new Error(
+          `Evaluation requires a non-resetting key capped at $${maxKeyLimitUsd}, including BYOK.`,
+        );
       requests += 1;
       const response = await fetch(input, { ...init, redirect: "error" });
       const usage = z
@@ -181,7 +179,8 @@ async function runLiveEvaluation() {
     JSON.stringify(
       {
         ...configuration,
-        command: "node scripts/evaluate-note-search.ts",
+        command: ["node scripts/evaluate-note-search.ts", ...args].join(" "),
+        maxKeyLimitUsd,
         embeddings: "real OpenRouter embeddings",
         hitAt3: summarizeHitAt3(factual.map(({ expectedRank }) => expectedRank)),
         misses: factual.filter(({ expectedRank }) => expectedRank === null || expectedRank > 3),
