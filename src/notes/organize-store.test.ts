@@ -43,21 +43,22 @@ describe("organize REST client", () => {
 
   it("starts standalone and instructed runs via POST /api/organize-runs", async () => {
     const started = { runId, status: "accepted" };
-    const key = "f0a10b01-4b98-4d4a-aabb-000000000099";
+    const requestKey = "f0a10b01-4b98-4d4a-aabb-000000000099";
+    const noteKey = "f0a10b01-4b98-4d4a-aabb-000000000098";
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json(started, { status: 202 }))
       .mockResolvedValueOnce(Response.json(started, { status: 202 }));
     const client = createOrganizeClient(request);
 
-    expect(await client.startRun({ kind: "request", text: "  Create a checklist\n" }, key)).toEqual(
-      started,
-    );
+    expect(
+      await client.startRun({ kind: "request", text: "  Create a checklist\n" }, requestKey),
+    ).toEqual(started);
     const [reqUrl, reqInit] = request.mock.calls[0];
     expect(reqUrl).toBe("/api/organize-runs");
     expect(reqInit?.method).toBe("POST");
     const reqHeaders = new Headers(reqInit?.headers);
-    expect(reqHeaders.get("Idempotency-Key")).toBe(key);
+    expect(reqHeaders.get("Idempotency-Key")).toBe(requestKey);
     expect(reqHeaders.get("If-Match")).toBeNull();
     if (typeof reqInit?.body !== "string") throw new Error("Expected JSON request body");
     expect(JSON.parse(reqInit.body)).toEqual({
@@ -68,14 +69,14 @@ describe("organize REST client", () => {
     expect(
       await client.startRun(
         { kind: "note", noteId, instruction: "Add objective and open questions" },
-        key,
+        noteKey,
         '"note-v4"',
       ),
     ).toEqual(started);
     const [noteUrl, noteInit] = request.mock.calls[1];
     expect(noteUrl).toBe("/api/organize-runs");
     const noteHeaders = new Headers(noteInit?.headers);
-    expect(noteHeaders.get("Idempotency-Key")).toBe(key);
+    expect(noteHeaders.get("Idempotency-Key")).toBe(noteKey);
     expect(noteHeaders.get("If-Match")).toBe('"note-v4"');
     if (typeof noteInit?.body !== "string") throw new Error("Expected JSON note run body");
     expect(JSON.parse(noteInit.body)).toEqual({

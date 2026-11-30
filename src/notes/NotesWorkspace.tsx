@@ -249,6 +249,7 @@ export function NotesWorkspace({
   const unavailableLinkRef = useRef<HTMLElement>(null);
   const pendingSummaryReads = useRef(new Map<string, Promise<NoteSummary | null>>());
   const privateCacheEpoch = useRef(0);
+  const originalRequestId = useRef(0);
   const savedNoteIdRef = useRef<string | null>(null);
   useEffect(() => {
     savedNoteIdRef.current = saved?.note.id ?? null;
@@ -312,6 +313,7 @@ export function NotesWorkspace({
     setUnavailableSourceTarget(null);
     setUnavailableLinkNotice(null);
     setCopyLinkNotice(null);
+    originalRequestId.current += 1;
     setOriginalInspectOpen(false);
     setOriginalInspect(null);
     setOriginalLoading(false);
@@ -332,6 +334,7 @@ export function NotesWorkspace({
       setComparison(null);
       setUnavailableLinkNotice(null);
       setCopyLinkNotice(null);
+      originalRequestId.current += 1;
       setOriginalInspectOpen(false);
       setOriginalInspect(null);
       setOriginalLoading(false);
@@ -869,11 +872,17 @@ export function NotesWorkspace({
   async function loadOriginalForNote(noteId: string) {
     if (!requestsEnabled || blocked || originalLoading) return;
     const epoch = privateCacheEpoch.current;
+    const reqId = ++originalRequestId.current;
     setOriginalLoading(true);
     setOriginalError(null);
     try {
       const snapshot = await store.read(noteId, { includeOriginal: true });
-      if (epoch !== privateCacheEpoch.current || savedNoteIdRef.current !== noteId) return;
+      if (
+        reqId !== originalRequestId.current ||
+        epoch !== privateCacheEpoch.current ||
+        savedNoteIdRef.current !== noteId
+      )
+        return;
       setOriginalInspect({
         noteId: snapshot.note.id,
         original: snapshot.note.original,
@@ -881,7 +890,12 @@ export function NotesWorkspace({
       });
       setOriginalInspectOpen(true);
     } catch (error) {
-      if (epoch !== privateCacheEpoch.current || savedNoteIdRef.current !== noteId) return;
+      if (
+        reqId !== originalRequestId.current ||
+        epoch !== privateCacheEpoch.current ||
+        savedNoteIdRef.current !== noteId
+      )
+        return;
       const kind = classifyFailure(error);
       if (kind === "unauthenticated") {
         setLoadState("unauthenticated");
@@ -891,7 +905,13 @@ export function NotesWorkspace({
       setOriginalError("Could not load the original input. Try again.");
       setOriginalInspectOpen(true);
     } finally {
-      if (epoch === privateCacheEpoch.current) setOriginalLoading(false);
+      if (
+        reqId === originalRequestId.current &&
+        epoch === privateCacheEpoch.current &&
+        savedNoteIdRef.current === noteId
+      ) {
+        setOriginalLoading(false);
+      }
     }
   }
 
@@ -1512,6 +1532,7 @@ export function NotesWorkspace({
               source={saved}
               sourceDirty={dirty}
               hasEditorDraft={draft !== null}
+              selectionKey={editorKey}
               enabled={requestsEnabled && !blocked}
               canStart={
                 draft !== null &&

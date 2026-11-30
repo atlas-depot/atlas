@@ -10,7 +10,12 @@ const draftId = runId; // Handoff uses the run ID for the draft.
 const savedId = "00000000-0000-4000-8000-000000000004";
 const date = "2026-11-05T12:00:00.000Z";
 /** GET /api/notes rows carry no content; per-note routes return the full note. */
-const listRow = ({ content: _content, ...row }: Note) => row;
+const listRow = ({
+  content: _content,
+  original: _original,
+  generation: _generation,
+  ...row
+}: Note) => row;
 
 // Reproduce the hosted edge weakening ETags while compressing JSON responses.
 const compressedHeaders = (tag: string) => ({ ETag: `W/${tag}`, "Atlas-Revision": tag });
@@ -1543,9 +1548,20 @@ test("legacy draft displays unavailable metadata truthfully and recoverable fail
   await page.route("**/api/organize-work*", (route) =>
     route.fulfill({ json: { runs: [], drafts: [legacyDraft] } }),
   );
-  await page.route(`**/api/note-drafts/${legacyDraftId}*`, (route) =>
-    route.fulfill({ json: legacyDraft, headers: compressedHeaders(legacyDraft.etag) }),
-  );
+  let failFirstMetadataFetch = true;
+  await page.route(`**/api/note-drafts/${legacyDraftId}*`, (route) => {
+    if (
+      failFirstMetadataFetch &&
+      new URL(route.request().url()).searchParams.get("include") === "original"
+    ) {
+      failFirstMetadataFetch = false;
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: "SERVICE_UNAVAILABLE", message: "Temporary failure" } },
+      });
+    }
+    return route.fulfill({ json: legacyDraft, headers: compressedHeaders(legacyDraft.etag) });
+  });
   await page.route("**/api/organize-requests", (route) =>
     route.fulfill({
       json: { requests: [{ runId: failedReqId, expiresAt: "2099-11-06T12:00:00.000Z" }] },
@@ -1566,6 +1582,13 @@ test("legacy draft displays unavailable metadata truthfully and recoverable fail
   await expect(panel(page)).toContainText("Model-generated draft");
   const provenance = panel(page).getByLabel("Draft provenance");
   await expect(provenance).toContainText("Request");
+  // A transient metadata fetch failure is retryable and never mislabeled as a legacy draft.
+  await expect(provenance).toContainText("Could not load");
+  await expect(
+    panel(page).getByRole("region", { name: "Submitted original", exact: true }),
+  ).toContainText("Could not load the original input.");
+  await panel(page).getByRole("button", { name: "Retry loading original", exact: true }).click();
+  // Once a 200 OK omits original and generation, the legacy unavailable state displays truthfully.
   await expect(provenance).toContainText("Model unavailable");
   await expect(provenance).toContainText("Generation time unavailable");
   await expect(

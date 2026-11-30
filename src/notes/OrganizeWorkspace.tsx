@@ -23,6 +23,7 @@ export function OrganizeWorkspace({
   source,
   sourceDirty,
   hasEditorDraft = source !== null,
+  selectionKey,
   enabled,
   canStart,
   prepareSource,
@@ -34,6 +35,7 @@ export function OrganizeWorkspace({
   source: NoteSnapshot | null;
   sourceDirty: boolean;
   hasEditorDraft?: boolean;
+  selectionKey?: number;
   enabled: boolean;
   canStart: boolean;
   prepareSource: () => Promise<NoteSnapshot | undefined>;
@@ -68,12 +70,18 @@ export function OrganizeWorkspace({
   } | null>(null);
   const pendingRequestStart = useRef<{ key: string; text: string } | null>(null);
   const previousSourceId = useRef<string | null>(source?.note.id ?? null);
+  const previousSelectionKey = useRef<number | undefined>(selectionKey);
+  const sourceIdRef = useRef<string | null>(source?.note.id ?? null);
+  const requestTextRef = useRef(requestText);
   const requestInputRef = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
   useEffect(() => {
     enabledRef.current = enabled;
   }, [enabled]);
+  useEffect(() => {
+    requestTextRef.current = requestText;
+  }, [requestText]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -82,14 +90,18 @@ export function OrganizeWorkspace({
   }, []);
   useEffect(() => {
     const nextId = source?.note.id ?? null;
-    if (previousSourceId.current && nextId !== previousSourceId.current) {
+    sourceIdRef.current = nextId;
+    const selectionChanged =
+      selectionKey !== undefined && selectionKey !== previousSelectionKey.current;
+    if (selectionChanged || (previousSourceId.current && nextId !== previousSourceId.current)) {
       setInstruction("");
-    }
-    if (nextId !== previousSourceId.current) {
       pendingNoteStart.current = null;
-      previousSourceId.current = nextId;
+    } else if (nextId !== previousSourceId.current) {
+      pendingNoteStart.current = null;
     }
-  }, [source?.note.id]);
+    previousSourceId.current = nextId;
+    previousSelectionKey.current = selectionKey;
+  }, [source?.note.id, selectionKey]);
 
   const refreshRecoverableRequests = useCallback(async () => {
     if (!enabledRef.current || !client.listRecoverableRequests) return;
@@ -284,12 +296,17 @@ export function OrganizeWorkspace({
 
   async function restoreFailedRequest(runId: string) {
     if (!enabled || restoringRunId !== null) return;
+    const textBeforeRestore = requestTextRef.current;
     setRestoringRunId(runId);
     setFailure(null);
     setNotice(null);
     try {
       const recovered = await client.recoverRequest(runId);
       if (!alive.current) return;
+      if (requestTextRef.current !== textBeforeRestore) {
+        setNotice("Kept the request text you typed while restoring.");
+        return;
+      }
       pendingRequestStart.current = null;
       setRequestText(recovered.text);
       setRequestComposerPreference(true);
@@ -311,7 +328,11 @@ export function OrganizeWorkspace({
       if (savedInput?.kind === "request") {
         setRequestText((current) => (current.trim().length === 0 ? savedInput.text : current));
         setRequestComposerPreference(true);
-      } else if (savedInput?.kind === "note" && savedInput.instruction) {
+      } else if (
+        savedInput?.kind === "note" &&
+        savedInput.instruction &&
+        sourceIdRef.current === savedInput.noteId
+      ) {
         setInstruction((current) =>
           current.trim().length === 0 ? (savedInput.instruction ?? "") : current,
         );
@@ -427,7 +448,7 @@ export function OrganizeWorkspace({
               id="organize-request-input"
               rows={4}
               value={requestText}
-              disabled={!enabled || !loaded || starting}
+              disabled={!enabled || !loaded || starting || restoringRunId !== null}
               placeholder="Create a note from an instruction or paste rough text..."
               onChange={(event) => {
                 pendingRequestStart.current = null;
@@ -496,10 +517,15 @@ export function OrganizeWorkspace({
       {runs.map((run) => {
         const savedInput = runInputs[run.runId];
         const canRetryNote =
-          run.noteId !== null && source?.note.id === run.noteId && canStart && !starting;
+          run.noteId !== null &&
+          source?.note.id === run.noteId &&
+          canStart &&
+          !starting &&
+          !instructionTooLong;
         const canRetryRequest =
           run.noteId === null &&
           !starting &&
+          !requestTooLong &&
           (savedInput?.kind === "request" || requestText.trim().length > 0);
         const clearRunInput = (runId: string) =>
           setRunInputs((current) => {
@@ -621,7 +647,7 @@ function RunPanel({
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const enrichDraft = async (draft: NoteDraft): Promise<NoteDraft> => {
-      if (draft.original !== undefined || draft.generation !== undefined) return draft;
+      if (draft.original !== undefined && draft.generation !== undefined) return draft;
       try {
         return await client.readDraft(draft.id, { includeOriginal: true });
       } catch {

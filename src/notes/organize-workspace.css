@@ -501,23 +501,6 @@
     flex: 11 1 0;
   }
 }
-@media (min-width: 1440px) {
-  .ai-draft-comparison {
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 1.25rem;
-  }
-  .ai-draft-comparison > .ai-draft-original-pane + .ai-draft-editor-pane {
-    margin-top: 0;
-  }
-  .ai-draft-comparison > .ai-draft-original-pane {
-    flex: 9 1 0;
-  }
-  .ai-draft-comparison > .ai-draft-editor-pane {
-    flex: 11 1 0;
-  }
-}
 
 .note-editor-plane {
   min-width: 0;

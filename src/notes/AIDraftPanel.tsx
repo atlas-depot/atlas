@@ -57,9 +57,10 @@ export function AIDraftPanel({
   onCheckNotes: () => Promise<void>;
 }) {
   const [remote, setRemote] = useState(initial);
-  const [metadataState, setMetadataState] = useState<"loading" | "ready">(
-    initial.original !== undefined || initial.generation !== undefined ? "ready" : "loading",
+  const [metadataState, setMetadataState] = useState<"loading" | "ready" | "error">(
+    initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
   );
+  const [metadataAttempt, setMetadataAttempt] = useState(0);
   const [mobileView, setMobileView] = useState<"draft" | "original">("draft");
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
@@ -81,7 +82,7 @@ export function AIDraftPanel({
   const editorValidity = useRef(true);
   const alive = useRef(true);
   const metadataFetched = useRef(
-    initial.original !== undefined || initial.generation !== undefined,
+    initial.original !== undefined && initial.generation !== undefined,
   );
   const mobileScroll = useRef<{ draft: number | null; original: number | null }>({
     draft: null,
@@ -127,8 +128,7 @@ export function AIDraftPanel({
     if (!enabled) return;
     if (
       metadataFetched.current ||
-      latest.current.original !== undefined ||
-      latest.current.generation !== undefined
+      (latest.current.original !== undefined && latest.current.generation !== undefined)
     ) {
       metadataFetched.current = true;
       setMetadataState("ready");
@@ -145,21 +145,18 @@ export function AIDraftPanel({
           generation: value.generation ?? latest.current.generation,
         };
         latest.current = merged;
+        metadataFetched.current = true;
         setRemote(merged);
+        setMetadataState("ready");
       })
       .catch(() => {
-        // Legacy drafts or mocks without ?include=original keep the panel usable and truthful.
-      })
-      .finally(() => {
-        if (!cancelled && alive.current) {
-          metadataFetched.current = true;
-          setMetadataState("ready");
-        }
+        // Keep transient provenance retrieval failures distinct from confirmed legacy drafts.
+        if (!cancelled && alive.current) setMetadataState("error");
       });
     return () => {
       cancelled = true;
     };
-  }, [client, enabled, initial.id]);
+  }, [client, enabled, initial.id, metadataAttempt]);
 
   const persist = useCallback((): Promise<NoteDraft | undefined> => {
     if (flight.current) return flight.current;
@@ -388,7 +385,9 @@ export function AIDraftPanel({
     ? remote.generation.runtimeModelId
     : metadataState === "loading"
       ? "Loading..."
-      : "Model unavailable";
+      : metadataState === "error"
+        ? "Could not load"
+        : "Model unavailable";
 
   return (
     <section
@@ -460,6 +459,8 @@ export function AIDraftPanel({
               </time>
             ) : metadataState === "loading" ? (
               "Loading..."
+            ) : metadataState === "error" ? (
+              "Could not load"
             ) : (
               "Generation time unavailable"
             )}
@@ -558,6 +559,24 @@ export function AIDraftPanel({
             </div>
           ) : metadataState === "loading" ? (
             <p className="text-sm text-muted-foreground">Loading original input...</p>
+          ) : metadataState === "error" ? (
+            <div className="space-y-2">
+              <p role="note" className="text-sm text-muted-foreground">
+                Could not load the original input.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!enabled}
+                onClick={() => {
+                  setMetadataState("loading");
+                  setMetadataAttempt((value) => value + 1);
+                }}
+              >
+                Retry loading original
+              </Button>
+            </div>
           ) : (
             <p role="note" className="text-sm text-muted-foreground">
               Original input is unavailable for this legacy draft.
