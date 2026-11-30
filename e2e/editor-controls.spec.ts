@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { noteSchema, updateNoteSchema, type Note } from "../shared/notes.ts";
 import { type BlockNoteDocument } from "../shared/document.ts";
-import { toListRow } from "./notes-editor.ts";
+import { serveEmptyOrganizeWork, toListRow } from "./notes-editor.ts";
 
 const noteId = "fa100001-1234-4000-8000-000000000053";
 const text = (value: string) => [{ type: "text" as const, text: value, styles: {} }];
@@ -36,9 +36,7 @@ async function openDocument(page: Page, blocks: unknown[]) {
       },
     }),
   );
-  await page.route("**/api/organize-work", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
-  );
+  await serveEmptyOrganizeWork(page);
   await page.route("**/api/conversations*", (route) =>
     route.fulfill({ json: { conversations: [], nextCursor: null } }),
   );

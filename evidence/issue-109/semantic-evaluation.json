@@ -1,0 +1,783 @@
+{
+  "model": "qwen/qwen3-embedding-8b",
+  "dimensions": 1536,
+  "fingerprint": "{\"version\":1,\"model\":\"qwen/qwen3-embedding-8b\",\"dimensions\":1536,\"projection\":2,\"document\":\"plain-passage-text\",\"query\":\"Instruct: Given a question, retrieve personal notes that contain evidence to answer it.\\nQuery: <query>\"}",
+  "ranking": "cosine similarity over projected passages; ties in fixture note and passage order",
+  "fixtureSha256": "ac9c1c8084dc79a825243fbb420410cc0a2803ecfc4f5b7ac7cccd6cf32a9822",
+  "noteCount": 30,
+  "passageCount": 33,
+  "queryCounts": {
+    "factual": 20,
+    "nearMiss": 3,
+    "unrelated": 2
+  },
+  "command": "node scripts/evaluate-note-search.ts --max-key-limit-usd=5",
+  "maxKeyLimitUsd": 5,
+  "embeddings": "real OpenRouter embeddings",
+  "hitAt3": {
+    "hits": 20,
+    "total": 20,
+    "fraction": "20/20",
+    "percentage": 100
+  },
+  "misses": [],
+  "nearMiss": [
+    {
+      "query": "Perşembe bisiklet tamiri nerede?",
+      "kind": "near-miss",
+      "expected": [],
+      "expectedRank": null,
+      "top": [
+        {
+          "label": "C",
+          "ordinal": 0,
+          "score": 0.6455060848276726,
+          "rank": 1
+        },
+        {
+          "label": "D",
+          "ordinal": 0,
+          "score": 0.5919072205444639,
+          "rank": 2
+        },
+        {
+          "label": "U",
+          "ordinal": 0,
+          "score": 0.4872888384742023,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "What time will the projector be picked up from the media lab?",
+      "kind": "near-miss",
+      "expected": [],
+      "expectedRank": null,
+      "top": [
+        {
+          "label": "N",
+          "ordinal": 0,
+          "score": 0.7510090310759258,
+          "rank": 1
+        },
+        {
+          "label": "V",
+          "ordinal": 0,
+          "score": 0.48356383272655035,
+          "rank": 2
+        },
+        {
+          "label": "B",
+          "ordinal": 0,
+          "score": 0.42022575819507263,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Serginin bilet fiyatı kaç lira?",
+      "kind": "near-miss",
+      "expected": [],
+      "expectedRank": null,
+      "top": [
+        {
+          "label": "S",
+          "ordinal": 1,
+          "score": 0.5520767440510715,
+          "rank": 1
+        },
+        {
+          "label": "Q",
+          "ordinal": 0,
+          "score": 0.44298032007537125,
+          "rank": 2
+        },
+        {
+          "label": "K",
+          "ordinal": 0,
+          "score": 0.37712439130629427,
+          "rank": 3
+        }
+      ]
+    }
+  ],
+  "unrelated": [
+    {
+      "query": "What is the orbital period of Neptune?",
+      "kind": "unrelated",
+      "expected": [],
+      "expectedRank": null,
+      "top": [
+        {
+          "label": "P",
+          "ordinal": 0,
+          "score": 0.18199994352873022,
+          "rank": 1
+        },
+        {
+          "label": "F",
+          "ordinal": 0,
+          "score": 0.16974407933443994,
+          "rank": 2
+        },
+        {
+          "label": "S",
+          "ordinal": 0,
+          "score": 0.15165188312888503,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Antarktika’da hangi penguen türleri ürer?",
+      "kind": "unrelated",
+      "expected": [],
+      "expectedRank": null,
+      "top": [
+        {
+          "label": "Q",
+          "ordinal": 0,
+          "score": 0.25576690068385033,
+          "rank": 1
+        },
+        {
+          "label": "K",
+          "ordinal": 0,
+          "score": 0.20920960732749705,
+          "rank": 2
+        },
+        {
+          "label": "O",
+          "ordinal": 0,
+          "score": 0.196731305806984,
+          "rank": 3
+        }
+      ]
+    }
+  ],
+  "providerReportedInputTokens": 1338,
+  "requests": 5,
+  "providerReportedCostCredits": 0.000013379999999999999,
+  "factual": [
+    {
+      "query": "Perşembe görüşmesi nerede ve kaçta?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "A",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "A",
+          "ordinal": 0,
+          "score": 0.7225159092760222,
+          "rank": 1
+        },
+        {
+          "label": "I",
+          "ordinal": 1,
+          "score": 0.488632525879904,
+          "rank": 2
+        },
+        {
+          "label": "B",
+          "ordinal": 0,
+          "score": 0.4597550087518516,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Where is the Friday critique?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "B",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "B",
+          "ordinal": 0,
+          "score": 0.5456401879283411,
+          "rank": 1
+        },
+        {
+          "label": "H",
+          "ordinal": 0,
+          "score": 0.49729509375321335,
+          "rank": 2
+        },
+        {
+          "label": "I",
+          "ordinal": 1,
+          "score": 0.3704395793055125,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "When will the punctured rear wheel be fixed?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "C",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "C",
+          "ordinal": 0,
+          "score": 0.694920338281716,
+          "rank": 1
+        },
+        {
+          "label": "D",
+          "ordinal": 0,
+          "score": 0.5616805597715496,
+          "rank": 2
+        },
+        {
+          "label": "AD",
+          "ordinal": 0,
+          "score": 0.5070914037029791,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Ön fren ne zaman değişti?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "D",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "D",
+          "ordinal": 0,
+          "score": 0.5248821072778375,
+          "rank": 1
+        },
+        {
+          "label": "J",
+          "ordinal": 0,
+          "score": 0.3705995580146764,
+          "rank": 2
+        },
+        {
+          "label": "C",
+          "ordinal": 0,
+          "score": 0.34349875467676144,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Kütüphane üyeliğini ne zaman yenilemeliyim?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "E",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "E",
+          "ordinal": 0,
+          "score": 0.8084301053284971,
+          "rank": 1
+        },
+        {
+          "label": "A",
+          "ordinal": 0,
+          "score": 0.49062512842841755,
+          "rank": 2
+        },
+        {
+          "label": "S",
+          "ordinal": 0,
+          "score": 0.3594215121908143,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "What is the November spending limit?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "F",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "F",
+          "ordinal": 0,
+          "score": 0.6399345362182961,
+          "rank": 1
+        },
+        {
+          "label": "AC",
+          "ordinal": 0,
+          "score": 0.41140309856515184,
+          "rank": 2
+        },
+        {
+          "label": "K",
+          "ordinal": 0,
+          "score": 0.32746441797776255,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Where is the accessibility review?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "I",
+          "ordinal": 1
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "I",
+          "ordinal": 1,
+          "score": 0.6908227678183263,
+          "rank": 1
+        },
+        {
+          "label": "B",
+          "ordinal": 0,
+          "score": 0.487588299361022,
+          "rank": 2
+        },
+        {
+          "label": "H",
+          "ordinal": 0,
+          "score": 0.4045862843621105,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "On what date will the backup power unit be inspected?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "J",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "J",
+          "ordinal": 0,
+          "score": 0.6921584183431612,
+          "rank": 1
+        },
+        {
+          "label": "I",
+          "ordinal": 0,
+          "score": 0.4306964466165857,
+          "rank": 2
+        },
+        {
+          "label": "AC",
+          "ordinal": 0,
+          "score": 0.3682045854551827,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Atölyenin aralık kirası kaç liraydı?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "K",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "K",
+          "ordinal": 0,
+          "score": 0.8326164867795163,
+          "rank": 1
+        },
+        {
+          "label": "F",
+          "ordinal": 0,
+          "score": 0.3902748883567693,
+          "rank": 2
+        },
+        {
+          "label": "AC",
+          "ordinal": 0,
+          "score": 0.38491907442692846,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Where should performers store their violin cases?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "L",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "L",
+          "ordinal": 0,
+          "score": 0.6244572818298292,
+          "rank": 1
+        },
+        {
+          "label": "W",
+          "ordinal": 0,
+          "score": 0.43411134855097455,
+          "rank": 2
+        },
+        {
+          "label": "Y",
+          "ordinal": 0,
+          "score": 0.3052562822400813,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "What temperature is required for firing the glaze?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "M",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "M",
+          "ordinal": 0,
+          "score": 0.5210550183902156,
+          "rank": 1
+        },
+        {
+          "label": "X",
+          "ordinal": 0,
+          "score": 0.5054202867131359,
+          "rank": 2
+        },
+        {
+          "label": "R",
+          "ordinal": 0,
+          "score": 0.3506790400877531,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Who is returning the borrowed projector?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "N",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "N",
+          "ordinal": 0,
+          "score": 0.7345234203735861,
+          "rank": 1
+        },
+        {
+          "label": "V",
+          "ordinal": 0,
+          "score": 0.3871315730837007,
+          "rank": 2
+        },
+        {
+          "label": "L",
+          "ordinal": 0,
+          "score": 0.3368802795264897,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Bahçede ekime hangi iki ürünle başlanacak?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "O",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "O",
+          "ordinal": 0,
+          "score": 0.7138253180633676,
+          "rank": 1
+        },
+        {
+          "label": "AB",
+          "ordinal": 0,
+          "score": 0.5488436171544622,
+          "rank": 2
+        },
+        {
+          "label": "C",
+          "ordinal": 0,
+          "score": 0.3106576769927532,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Which lab will receive water from the coast survey?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "P",
+          "ordinal": 1
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "P",
+          "ordinal": 1,
+          "score": 0.5998887658547087,
+          "rank": 1
+        },
+        {
+          "label": "Y",
+          "ordinal": 0,
+          "score": 0.5218323827158836,
+          "rank": 2
+        },
+        {
+          "label": "P",
+          "ordinal": 0,
+          "score": 0.4614601943162812,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "What is the assigned sleeper berth number?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "Q",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "Q",
+          "ordinal": 0,
+          "score": 0.4251267096021639,
+          "rank": 1
+        },
+        {
+          "label": "Y",
+          "ordinal": 0,
+          "score": 0.3491049416313162,
+          "rank": 2
+        },
+        {
+          "label": "P",
+          "ordinal": 0,
+          "score": 0.34177889321274985,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "Hasarlı sır siparişi için kaç avro iade edildi?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "R",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "R",
+          "ordinal": 0,
+          "score": 0.6593704048948471,
+          "rank": 1
+        },
+        {
+          "label": "S",
+          "ordinal": 1,
+          "score": 0.4941806361396476,
+          "rank": 2
+        },
+        {
+          "label": "K",
+          "ordinal": 0,
+          "score": 0.3771844147308911,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "How long will the photography exhibition stay open?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "S",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "S",
+          "ordinal": 0,
+          "score": 0.7077843143423617,
+          "rank": 1
+        },
+        {
+          "label": "Z",
+          "ordinal": 0,
+          "score": 0.6083113070524254,
+          "rank": 2
+        },
+        {
+          "label": "E",
+          "ordinal": 0,
+          "score": 0.33582381062134503,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "What paper size should the induction booklet use?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "T",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "T",
+          "ordinal": 0,
+          "score": 0.5711614882048934,
+          "rank": 1
+        },
+        {
+          "label": "V",
+          "ordinal": 0,
+          "score": 0.3566506498426593,
+          "rank": 2
+        },
+        {
+          "label": "W",
+          "ordinal": 0,
+          "score": 0.34676945233867223,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "İkinci su molası nerede verilecek?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "U",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "U",
+          "ordinal": 0,
+          "score": 0.7843193987757825,
+          "rank": 1
+        },
+        {
+          "label": "AA",
+          "ordinal": 0,
+          "score": 0.39098024701824186,
+          "rank": 2
+        },
+        {
+          "label": "C",
+          "ordinal": 0,
+          "score": 0.38603712016502734,
+          "rank": 3
+        }
+      ]
+    },
+    {
+      "query": "How many batteries does the portable audio recorder take?",
+      "kind": "factual",
+      "expected": [
+        {
+          "label": "V",
+          "ordinal": 0
+        }
+      ],
+      "expectedRank": 1,
+      "top": [
+        {
+          "label": "V",
+          "ordinal": 0,
+          "score": 0.7131464901105758,
+          "rank": 1
+        },
+        {
+          "label": "N",
+          "ordinal": 0,
+          "score": 0.3337453320728459,
+          "rank": 2
+        },
+        {
+          "label": "W",
+          "ordinal": 0,
+          "score": 0.3122168031020745,
+          "rank": 3
+        }
+      ]
+    }
+  ]
+}

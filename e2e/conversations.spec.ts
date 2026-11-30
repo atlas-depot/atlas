@@ -7,7 +7,7 @@ import type {
 } from "../shared/conversations.ts";
 import type { Note } from "../shared/notes.ts";
 import { formatConversationLabel } from "../src/notes/conversation-store.ts";
-import { serveNotes } from "./notes-editor.ts";
+import { serveEmptyOrganizeWork, serveNotes } from "./notes-editor.ts";
 
 const conversation: Conversation = {
   id: "ca100001-1234-4000-8000-000000000001",
@@ -85,9 +85,7 @@ async function setupChat(page: Page) {
       },
     }),
   );
-  await page.route("**/api/organize-work", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
-  );
+  await serveEmptyOrganizeWork(page);
   const api: {
     history: ConversationMessage[];
     activeTurn: ConversationRead["activeTurn"];

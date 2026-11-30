@@ -17,7 +17,9 @@ import { noteContentSchema, type UpdateNote } from "../../shared/notes";
 import { classifyFailure, sameContent } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
+import { formatNoteTimestamp } from "./note-metadata";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { NoteContentView } from "./NoteContentView";
 
 const Editor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
@@ -53,6 +55,11 @@ export function AIDraftPanel({
   onCheckNotes: () => Promise<void>;
 }) {
   const [remote, setRemote] = useState(initial);
+  const [metadataState, setMetadataState] = useState<"loading" | "ready" | "error">(
+    initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
+  );
+  const [metadataAttempt, setMetadataAttempt] = useState(0);
+  const [mobileView, setMobileView] = useState<"draft" | "original">("draft");
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
     content: initial.content,
@@ -72,6 +79,13 @@ export function AIDraftPanel({
   const enabledRef = useRef(enabled);
   const editorValidity = useRef(true);
   const alive = useRef(true);
+  const metadataFetched = useRef(
+    initial.original !== undefined && initial.generation !== undefined,
+  );
+  const mobileScroll = useRef<{ draft: number | null; original: number | null }>({
+    draft: null,
+    original: null,
+  });
   const flight = useRef<Promise<NoteDraft | undefined> | null>(null);
   const actionLock = useRef(false);
   const pendingSave = useRef<{ id: string; input: UpdateNote; etag: string } | null>(null);
@@ -98,9 +112,49 @@ export function AIDraftPanel({
   }, []);
 
   const accept = useCallback((value: NoteDraft) => {
-    latest.current = value;
-    if (alive.current) setRemote(value);
+    // PUT and default GET responses omit original/generation; retain already-loaded provenance.
+    const merged: NoteDraft = {
+      ...value,
+      original: value.original ?? latest.current.original,
+      generation: value.generation ?? latest.current.generation,
+    };
+    latest.current = merged;
+    if (alive.current) setRemote(merged);
   }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    if (
+      metadataFetched.current ||
+      (latest.current.original !== undefined && latest.current.generation !== undefined)
+    ) {
+      metadataFetched.current = true;
+      setMetadataState("ready");
+      return;
+    }
+    let cancelled = false;
+    void client
+      .readDraft(initial.id, { includeOriginal: true })
+      .then((value) => {
+        if (cancelled || !alive.current) return;
+        const merged: NoteDraft = {
+          ...latest.current,
+          original: value.original ?? latest.current.original,
+          generation: value.generation ?? latest.current.generation,
+        };
+        latest.current = merged;
+        metadataFetched.current = true;
+        setRemote(merged);
+        setMetadataState("ready");
+      })
+      .catch(() => {
+        // Keep transient provenance retrieval failures distinct from confirmed legacy drafts.
+        if (!cancelled && alive.current) setMetadataState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, enabled, initial.id, metadataAttempt]);
 
   const persist = useCallback((): Promise<NoteDraft | undefined> => {
     if (flight.current) return flight.current;
@@ -283,7 +337,12 @@ export function AIDraftPanel({
     setConfirm(null);
     actionLock.current = true;
     try {
-      const value = await client.readDraft(remote.id);
+      let value: NoteDraft;
+      try {
+        value = await client.readDraft(remote.id, { includeOriginal: true });
+      } catch {
+        value = await client.readDraft(remote.id);
+      }
       if (!alive.current) return;
       current.current = { title: value.title, content: value.content };
       setContent(current.current);
@@ -300,8 +359,34 @@ export function AIDraftPanel({
     }
   }
 
+  function switchMobileView(next: "draft" | "original") {
+    if (next === mobileView) return;
+    mobileScroll.current[mobileView] = window.scrollY;
+    setMobileView(next);
+    const savedScroll = mobileScroll.current[next];
+    if (savedScroll !== null) {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: savedScroll, behavior: "instant" });
+      });
+    }
+  }
+
   const disabled = !enabled || action !== null;
   const editingDisabled = disabled || savePending;
+  const sourceSummary =
+    remote.original?.kind === "note"
+      ? `${remote.original.title.trim() || "Untitled note"} (Revision ${remote.original.revision})`
+      : remote.source
+        ? `Saved note (Revision ${remote.source.revision})`
+        : "Request";
+  const modelLabel = remote.generation?.runtimeModelId
+    ? remote.generation.runtimeModelId
+    : metadataState === "loading"
+      ? "Loading..."
+      : metadataState === "error"
+        ? "Could not load"
+        : "Model unavailable";
+
   return (
     <section
       className="ai-draft-panel space-y-4"
@@ -314,19 +399,11 @@ export function AIDraftPanel({
         }
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">AI draft</h2>
-        <span role="status" className="text-sm text-muted-foreground">
-          {action === "save"
-            ? "Saving as a new note..."
-            : savePending
-              ? "Save not confirmed"
-              : saving
-                ? "Saving draft..."
-                : dirty
-                  ? "Draft changes not saved"
-                  : "Draft saved"}
-        </span>
+      <header className="ai-draft-heading">
+        <div>
+          <h2 className="ai-draft-title">AI draft</h2>
+          <p className="ai-draft-source">{sourceSummary}</p>
+        </div>
         <div className="flex flex-wrap gap-3">
           <Button
             disabled={disabled || !valid || error !== null}
@@ -349,10 +426,52 @@ export function AIDraftPanel({
           )}
         </div>
       </header>
-      <p className="text-sm text-muted-foreground">
-        {remote.source ? "Generated from your note." : "Generated from your request."} Review it
-        before saving. This draft expires {new Date(remote.expiresAt).toLocaleString()}.
-      </p>
+
+      <div className="ai-draft-meta">
+        <details>
+          <summary>Details</summary>
+          <dl aria-label="Draft provenance" className="ai-draft-provenance">
+            <div className="ai-draft-provenance-item">
+              <dt>Model</dt>
+              <dd>{modelLabel}</dd>
+            </div>
+            <div className="ai-draft-provenance-item">
+              <dt>Generated</dt>
+              <dd>
+                {remote.generation?.generatedAt ? (
+                  <time dateTime={remote.generation.generatedAt}>
+                    {formatNoteTimestamp(remote.generation.generatedAt)}
+                  </time>
+                ) : metadataState === "loading" ? (
+                  "Loading..."
+                ) : metadataState === "error" ? (
+                  "Could not load"
+                ) : (
+                  "Generation time unavailable"
+                )}
+              </dd>
+            </div>
+            <div className="ai-draft-provenance-item">
+              <dt>Expires</dt>
+              <dd>
+                <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
+              </dd>
+            </div>
+          </dl>
+        </details>
+        <span role="status" className="ai-draft-save-status">
+          {action === "save"
+            ? "Saving as a new note..."
+            : savePending
+              ? "Save not confirmed"
+              : saving
+                ? "Saving draft..."
+                : dirty
+                  ? "Draft changes not saved"
+                  : "Draft saved"}
+        </span>
+      </div>
+
       {remote.source?.deleted ? (
         <p role="note">
           The source note was deleted. You can still save this draft as a separate note.
@@ -392,29 +511,109 @@ export function AIDraftPanel({
           ) : null}
         </div>
       )}
-      <Label htmlFor={`draft-title-${initial.id}`}>Draft title</Label>
-      <Input
-        id={`draft-title-${initial.id}`}
-        value={content.title}
-        maxLength={256}
-        disabled={editingDisabled}
-        onChange={(event) => edit({ ...current.current, title: event.target.value })}
-      />
-      <Suspense fallback={<p>Opening draft editor...</p>}>
-        <Editor
-          importGeneratedMarkdown
-          key={editorKey}
-          initialContent={content.content}
-          disabled={editingDisabled}
-          onChange={(value) => edit({ ...current.current, content: value })}
-          onModeChange={setMode}
-          onValidityChange={reportEditorValidity}
-        />
-      </Suspense>
-      {mode === "source" && typeof content.content === "string" && (
-        <MarkdownPreview content={content.content} />
-      )}
-      {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
+
+      <div className="ai-draft-mobile-switcher" role="group" aria-label="Draft comparison view">
+        <Button
+          type="button"
+          variant={mobileView === "draft" ? "secondary" : "outline"}
+          aria-pressed={mobileView === "draft"}
+          onClick={() => switchMobileView("draft")}
+        >
+          Editable draft
+        </Button>
+        <Button
+          type="button"
+          variant={mobileView === "original" ? "secondary" : "outline"}
+          aria-pressed={mobileView === "original"}
+          onClick={() => switchMobileView("original")}
+        >
+          Original
+        </Button>
+      </div>
+
+      {/* Keep both panes mounted so switching views on mobile preserves edits and scroll position. */}
+      <div className="ai-draft-comparison" data-mobile-view={mobileView}>
+        <section aria-label="Submitted original" className="ai-draft-original-pane space-y-3">
+          <h3 className="ai-draft-pane-heading">Submitted original</h3>
+          {remote.original?.kind === "request" ? (
+            <pre className="ai-draft-original-text">{remote.original.text}</pre>
+          ) : remote.original?.kind === "note" ? (
+            <div className="space-y-3">
+              <p className="ai-draft-original-title">
+                <span>{remote.original.title.trim() || "Untitled note"}</span>{" "}
+                <span className="text-muted-foreground">(Revision {remote.original.revision})</span>
+              </p>
+              {remote.original.instruction && (
+                <div className="ai-draft-original-instruction space-y-1">
+                  <span className="ai-draft-meta-label">Instruction</span>
+                  <pre className="ai-draft-original-text">{remote.original.instruction}</pre>
+                </div>
+              )}
+              {typeof remote.original.content === "string" ? (
+                <pre className="ai-draft-original-text">{remote.original.content}</pre>
+              ) : (
+                <NoteContentView content={remote.original.content} />
+              )}
+            </div>
+          ) : metadataState === "loading" ? (
+            <p className="text-sm text-muted-foreground">Loading original input...</p>
+          ) : metadataState === "error" ? (
+            <div className="space-y-2">
+              <p role="note" className="text-sm text-muted-foreground">
+                Could not load the original input.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!enabled}
+                onClick={() => {
+                  setMetadataState("loading");
+                  setMetadataAttempt((value) => value + 1);
+                }}
+              >
+                Retry loading original
+              </Button>
+            </div>
+          ) : (
+            <p role="note" className="text-sm text-muted-foreground">
+              Original input is unavailable for this legacy draft.
+            </p>
+          )}
+        </section>
+
+        <div className="ai-draft-editor-pane space-y-3">
+          <h3 className="ai-draft-pane-heading">Editable draft</h3>
+          <div className="space-y-1.5">
+            <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
+              Draft title
+            </Label>
+            <Input
+              id={`draft-title-${initial.id}`}
+              value={content.title}
+              maxLength={256}
+              disabled={editingDisabled}
+              onChange={(event) => edit({ ...current.current, title: event.target.value })}
+            />
+          </div>
+          <Suspense fallback={<p>Opening draft editor...</p>}>
+            <Editor
+              importGeneratedMarkdown
+              key={editorKey}
+              initialContent={content.content}
+              disabled={editingDisabled}
+              onChange={(value) => edit({ ...current.current, content: value })}
+              onModeChange={setMode}
+              onValidityChange={reportEditorValidity}
+            />
+          </Suspense>
+          {mode === "source" && typeof content.content === "string" && (
+            <MarkdownPreview content={content.content} />
+          )}
+          {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
+        </div>
+      </div>
+
       {remote.sources.length > 0 && (
         <div className="space-y-2">
           <h3 className="font-medium">Sources</h3>
@@ -454,7 +653,9 @@ export function AIDraftPanel({
                 ? "This closes your local copy and ends save recovery. Copy any text you need first. Saved notes will not be changed."
                 : confirm === "reload"
                   ? "Reloading replaces your local edits with the saved draft."
-                  : "This removes the generated draft and your edits. Your original note stays unchanged."}
+                  : remote.source
+                    ? "This removes the generated draft and your edits. Your original note stays unchanged."
+                    : "This removes the generated draft and your edits. Saved notes stay unchanged."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

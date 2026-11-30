@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { noteSchema, updateNoteSchema } from "../shared/notes.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
-import { toListRow } from "./notes-editor.ts";
+import { serveEmptyOrganizeWork, toListRow } from "./notes-editor.ts";
 
 const noteId = "fa100002-1234-4000-8000-000000000053";
 const python = 'def greet(name):\n    return "Hello " + name\n\nprint(greet("Atlas"))';
@@ -30,9 +30,7 @@ async function openDocument(
       },
     }),
   );
-  await page.route("**/api/organize-work", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
-  );
+  await serveEmptyOrganizeWork(page);
   await page.route("**/api/conversations*", (route) =>
     route.fulfill({ json: { conversations: [], nextCursor: null } }),
   );

@@ -88,7 +88,10 @@ configuration and cost; mocked vectors establish only data flow. If the candidat
 makes no-support handling impractical, revise it with Efe using those examples before adding
 a cutoff.
 
-Run `node scripts/evaluate-note-search.ts` only after live-call authorization, with
-`OPENROUTER_API_KEY` set to a non-resetting key capped at $1 including BYOK. The runner checks
-that budget before each bounded batch, makes no automatic retries, and reports response-supplied
-cost in credits or `null` when unavailable. It does not infer actual cost from a listed price.
+Run `node scripts/evaluate-note-search.ts` only after live-call authorization. Set
+`OPENROUTER_API_KEY` to a non-resetting key with BYOK spending included in its limit. The
+runner accepts keys capped at $1 by default. For a separately approved shared key, pass
+`--max-key-limit-usd=5` to accept a $5 key cap. This option changes the accepted key cap.
+The fixture and request limits continue to bound the run. The runner checks key metadata
+before each batch, makes no automatic retries, and reports response-supplied cost in
+credits or `null` when unavailable.
