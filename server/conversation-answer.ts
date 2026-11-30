@@ -83,7 +83,7 @@ export const answerOutputSchema = {
       type: "string",
       enum: ["completed", "no-support"],
       description:
-        "completed only when retrieved passages support the answer; otherwise no-support.",
+        "completed only when retrieved evidence answers at least one requested detail; otherwise no-support.",
     },
     missingEvidence: {
       type: "string",
