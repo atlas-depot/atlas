@@ -54,9 +54,9 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         requireVerified();
         return store.list();
       },
-      read: async (id) => {
+      read: async (id, options) => {
         requireVerified();
-        return store.read(id);
+        return store.read(id, options);
       },
       create: async (input, key) => {
         requireVerified();
@@ -79,13 +79,25 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         throw new Error("Confirm your session before requesting AI drafts.");
     };
     return {
-      list: async () => {
+      list: async (...args) => {
         verified();
-        return organizeClient.list();
+        return organizeClient.list(...args);
       },
       start: async (...args) => {
         verified();
         return organizeClient.start(...args);
+      },
+      startRun: async (...args) => {
+        verified();
+        return organizeClient.startRun(...args);
+      },
+      listRecoverableRequests: async () => {
+        verified();
+        return organizeClient.listRecoverableRequests();
+      },
+      recoverRequest: async (...args) => {
+        verified();
+        return organizeClient.recoverRequest(...args);
       },
       readRun: async (...args) => {
         verified();

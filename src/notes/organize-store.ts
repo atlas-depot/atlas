@@ -1,7 +1,11 @@
+import { z } from "zod";
+import { noteTextSchema } from "../../shared/document";
 import { apiErrorSchema, ifMatchSchema, readRevision } from "../../shared/http";
 import { noteDraftSchema, organizeWorkSchema, type NoteDraft } from "../../shared/drafts";
+import { organizeInputSchema, type OrganizeInput } from "../../shared/organize-input";
 import { organizeRunResponseSchema, organizeStartResponseSchema } from "../../shared/organize";
 import {
+  createNoteKeySchema,
   noteContentSchema,
   noteIdSchema,
   noteSchema,
@@ -10,6 +14,22 @@ import {
 } from "../../shared/notes";
 import { boundedFetch } from "../lib/http";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
+
+const recoverableRequestSummarySchema = z.strictObject({
+  runId: z.uuid(),
+  expiresAt: z.iso.datetime(),
+});
+const recoverableRequestListSchema = z.strictObject({
+  requests: z.array(recoverableRequestSummarySchema),
+});
+const recoverableRequestSchema = z.strictObject({
+  runId: z.uuid(),
+  text: noteTextSchema,
+  expiresAt: z.iso.datetime(),
+});
+
+export type RecoverableRequestSummary = z.infer<typeof recoverableRequestSummarySchema>;
+export type RecoverableRequest = z.infer<typeof recoverableRequestSchema>;
 
 /** Same-origin private API. No draft content is persisted in browser storage. */
 export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
@@ -41,8 +61,9 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
     body: JSON.stringify(noteContentSchema.parse(input)),
   });
   return {
-    async list() {
-      return organizeWorkSchema.parse(await (await response("/organize-work")).json());
+    async list(options?: { includeRequests?: boolean }) {
+      const path = options?.includeRequests ? "/organize-work?include=requests" : "/organize-work";
+      return organizeWorkSchema.parse(await (await response(path)).json());
     },
     async start(noteId: string, etag: string) {
       return organizeStartResponseSchema.parse(
@@ -52,6 +73,35 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
             headers: { "If-Match": ifMatchSchema.parse(etag) },
           })
         ).json(),
+      );
+    },
+    async startRun(input: OrganizeInput, key: string, etag?: string) {
+      const parsedInput = organizeInputSchema.parse(input);
+      const parsedKey = createNoteKeySchema.parse(key);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Idempotency-Key": parsedKey,
+      };
+      if (parsedInput.kind === "note") {
+        headers["If-Match"] = ifMatchSchema.parse(etag);
+      }
+      return organizeStartResponseSchema.parse(
+        await (
+          await response("/organize-runs", {
+            method: "POST",
+            headers,
+            body: JSON.stringify(parsedInput),
+          })
+        ).json(),
+      );
+    },
+    async listRecoverableRequests(): Promise<RecoverableRequestSummary[]> {
+      return recoverableRequestListSchema.parse(await (await response("/organize-requests")).json())
+        .requests;
+    },
+    async recoverRequest(runId: string): Promise<RecoverableRequest> {
+      return recoverableRequestSchema.parse(
+        await (await response(`/organize-requests/${id(runId)}`)).json(),
       );
     },
     async readRun(runId: string) {
@@ -67,8 +117,9 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
     async handoff(runId: string) {
       return draft(await response(`/organize-runs/${id(runId)}/handoff`, { method: "POST" }));
     },
-    async readDraft(draftId: string) {
-      return draft(await response(`/note-drafts/${id(draftId)}`));
+    async readDraft(draftId: string, options?: { includeOriginal?: boolean }) {
+      const query = options?.includeOriginal ? "?include=original" : "";
+      return draft(await response(`/note-drafts/${id(draftId)}${query}`));
     },
     async updateDraft(draftId: string, input: UpdateNote, etag: string) {
       return draft(await response(`/note-drafts/${id(draftId)}`, update(input, etag)));
