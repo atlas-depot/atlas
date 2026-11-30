@@ -228,8 +228,9 @@ await test("research output with an invented source ID cannot become answer evid
   );
   assert.deepEqual(observation, {
     status: "result",
-    result: { ...answer, text: "At 14:00.\n\nA web search returned no usable sources." },
+    result: answer,
     evidence: [passage],
+    researchUnavailable: true,
   });
 });
 
