@@ -1,6 +1,12 @@
 # Design references for team discussion
 
-No current visual direction is locked. Earlier approvals and fixed token/layout values are historical inputs, superseded as implementation requirements by the team's upcoming design review.
+## Draft review and chat
+
+Draft review uses one editing surface inspired by [Atlas / Pieces / Workspace in Paper](https://app.paper.design/file/01M3QJ2P30ZNA7W6DVV28XQRBC/p-1-0). On wide screens, the submitted original and editable draft appear side by side. Narrow screens switch between the same two panes and preserve edits and scroll position. Model, generation time, and expiry appear under Details. Save as new note is the primary action. Discard requires confirmation.
+
+Chat uses a white surface, slate rail, linen message and composer surfaces, and near-black primary text and controls in light mode. The chat tokens in `src/notes/chat-shell.css` keep these roles shared across the side panel and full-screen chat. Use the same neutral hierarchy in dark mode.
+
+The remaining references are historical inputs for future visual decisions.
 
 ## Preserved artifacts
 
