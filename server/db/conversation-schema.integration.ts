@@ -166,6 +166,35 @@ it("stores queue or explicit steer on user inputs and rejects assistant delivery
   });
 });
 
+it("stores claim citation mappings only on assistant messages", async () => {
+  const parent = await conversation();
+  const first = await input(parent.id);
+  const claimCitations = [{ start: 0, end: "Synthetic answer".length, citationIndexes: [0] }];
+  await expect(
+    database.db
+      .update(conversationMessages)
+      .set({ claimCitations })
+      .where(eq(conversationMessages.id, first.id)),
+  ).rejects.toMatchObject({
+    cause: { code: "23514", constraint: "conversation_messages_claim_citations_role_valid" },
+  });
+  const attempt = await turn(parent.id);
+  const [answer] = await database.db
+    .insert(conversationMessages)
+    .values({
+      conversationId: parent.id,
+      operationId: randomUUID(),
+      payloadHash,
+      sequence: 2,
+      role: "assistant",
+      turnId: attempt.id,
+      text: "Synthetic answer",
+      claimCitations,
+    })
+    .returning();
+  expect(answer?.claimCitations).toEqual(claimCitations);
+});
+
 it("removes conversation content but retains content-free creation and cleanup receipts", async () => {
   const parent = await conversation();
   const attempt = await turn(parent.id);

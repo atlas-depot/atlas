@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
 import type { NotePassageSource } from "../../shared/passages.ts";
@@ -7,6 +7,7 @@ import { createConversationStore } from "./conversations.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import {
   conversationAdmissions,
+  conversationCitations,
   conversationMessages,
   conversationTurnInputs,
   conversationTurns,
@@ -214,6 +215,61 @@ async function source(owner: string) {
   return { source, excerpt: "The source excerpt.", deleted: false };
 }
 
+it("requires claim citations for new completed publications and replays an existing legacy answer", async () => {
+  const f = await fixture();
+  const citation = await source(f.owner);
+  const turn = await f.start([(await f.input()).id]);
+  const legacyPayload = {
+    status: "completed" as const,
+    text: "Supported answer",
+    citations: [citation],
+    expectedVersion: 0,
+  };
+  await expect(f.first.finalize(f.owner, f.id, turn.id, legacyPayload)).rejects.toThrow(
+    "A completed answer must include claim citations.",
+  );
+  expect(
+    await database.db
+      .select()
+      .from(conversationMessages)
+      .where(eq(conversationMessages.turnId, turn.id)),
+  ).toHaveLength(0);
+
+  // An already committed pre-0013 answer used this payload shape to calculate its hash.
+  const payloadHash = createHash("sha256")
+    .update(JSON.stringify({ ...legacyPayload, sourceDependencies: [], provenanceComplete: false }))
+    .digest("hex");
+  const [legacy] = await database.db
+    .insert(conversationMessages)
+    .values({
+      conversationId: f.id,
+      operationId: randomUUID(),
+      payloadHash,
+      sequence: 2,
+      role: "assistant",
+      turnId: turn.id,
+      text: legacyPayload.text,
+    })
+    .returning();
+  await database.db.insert(conversationCitations).values({
+    ...citation,
+    conversationId: f.id,
+    messageId: legacy.id,
+    ordinal: 0,
+    noteId: citation.source.noteId,
+  });
+  await database.db
+    .update(conversationTurns)
+    .set({ status: "completed", runningText: null })
+    .where(eq(conversationTurns.id, turn.id));
+  const replay = await f.second.finalize(f.owner, f.id, turn.id, legacyPayload);
+  expect(replay).toMatchObject({
+    status: "saved",
+    value: { id: legacy.id, citations: [{ excerpt: citation.excerpt }] },
+  });
+  expect(replay).not.toHaveProperty("value.claimCitations");
+});
+
 it("publishes a used old revision as stale and replay returns redacted citations after source deletion", async () => {
   const f = await fixture();
   const citation = await source(f.owner);
@@ -223,6 +279,7 @@ it("publishes a used old revision as stale and replay returns redacted citations
     status: "completed" as const,
     text: "Supported answer",
     citations: [citation],
+    claimCitations: [{ start: 0, end: "Supported answer".length, citationIndexes: [0] }],
     expectedVersion: 0,
   };
   expect(await f.first.finalize(f.owner, f.id, turn.id, payload)).toMatchObject({
@@ -250,6 +307,7 @@ it("source access lost before finalization erases the partial checkpoint and fen
     status: "completed" as const,
     text: "Private source output",
     citations: [citation],
+    claimCitations: [{ start: 0, end: "Private source output".length, citationIndexes: [0] }],
     expectedVersion: 1,
   };
   expect(await f.first.finalize(f.owner, f.id, turn.id, payload)).toEqual({
@@ -282,6 +340,7 @@ it("bounds accepted input and quote text before any database write", async () =>
       status: "completed",
       text: "Answer",
       citations: [{ ...citation, excerpt: "x".repeat(1_001) }],
+      claimCitations: [{ start: 0, end: "Answer".length, citationIndexes: [0] }],
       expectedVersion: 0,
     }),
   ).rejects.toThrow();
@@ -317,6 +376,13 @@ it("accepts 100 grouped inputs and citations, rejects 101 before writing, and pr
     status: "completed" as const,
     text: "Answer for the first hundred inputs",
     citations,
+    claimCitations: [
+      {
+        start: 0,
+        end: "Answer for the first hundred inputs".length,
+        citationIndexes: citations.map((_, index) => index),
+      },
+    ],
     expectedVersion: 0,
   };
   await expect(

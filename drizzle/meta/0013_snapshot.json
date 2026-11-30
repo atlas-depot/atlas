@@ -1532,6 +1532,10 @@
         "conversation_messages_policy_valid": {
           "name": "conversation_messages_policy_valid",
           "value": "(\"conversation_messages\".\"role\" = 'user' AND \"conversation_messages\".\"delivery_policy\" IS NOT NULL AND \"conversation_messages\".\"delivery_policy\" IN ('queue', 'steer')) OR (\"conversation_messages\".\"role\" = 'assistant' AND \"conversation_messages\".\"delivery_policy\" IS NULL)"
+        },
+        "conversation_messages_claim_citations_role_valid": {
+          "name": "conversation_messages_claim_citations_role_valid",
+          "value": "\"conversation_messages\".\"claim_citations\" IS NULL OR \"conversation_messages\".\"role\" = 'assistant'"
         }
       },
       "isRLSEnabled": false

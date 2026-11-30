@@ -66,6 +66,13 @@ const finalizationSchema = z
   .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;
 
+// Older completed answers can replay with their original payload and no claim mapping.
+// A new completed publication always needs a mapping.
+const publicationSchema = finalizationSchema.refine(
+  ({ status, claimCitations }) => status !== "completed" || claimCitations !== undefined,
+  { path: ["claimCitations"], message: "A completed answer must include claim citations." },
+);
+
 /** Caller owns the parent lock and, for citations, all referenced live note locks. */
 export async function publishConversationAnswer(
   tx: ConversationTransaction,
@@ -75,7 +82,7 @@ export async function publishConversationAnswer(
 ) {
   // Stop publishes without the newer defaulted fields while finalization parses them first.
   // Normalize here so equivalent terminal retries share one payload hash.
-  const data = finalizationSchema.parse(input);
+  const data = publicationSchema.parse(input);
   const [message] = await tx
     .insert(conversationMessages)
     .values({

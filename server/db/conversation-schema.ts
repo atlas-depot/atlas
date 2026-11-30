@@ -188,6 +188,10 @@ export const conversationMessages = pgTable(
       "conversation_messages_policy_valid",
       sql`(${table.role} = 'user' AND ${table.deliveryPolicy} IS NOT NULL AND ${table.deliveryPolicy} IN ('queue', 'steer')) OR (${table.role} = 'assistant' AND ${table.deliveryPolicy} IS NULL)`,
     ),
+    check(
+      "conversation_messages_claim_citations_role_valid",
+      sql`${table.claimCitations} IS NULL OR ${table.role} = 'assistant'`,
+    ),
   ],
 );
 
