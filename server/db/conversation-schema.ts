@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ClaimCitations } from "../../shared/conversations.ts";
 import type { AnswerEvidenceSource } from "../../shared/evidence.ts";
 import type { ContextMessage, ContextRecovery, SourceDependency } from "../conversation-context.ts";
 
@@ -162,6 +163,7 @@ export const conversationMessages = pgTable(
     role: text("role").$type<"user" | "assistant">().notNull(),
     deliveryPolicy: text("delivery_policy").$type<"queue" | "steer">(),
     text: text("text").notNull(),
+    claimCitations: jsonb("claim_citations").$type<ClaimCitations>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .notNull()

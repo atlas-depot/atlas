@@ -6,13 +6,16 @@ import { parseInternalNoteHref } from "./note-metadata";
 export default function MarkdownRenderer({
   content,
   onOpenNoteLink,
+  landmark = true,
 }: {
   content: string;
   onOpenNoteLink?: (noteId: string) => void;
+  landmark?: boolean;
 }) {
   const origin = typeof window === "undefined" ? undefined : window.location.origin;
+  const Preview = landmark ? "section" : "div";
   return (
-    <section className="markdown-preview" aria-label="Markdown preview">
+    <Preview className="markdown-preview" aria-label={landmark ? "Markdown preview" : undefined}>
       <Markdown
         skipHtml
         remarkPlugins={[remarkGfm]}
@@ -54,6 +57,6 @@ export default function MarkdownRenderer({
       >
         {content}
       </Markdown>
-    </section>
+    </Preview>
   );
 }

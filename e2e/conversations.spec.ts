@@ -208,6 +208,10 @@ async function showHistory(page: Page) {
 
 async function openChat(page: Page) {
   await page.goto("/");
+  await openSavedConversation(page);
+}
+
+async function openSavedConversation(page: Page) {
   const launcher = page.getByRole("button", { name: "Open chat", exact: true });
   await expect(launcher.or(chat(page))).toBeVisible();
   if (await launcher.isVisible()) await launcher.click();
@@ -216,6 +220,133 @@ async function openChat(page: Page) {
   await expect(
     chat(page).getByRole("button", { name: "Delete conversation", exact: true }),
   ).toBeEnabled();
+}
+
+const figureSixSources = [
+  {
+    id: "fa113001-1234-4000-8000-000000000001",
+    title: "Retrieval evaluation plan",
+    blockId: "retrieval-target",
+    claim:
+      "We will test 20 factual questions against 30 saved notes. The goal is for a relevant note to appear in the top three results for at least 80 percent of the questions.",
+    excerpt:
+      "Check whether a relevant note appears among the top three results for at least 80 percent of 20 factual questions over 30 saved notes.",
+  },
+  {
+    id: "fa113001-1234-4000-8000-000000000002",
+    title: "Planning notes",
+    blockId: "near-duplicates",
+    claim:
+      "We still need to decide how to count near-duplicates and record the decision before the first timed run.",
+    excerpt:
+      "Near-duplicates are still undecided. Decide before the first timed run and write it down.",
+  },
+];
+
+for (const [layout, width, height] of [
+  ["desktop", 1280, 800],
+  ["mobile", 375, 844],
+] as const) {
+  test(`Figure 6 claim citations open their exact passages on ${layout} across reload`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: layout === "mobile" ? "dark" : "light" });
+    const api = await setupChat(page);
+    const fixtures = figureSixSources.map(({ id, title, blockId, excerpt }) => ({
+      source: {
+        kind: "block" as const,
+        noteId: id,
+        version: `"${id}:1"`,
+        blockId,
+        headingPath: [],
+      },
+      note: {
+        id,
+        title,
+        createdAt: conversation.createdAt,
+        updatedAt: conversation.updatedAt,
+        content: {
+          format: "blocknote",
+          schemaVersion: 1,
+          blocks: [
+            {
+              id: blockId,
+              type: "paragraph",
+              props: {
+                backgroundColor: "default",
+                textColor: "default",
+                textAlignment: "left",
+              },
+              content: [{ type: "text", text: excerpt, styles: {} }],
+              children: [],
+            },
+          ],
+        },
+      } satisfies Note,
+      excerpt,
+    }));
+    await serveNotes(
+      page,
+      fixtures.map(({ note, source }) => [note, source.version]),
+    );
+    const [first, second] = figureSixSources;
+    const secondStart = first!.claim.length + 2;
+    api.history = [
+      question(1, "What did we decide about the retrieval evaluation?"),
+      {
+        ...answer(2, `${first!.claim}\n\n${second!.claim}`),
+        citations: fixtures.map(({ source, excerpt }) => ({
+          source,
+          excerpt,
+          deleted: false,
+          stale: false,
+        })),
+        claimCitations: [
+          { start: 0, end: first!.claim.length, citationIndexes: [0] },
+          { start: secondStart, end: secondStart + second!.claim.length, citationIndexes: [1] },
+        ],
+      },
+    ];
+
+    await openChat(page);
+    if (layout === "desktop") {
+      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
+    }
+    await expect(chat(page).getByRole("list", { name: "Answer citations" })).toHaveCount(0);
+    for (const [index, { claim, title }] of figureSixSources.entries()) {
+      const paragraph = chat(page).locator(".chat-claim").filter({ hasText: claim });
+      const accessibleName = `Open source ${index + 1}, ${title}, Revision 1`;
+      const marker = paragraph.getByRole("button", { name: accessibleName });
+      await expect(marker).toHaveText(String(index + 1));
+      await expect(marker).toHaveAttribute("title", accessibleName);
+      const bounds = await marker.boundingBox();
+      expect(bounds?.width).toBeGreaterThanOrEqual(24);
+      expect(bounds?.height).toBeGreaterThanOrEqual(24);
+    }
+    expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
+      true,
+    );
+    await page.screenshot({ path: testInfo.outputPath(`figure-6-${layout}.png`) });
+
+    for (const [index, { title, blockId, excerpt }] of figureSixSources.entries()) {
+      if (index > 0) {
+        await page.reload();
+        await openSavedConversation(page);
+      }
+      const marker = chat(page).getByRole("button", {
+        name: `Open source ${index + 1}, ${title}, Revision 1`,
+      });
+      if (layout === "desktop") await marker.press("Enter");
+      else await marker.click();
+      const opened = page.getByRole("region", { name: "Opened source" });
+      await expect(opened).toContainText(title);
+      await expect(opened).toContainText(excerpt);
+      await expect(
+        page.locator(`[data-node-type="blockContainer"][data-id="${blockId}"]`),
+      ).toHaveAttribute("data-cited-block", "true");
+    }
+  });
 }
 
 test("a stale send after focus verification retains the same key through a lost retry response", async ({

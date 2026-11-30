@@ -2,7 +2,6 @@ import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
 import {
   answerOutputSchema,
-  answerResultSchema,
   readResearchEvidence,
   readSearchEvidence,
   type AnswerEvidence,
@@ -175,16 +174,10 @@ export function observeAnswer(
     }
   }
   if (!result || !searched) return { status: "failed", text };
-  let value = result.value;
-  if (researchMissing) {
-    const answer = answerResultSchema.safeParse(value);
-    if (answer.success) {
-      const notice = "\n\nA web search returned no usable sources.";
-      const body = answer.data.text
-        .slice(0, MAX_TEXT - notice.length)
-        .replace(/[\uD800-\uDBFF]$/, "");
-      value = { ...answer.data, text: body + notice };
-    }
-  }
-  return { status: "result", result: value, evidence: [...evidence.values()] };
+  return {
+    status: "result",
+    result: result.value,
+    evidence: [...evidence.values()],
+    ...(researchMissing ? { researchUnavailable: true as const } : {}),
+  };
 }

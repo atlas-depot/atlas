@@ -39,6 +39,64 @@ export const conversationCitationInputsSchema = z
   .array(conversationCitationInputSchema)
   .max(maximumCitations);
 const conversationCitationsSchema = z.array(conversationCitationSchema).max(maximumCitations);
+export const claimCitationsSchema = z
+  .array(
+    z.strictObject({
+      start: z.number().int().nonnegative(),
+      end: z.number().int().positive().max(100_000),
+      citationIndexes: z
+        .array(
+          z
+            .number()
+            .int()
+            .min(0)
+            .max(maximumCitations - 1),
+        )
+        .min(1)
+        .max(100),
+    }),
+  )
+  .min(1)
+  .max(100);
+export type ClaimCitations = z.infer<typeof claimCitationsSchema>;
+
+export function validClaimCitations({
+  status,
+  text,
+  citations,
+  claimCitations,
+}: {
+  status: string;
+  text: string;
+  citations: readonly unknown[];
+  claimCitations?: ClaimCitations;
+}) {
+  if (!claimCitations) return true; // Existing history has no inline mapping.
+  if (status !== "completed") return false;
+  const used = new Set<number>();
+  let previousEnd = 0;
+  for (const { start, end, citationIndexes } of claimCitations) {
+    if (
+      start !== (previousEnd === 0 ? 0 : previousEnd + 2) ||
+      (previousEnd !== 0 && text.slice(previousEnd, start) !== "\n\n") ||
+      end <= start ||
+      end > text.length ||
+      !noteTextSchema.safeParse(text.slice(start, end)).success ||
+      !text.slice(start, end).trim() ||
+      new Set(citationIndexes).size !== citationIndexes.length
+    )
+      return false;
+    for (const index of citationIndexes) {
+      if (index >= citations.length) return false;
+      used.add(index);
+    }
+    previousEnd = end;
+  }
+  return (
+    used.size === citations.length &&
+    (previousEnd === text.length || text.slice(previousEnd, previousEnd + 2) === "\n\n")
+  );
+}
 export const conversationSchema = z.strictObject({
   id: conversationIdSchema,
   queuePaused: z.boolean(),
@@ -66,8 +124,10 @@ export const conversationMessageSchema = z.discriminatedUnion("role", [
       reason: z.enum(["failed", "cancelled"]).nullable(),
       inputIds: conversationInputIdsSchema,
       citations: conversationCitationsSchema,
+      claimCitations: claimCitationsSchema.optional(),
     })
-    .refine((message) => (message.status === "incomplete") === (message.reason !== null)),
+    .refine((message) => (message.status === "incomplete") === (message.reason !== null))
+    .refine(validClaimCitations),
 ]);
 export const activeConversationTurnSchema = z.strictObject({
   id: conversationIdSchema,

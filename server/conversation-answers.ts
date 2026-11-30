@@ -39,7 +39,11 @@ function finalization(observation: Exclude<AnswerObservation, { status: "running
   if (observation.status === "cancelled") return incomplete("cancelled", observation.text);
   if (observation.status === "failed" || observation.status === "expired")
     return incomplete("failed", observation.text);
-  const resolved = resolveAnswer(observation.result, observation.evidence);
+  const resolved = resolveAnswer(
+    observation.result,
+    observation.evidence,
+    observation.researchUnavailable,
+  );
   // An invented source or a malformed result is a failed attempt, never a published answer.
   return resolved.ok
     ? {

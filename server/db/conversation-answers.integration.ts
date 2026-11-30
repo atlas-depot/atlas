@@ -3,6 +3,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
 import type { NotePassageSource } from "../../shared/passages.ts";
+import { conversationHistorySchema } from "../../shared/conversations.ts";
+import { createApp } from "../app.ts";
 import { evidenceId, type AnswerObservation, type AnswerRuntime } from "../conversation-answer.ts";
 import { createConversationAnswers } from "../conversation-answers.ts";
 import { openDatabase } from "./connection.ts";
@@ -149,11 +151,18 @@ async function fixture(owner = randomUUID()) {
     evidence: passages.map((passage) => ({ id: evidenceId(passage.source), ...passage })),
     result: {
       status: citations.length ? "completed" : "no-support",
-      text,
-      citations: citations.map(({ source, excerpt }) => ({
-        passageId: evidenceId(source),
-        excerpt,
-      })),
+      claims: citations.length
+        ? [
+            {
+              text,
+              citations: citations.map(({ source, excerpt }) => ({
+                passageId: evidenceId(source),
+                excerpt,
+              })),
+            },
+          ]
+        : [],
+      missingEvidence: citations.length ? "" : text,
     },
   });
   return {
@@ -313,6 +322,70 @@ it("treats an injected note as evidence only and fails an answer citing a source
   expect(next).toMatchObject({ status: "saved", value: { deliveryPolicy: "queue" } });
 });
 
+it("publishes both Figure 6 answers across the conversation HTTP boundary", async () => {
+  const f = await fixture();
+  const plan = await f.note(
+    "Retrieval evaluation plan",
+    "Check whether a relevant note appears among the top three results for at least 80 percent of 20 factual questions over 30 saved notes.",
+  );
+  const planning = await f.note(
+    "Planning notes",
+    "Near-duplicates are still undecided. Decide before the first timed run and write it down.",
+  );
+  const passages = [plan, planning];
+  const evidence = passages.map(({ text, source }) => ({ id: evidenceId(source), text, source }));
+  const claims = [
+    {
+      text: "The target is a top-three result for at least 80 percent of 20 questions across 30 notes.",
+      citations: [{ passageId: evidence[0]!.id, excerpt: plan.text }],
+    },
+    {
+      text: "The near-duplicate rule is still open.",
+      citations: [{ passageId: evidence[1]!.id, excerpt: "Near-duplicates are still undecided." }],
+    },
+  ];
+  const replay = async (flow: typeof f, question: string, result: unknown) => {
+    const app = createApp(async () => ({ userId: flow.owner }), {
+      conversations: flow.store,
+      answers: flow.second,
+    });
+    const path = `/api/conversations/${flow.id}`;
+    const response = await app.request(`${path}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify({ text: question }),
+    });
+    expect(response.status).toBe(202);
+    flow.fake.observe({ status: "result", evidence, result });
+    expect((await app.request(path)).status).toBe(200);
+    const history = await app.request(`${path}/messages`);
+    expect(history.status).toBe(200);
+    return conversationHistorySchema.parse(await history.json()).messages.at(-1);
+  };
+  const completed = await replay(f, "What did we decide about the retrieval evaluation?", {
+    status: "completed",
+    claims,
+    missingEvidence: "",
+  });
+  expect(completed).toMatchObject({
+    status: "completed",
+    claimCitations: [{ citationIndexes: [0] }, { citationIndexes: [1] }],
+    citations: [{ source: plan.source }, { source: planning.source }],
+  });
+  const fresh = await fixture(f.owner);
+  expect(
+    await replay(fresh, "Which near-duplicate rule did the team choose?", {
+      status: "no-support",
+      claims: [],
+      missingEvidence: "The available notes do not establish which rule was chosen.",
+    }),
+  ).toMatchObject({
+    status: "no-support",
+    citations: [],
+    text: "The available notes do not establish which rule was chosen.",
+  });
+});
+
 it("persists web citations separately from note citations and keeps public evidence after note deletion", async () => {
   const f = await fixture();
   const note = await f.note("Meeting", "The internal meeting starts at 14:00.");
@@ -322,16 +395,32 @@ it("persists web citations separately from note citations and keeps public evide
     title: "Official public notice",
     retrievedAt: "2026-11-13T12:00:00.000Z",
   };
+  const noteClaim = "The note says 14:00.";
+  const webClaim = "The public notice says Friday.";
+  const expectedMapping = [
+    { start: 0, end: noteClaim.length, citationIndexes: [0] },
+    {
+      start: noteClaim.length + 2,
+      end: noteClaim.length + 2 + webClaim.length,
+      citationIndexes: [1],
+    },
+  ];
   await f.first.send(f.owner, f.id, randomUUID(), { text: "When is the meeting?" });
   f.fake.observe({
     status: "result",
     result: {
       status: "completed",
-      text: "The note says 14:00 and the public notice says Friday.",
-      citations: [
-        { passageId: evidenceId(note.source), excerpt: "starts at 14:00" },
-        { passageId: evidenceId(webSource), excerpt: "public notice says Friday" },
+      claims: [
+        {
+          text: noteClaim,
+          citations: [{ passageId: evidenceId(note.source), excerpt: "starts at 14:00" }],
+        },
+        {
+          text: webClaim,
+          citations: [{ passageId: evidenceId(webSource), excerpt: "public notice says Friday" }],
+        },
       ],
+      missingEvidence: "",
     },
     evidence: [
       { id: evidenceId(note.source), text: note.text, source: note.source },
@@ -345,6 +434,8 @@ it("persists web citations separately from note citations and keeps public evide
   await f.first.refresh(f.owner, f.id);
   expect((await f.history()).at(-1)).toMatchObject({
     status: "completed",
+    text: `${noteClaim}\n\n${webClaim}`,
+    claimCitations: expectedMapping,
     citations: [
       { source: note.source, excerpt: "starts at 14:00", deleted: false, stale: false },
       { source: webSource, excerpt: "public notice says Friday", deleted: false, stale: false },
@@ -358,6 +449,7 @@ it("persists web citations separately from note citations and keeps public evide
 
   await createNoteStore(database.db).delete(f.owner, note.noteId, note.revision);
   expect((await f.history()).at(-1)).toMatchObject({
+    claimCitations: expectedMapping,
     citations: [
       { source: note.source, excerpt: null, deleted: true, stale: false },
       { source: webSource, excerpt: "public notice says Friday", deleted: false, stale: false },

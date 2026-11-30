@@ -45,6 +45,7 @@ import {
   describeAssistantMessageState,
   describeConversationRecovery,
   formatConversationLabel,
+  type AssistantConversationMessage,
   type ConversationClient,
 } from "./conversation-store";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -1025,6 +1026,85 @@ export function ChatWorkspace({
   const controlsBusy =
     !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
 
+  function openNoteCitation(citation: ConversationCitation, noteTitle: string) {
+    const target = createCitationSourceTarget(citation);
+    if (!target) return;
+    if (!target.deleted) {
+      setCachedNoteTitles((current) => ({
+        ...current,
+        [target.source.noteId]: noteTitle,
+      }));
+    }
+    onPresentationChange("sidebar");
+    onOpenSource(target);
+  }
+
+  function isActiveNoteCitation(source: SourceTarget["source"]) {
+    return (
+      activeSourceTarget?.source.noteId === source.noteId &&
+      activeSourceTarget.source.version === source.version &&
+      formatSourceLocation(activeSourceTarget.source) === formatSourceLocation(source)
+    );
+  }
+
+  function renderClaimCitation(citation: ConversationCitation, index: number) {
+    const { source } = citation;
+    const number = index + 1;
+    if (source.kind === "web") {
+      const label = `Web source ${number}, ${source.title}`;
+      return (
+        <a
+          key={index}
+          aria-label={label}
+          title={label}
+          className="chat-citation-marker"
+          href={source.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <GlobeIcon aria-hidden="true" />
+          {number}
+        </a>
+      );
+    }
+    const noteTitle = citation.deleted ? "Deleted note source" : resolveNoteTitle(source.noteId);
+    const revision = formatSourceRevision(source.version);
+    const label = `Open source ${number}, ${noteTitle}, ${revision}${citation.stale ? ", note changed" : ""}`;
+    return (
+      <Button
+        key={index}
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className="chat-citation-marker"
+        aria-label={label}
+        aria-current={isActiveNoteCitation(source) ? "location" : undefined}
+        title={label}
+        disabled={!enabled || !canOpenSource}
+        onClick={() => openNoteCitation(citation, noteTitle)}
+      >
+        {number}
+      </Button>
+    );
+  }
+
+  function renderClaimAnswer(message: AssistantConversationMessage) {
+    const claims = message.claimCitations;
+    if (!claims?.length) return <MarkdownPreview content={message.text} />;
+    const remaining = message.text.slice(claims[claims.length - 1]!.end).trimStart();
+    return (
+      <div className="chat-claims">
+        {claims.map(({ start, end, citationIndexes }) => (
+          <div key={start} className="chat-claim">
+            <MarkdownPreview content={message.text.slice(start, end)} landmark={false} />
+            {citationIndexes.map((index) => renderClaimCitation(message.citations[index]!, index))}
+          </div>
+        ))}
+        {remaining ? <MarkdownPreview content={remaining} landmark={false} /> : null}
+      </div>
+    );
+  }
+
   function renderCitation(citation: ConversationCitation, index: number) {
     const { source } = citation;
     if (source.kind === "web") {
@@ -1051,10 +1131,7 @@ export function ChatWorkspace({
     const revisionLabel = formatSourceRevision(source.version);
     const headingPath = formatHeadingPath(source.headingPath);
     const noteTitle = citation.deleted ? "Deleted note source" : resolveNoteTitle(source.noteId);
-    const isActive =
-      activeSourceTarget?.source.noteId === source.noteId &&
-      activeSourceTarget?.source.version === source.version &&
-      formatSourceLocation(activeSourceTarget.source) === locationLabel;
+    const isActive = isActiveNoteCitation(source);
     const citationKey =
       source.kind === "block"
         ? `${source.noteId}:${source.version}:${source.blockId}:${index}`
@@ -1087,17 +1164,7 @@ export function ChatWorkspace({
               className="chat-open-source"
               disabled={!enabled || !canOpenSource}
               aria-current={isActive ? "location" : undefined}
-              onClick={() => {
-                if (!citation.deleted) {
-                  setCachedNoteTitles((current) => ({
-                    ...current,
-                    [source.noteId]: noteTitle,
-                  }));
-                }
-                onPresentationChange("sidebar");
-                const target = createCitationSourceTarget(citation);
-                if (target) onOpenSource(target);
-              }}
+              onClick={() => openNoteCitation(citation, noteTitle)}
             >
               Open source
             </Button>
@@ -1472,7 +1539,9 @@ export function ChatWorkspace({
                               </p>
                             ) : null}
 
-                            {message.text.trim().length > 0 ? (
+                            {message.claimCitations ? (
+                              renderClaimAnswer(message)
+                            ) : message.text.trim().length > 0 ? (
                               <MarkdownPreview content={message.text} />
                             ) : presentationState.emptyFallback ? (
                               <p className="chat-message-empty">
@@ -1480,7 +1549,7 @@ export function ChatWorkspace({
                               </p>
                             ) : null}
 
-                            {message.citations.length > 0 ? (
+                            {!message.claimCitations && message.citations.length > 0 ? (
                               <ul aria-label="Answer citations" className="chat-citation-list">
                                 {message.citations.map((citation, index) =>
                                   renderCitation(citation, index),

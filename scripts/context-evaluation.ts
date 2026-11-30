@@ -208,7 +208,7 @@ export async function evaluateContext({
         });
       }
     }
-    const resolved = resolveAnswer(result, evidence);
+    const resolved = resolveAnswer(result, queries.length > 0 ? evidence : []);
     const text = resolved.ok ? resolved.answer.text : "";
     const checks = {
       /** History never replaces a fresh search of the current notes. */

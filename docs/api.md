@@ -116,15 +116,21 @@ not counted. Once a slot opens, a read or the maintenance sweep can start the qu
 saves progress or publishes the finished answer, and starts the next queued inputs. It never
 starts a second run for the same inputs. Runtime trouble does not fail the read.
 
-An answer is `completed` only when every citation names note or web evidence returned by a tool
-for this attempt and quotes its returned text exactly. Web source identity is recomputed from the
-server tool result, never supplied by the final model response. A malformed result or unknown
-source becomes an `incomplete` answer with reason `failed`. `no-support` means the attempt found
+New completed answers include `claimCitations`. Each item gives a half-open UTF-16 range in
+`text` and zero-based indexes into that message's `citations` array. These mappings survive
+replay, including when an existing citation becomes stale or its excerpt is redacted. Older
+answers omit the field and retain message-level citations.
+
+Every claim must cite note or web evidence returned by a tool for this attempt and quote its
+returned text exactly. The server derives source identities from the tool results. A malformed
+result, unknown source or fabricated excerpt becomes an `incomplete` answer with reason
+`failed`. The answer-support evaluation checks whether the excerpts assigned to each claim
+actually support it. `no-support` means the attempt found
 no supporting retrieved evidence; it carries no citations. It is not proof that no note covers the
 question: note search returns a bounded candidate set and some notes may not be indexed yet. If a
 note source is deleted before publication, generated text is suppressed. History keeps an empty
 `incomplete` answer with reason `failed`. A source edited meanwhile keeps its old-revision citation,
-marked `stale`. These checks establish where a quote came from, not that it supports the claim.
+marked `stale`.
 
 Stop cancels the running answer as `incomplete` with reason `cancelled`, ends its runtime
 session and pauses the queue. Queued inputs stay until resume. Retry starts a new attempt

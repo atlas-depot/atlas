@@ -17,8 +17,9 @@ const source: NotePassageSource = {
 const evidence = [{ id: evidenceId(source), text: "Meeting at the library at 14:00.", source }];
 const answer = (citations: unknown[], status = "completed") => ({
   status,
-  text: "It is at 14:00.",
-  citations,
+  claims:
+    status === "no-support" && !citations.length ? [] : [{ text: "It is at 14:00.", citations }],
+  missingEvidence: status === "no-support" ? "The notes do not establish the time." : "",
 });
 
 it("publishes the server's own source record for a citation that quotes retrieved text exactly", () => {
@@ -30,6 +31,7 @@ it("publishes the server's own source record for a citation that quotes retrieve
       status: "completed",
       text: "It is at 14:00.",
       citations: [{ source, excerpt: "library at 14:00", deleted: false }],
+      claimCitations: [{ start: 0, end: 15, citationIndexes: [0] }],
     },
   });
 });
@@ -55,6 +57,7 @@ it("validates public citations separately and returns the provider's web source 
     answer: {
       status: "completed",
       text: "It is at 14:00.",
+      claimCitations: [{ start: 0, end: 15, citationIndexes: [0] }],
       citations: [
         {
           source: webSource,
@@ -137,7 +140,37 @@ it.each([
 it("keeps no-support distinct and free of sources", () => {
   expect(resolveAnswer(answer([], "no-support"), evidence)).toEqual({
     ok: true,
-    answer: { status: "no-support", text: "It is at 14:00.", citations: [] },
+    answer: { status: "no-support", text: "The notes do not establish the time.", citations: [] },
+  });
+});
+
+it("keeps each claim's range and source indexes when two claims share a citation", () => {
+  const first = "📅 The meeting is at 14:00.";
+  const second = "It is at the library.";
+  const citation = { passageId: evidence[0]!.id, excerpt: "library at 14:00" };
+  const result = resolveAnswer(
+    {
+      status: "completed",
+      claims: [
+        { text: first, citations: [citation, citation] },
+        { text: second, citations: [citation] },
+      ],
+      missingEvidence: "The date is not recorded.",
+    },
+    evidence,
+    true,
+  );
+  expect(result).toEqual({
+    ok: true,
+    answer: {
+      status: "completed",
+      text: `${first}\n\n${second}\n\nThe date is not recorded.\n\nA web search returned no usable sources.`,
+      citations: [{ source, excerpt: citation.excerpt, deleted: false }],
+      claimCitations: [
+        { start: 0, end: first.length, citationIndexes: [0] },
+        { start: first.length + 2, end: first.length + 2 + second.length, citationIndexes: [0] },
+      ],
+    },
   });
 });
 

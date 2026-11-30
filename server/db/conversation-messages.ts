@@ -81,6 +81,7 @@ export async function serializeConversationMessages(
       turnId: row.turnId,
       status: turn?.status,
       reason: turn?.reason,
+      ...(row.claimCitations ? { claimCitations: row.claimCitations } : {}),
       inputIds: inputs
         .filter((input) => input.turnId === row.turnId)
         .map((input) => input.messageId),

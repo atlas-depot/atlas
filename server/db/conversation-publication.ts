@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  claimCitationsSchema,
   conversationCitationInputsSchema,
   conversationIdSchema,
   conversationTextSchema,
+  validClaimCitations,
 } from "../../shared/conversations.ts";
 import type { openDatabase } from "./connection.ts";
 import { enqueueTurnCleanup } from "./conversation-cleanup.ts";
@@ -49,6 +51,7 @@ const finalizationSchema = z
     citations: conversationCitationInputsSchema.refine((citations) =>
       citations.every((citation) => !citation.deleted),
     ),
+    claimCitations: claimCitationsSchema.optional(),
     expectedVersion: z.number().int().nonnegative(),
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
@@ -59,7 +62,8 @@ const finalizationSchema = z
       : value.reason === undefined &&
         value.text.trim().length > 0 &&
         (value.status === "completed" ? value.citations.length > 0 : value.citations.length === 0),
-  );
+  )
+  .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;
 
 /** Caller owns the parent lock and, for citations, all referenced live note locks. */
@@ -82,6 +86,7 @@ export async function publishConversationAnswer(
       role: "assistant",
       turnId: turn.id,
       text: data.text,
+      claimCitations: data.claimCitations,
     })
     .returning();
   if (data.citations.length)

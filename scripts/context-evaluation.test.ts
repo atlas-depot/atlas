@@ -44,6 +44,12 @@ const call = (name: string, input: unknown, cost = 0.01) =>
     ],
     usage: { cost },
   });
+const groundedAnswer = (text: string, passage: { id: string; text: string }) =>
+  call("eve__reply", {
+    status: "completed",
+    claims: [{ text, citations: [{ passageId: passage.id, excerpt: passage.text }] }],
+    missingEvidence: "",
+  });
 
 /** A scripted provider. It answers the key check, then plays the summary and answer roles. */
 function provider(limit: number, script: { summary: string; query: string; answer: string }) {
@@ -60,11 +66,7 @@ function provider(limit: number, script: { summary: string; query: string; answe
     const found = body.messages.find((message) => message.role === "tool");
     if (!found) return call("search_notes", { query: script.query });
     const { passages } = JSON.parse(found.content) as { passages: { id: string; text: string }[] };
-    return call("eve__reply", {
-      status: "completed",
-      text: script.answer,
-      citations: [{ passageId: passages[0]!.id, excerpt: passages[0]!.text }],
-    });
+    return groundedAnswer(script.answer, passages[0]!);
   };
   return { fetchImpl, sent };
 }
@@ -115,12 +117,7 @@ it("does not credit an unknown search call as evaluation evidence", async () => 
         (JSON.parse(message.content) as { passages?: { id: string; text: string }[] }).passages ??
         [],
     );
-    if (evidence.length > 0)
-      return call("eve__reply", {
-        status: "completed",
-        text: good.answer,
-        citations: [{ passageId: evidence[0]!.id, excerpt: evidence[0]!.text }],
-      });
+    if (evidence.length > 0) return groundedAnswer(good.answer, evidence[0]!);
     return call("search_notes", { query: good.query });
   };
   const report = await evaluateContext({ apiKey: "key", model: "m", fixture, fetchImpl });

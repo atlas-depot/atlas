@@ -35,8 +35,10 @@ const researchOutput = {
 };
 const answer = {
   status: "completed",
-  text: "At 14:00.",
-  citations: [{ passageId: passage.id, excerpt: "library at 14:00" }],
+  claims: [
+    { text: "At 14:00.", citations: [{ passageId: passage.id, excerpt: "library at 14:00" }] },
+  ],
+  missingEvidence: "",
 };
 // The stream types predate structured results, so synthetic events are widened here only.
 const event = (input: object) =>
@@ -94,11 +96,17 @@ await test("evidence is the recorded search output of Atlas's own turn, not what
 await test("a successful research tool contributes distinct, server-verified web evidence", () => {
   const mixedAnswer = {
     status: "completed",
-    text: "The note has the time and the public notice has the date.",
-    citations: [
-      { passageId: passage.id, excerpt: "library at 14:00" },
-      { passageId: webEvidence.id, excerpt: "public meeting is on Friday" },
+    claims: [
+      {
+        text: "The note gives 14:00.",
+        citations: [{ passageId: passage.id, excerpt: "library at 14:00" }],
+      },
+      {
+        text: "The public meeting is on Friday.",
+        citations: [{ passageId: webEvidence.id, excerpt: "public meeting is on Friday" }],
+      },
     ],
+    missingEvidence: "",
   };
   const observation = observeAnswer(
     [
@@ -119,7 +127,11 @@ await test("a successful research tool contributes distinct, server-verified web
 });
 
 await test("a declined research request permits a no-support reply but adds no web evidence", () => {
-  const noSupport = { status: "no-support", text: "No source supports this yet.", citations: [] };
+  const noSupport = {
+    status: "no-support",
+    claims: [],
+    missingEvidence: "No source supports this yet.",
+  };
   const observation = observeAnswer(
     [
       consumed("delivery-1", "turn-1"),
@@ -144,8 +156,13 @@ await test("a research-only answer cannot bypass the required note search", () =
       ...search("turn-1", "research-1", "research", researchOutput),
       reply("turn-1", {
         status: "completed",
-        text: "The public meeting is on Friday.",
-        citations: [{ passageId: webEvidence.id, excerpt: "public meeting is on Friday" }],
+        claims: [
+          {
+            text: "The public meeting is on Friday.",
+            citations: [{ passageId: webEvidence.id, excerpt: "public meeting is on Friday" }],
+          },
+        ],
+        missingEvidence: "",
       }),
       turnSettled("turn-1"),
       settled("delivery-1", "turn-1"),
@@ -156,11 +173,6 @@ await test("a research-only answer cannot bypass the required note search", () =
 });
 
 await test("a failed web search is disclosed alongside a note-supported answer", () => {
-  const supported = {
-    status: "completed",
-    text: "The note has the time.",
-    citations: [{ passageId: passage.id, excerpt: "library at 14:00" }],
-  };
   const observation = observeAnswer(
     [
       consumed("delivery-1", "turn-1"),
@@ -179,7 +191,7 @@ await test("a failed web search is disclosed alongside a note-supported answer",
         scope: { turnId: "turn-1" },
         data: { callId: "research-1", outcome: "failed", output: undefined },
       }),
-      reply("turn-1", supported),
+      reply("turn-1", answer),
       turnSettled("turn-1"),
       settled("delivery-1", "turn-1"),
     ],
@@ -187,11 +199,9 @@ await test("a failed web search is disclosed alongside a note-supported answer",
   );
   assert.deepEqual(observation, {
     status: "result",
-    result: {
-      ...supported,
-      text: "The note has the time.\n\nA web search returned no usable sources.",
-    },
+    result: answer,
     evidence: [passage],
+    researchUnavailable: true,
   });
 });
 
@@ -287,7 +297,11 @@ await test("an unhandled steering delivery cannot be credited with the opening t
 });
 
 await test("no-support requires a completed note search, including a successful empty search", () => {
-  const noSupport = { status: "no-support", text: "The notes do not cover that.", citations: [] };
+  const noSupport = {
+    status: "no-support",
+    claims: [],
+    missingEvidence: "The notes do not cover that.",
+  };
   const read = (toolEvents: SessionStreamEvent[]) =>
     observeAnswer(
       [
