@@ -164,7 +164,7 @@ it("keeps each claim's range and source indexes when two claims share a citation
     ok: true,
     answer: {
       status: "completed",
-      text: `${first}\n\n${second}\n\nThe date is not recorded.\n\nNo usable web research was available.`,
+      text: `${first}\n\n${second}\n\nThe date is not recorded.\n\nA web research request did not return usable evidence.`,
       citations: [{ source, excerpt: citation.excerpt, deleted: false }],
       claimCitations: [
         { start: 0, end: first.length, citationIndexes: [0] },

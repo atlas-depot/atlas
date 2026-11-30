@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionEvent, SessionStreamEvent } from "eve/client";
-import { evidenceId } from "../../server/conversation-answer.ts";
+import { evidenceId, resolveAnswer } from "../../server/conversation-answer.ts";
 import type { NotePassageSource } from "../../shared/passages.ts";
 import { createDurableEveAnswerer, observeAnswer } from "./answer-client.ts";
 import { isChatSession, isOrganizeSession } from "./job.ts";
@@ -259,6 +259,36 @@ await test("a later successful research attempt clears the failed search notice"
     result: answer,
     evidence: [passage, webEvidence],
   });
+});
+
+await test("a denied follow-up discloses the missed request and preserves the cited web result", () => {
+  const citation = { passageId: webEvidence.id, excerpt: webEvidence.text };
+  const observation = observeAnswer(
+    [
+      consumed("delivery-1", "turn-1"),
+      ...search("turn-1", "notes-1", "search_notes", { passages: [] }),
+      ...search("turn-1", "first", "research", researchOutput),
+      ...search("turn-1", "follow-up", "research", { status: "not_performed", reason: "denied" }),
+      reply("turn-1", { ...answer, claims: [{ text: webEvidence.text, citations: [citation] }] }),
+      turnSettled("turn-1"),
+      settled("delivery-1", "turn-1"),
+    ],
+    deliveries,
+  );
+  assert.equal(observation.status, "result");
+  const resolved = resolveAnswer(
+    observation.result,
+    observation.evidence,
+    observation.researchUnavailable,
+  );
+  assert.equal(resolved.ok, true);
+  assert.equal(
+    resolved.answer.text,
+    webEvidence.text + "\n\nA web research request did not return usable evidence.",
+  );
+  assert.deepEqual(resolved.answer.citations, [
+    { source: webSource, excerpt: webEvidence.text, deleted: false },
+  ]);
 });
 
 await test("an answer is not read until every steering input has settled, then comes from the last turn", () => {

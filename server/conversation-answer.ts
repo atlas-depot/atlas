@@ -225,7 +225,7 @@ export function resolveAnswer(
     claimCitations.push({ start, end: text.length, citationIndexes: [...indexes] });
   }
   if (missingEvidence.trim()) text = text ? `${text}\n\n${missingEvidence}` : missingEvidence;
-  if (researchUnavailable) text += "\n\nNo usable web research was available.";
+  if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";
   if (!conversationTextSchema.safeParse(text).success)
     return { ok: false, reason: "malformed_result" };
   return status === "no-support"
