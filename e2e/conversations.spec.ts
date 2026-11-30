@@ -321,8 +321,8 @@ for (const [layout, width, height] of [
       await expect(marker).toHaveText(String(index + 1));
       await expect(marker).toHaveAttribute("title", accessibleName);
       const bounds = await marker.boundingBox();
-      expect(bounds?.width).toBeGreaterThanOrEqual(24);
-      expect(bounds?.height).toBeGreaterThanOrEqual(24);
+      expect(bounds?.width).toBeGreaterThanOrEqual(44);
+      expect(bounds?.height).toBeGreaterThanOrEqual(44);
     }
     expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
       true,
@@ -346,6 +346,88 @@ for (const [layout, width, height] of [
         page.locator(`[data-node-type="blockContainer"][data-id="${blockId}"]`),
       ).toHaveAttribute("data-cited-block", "true");
     }
+  });
+}
+
+for (const [layout, width] of [
+  ["desktop", 1280],
+  ["mobile", 375],
+] as const) {
+  test(`inline citations show the web excerpt and distinguish changed notes on ${layout}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({
+      colorScheme: layout === "mobile" ? "dark" : "light",
+      reducedMotion: "reduce",
+    });
+    const api = await setupChat(page);
+    const webUrl = "https://status.example.test/schedule";
+    const excerpt = "Maintenance starts Friday at 14:00 UTC.";
+    const claim = "The update starts Friday afternoon.";
+    api.history = [
+      question(1, "When will maintenance start?"),
+      {
+        ...answer(2, claim),
+        citations: [
+          {
+            source: {
+              kind: "web",
+              url: webUrl,
+              title: "Maintenance schedule",
+              retrievedAt: conversation.createdAt,
+            },
+            excerpt,
+            deleted: false,
+            stale: false,
+          },
+          {
+            source: {
+              kind: "block",
+              noteId: note.id,
+              version: '"runbook:1"',
+              blockId: "old-schedule",
+              headingPath: [],
+            },
+            excerpt: "Maintenance starts at 14:00 UTC.",
+            deleted: false,
+            stale: true,
+          },
+        ],
+        claimCitations: [{ start: 0, end: claim.length, citationIndexes: [0, 1] }],
+      },
+    ];
+    await openChat(page);
+    if (layout === "desktop") {
+      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
+    }
+
+    await expect(chat(page).getByText(claim, { exact: true })).toBeVisible();
+    const stale = chat(page).getByRole("button", { name: /Open source 2.*note changed/ });
+    await expect(stale).toHaveAttribute("data-citation-stale", "true");
+    await expect(stale.locator("svg")).toBeVisible();
+    const marker = chat(page).getByRole("button", {
+      name: "Web source 1, Maintenance schedule, status.example.test",
+    });
+    const bounds = await marker.boundingBox();
+    expect(bounds?.width).toBeGreaterThanOrEqual(44);
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    if (layout === "desktop") await marker.press("Enter");
+    else await marker.click({ position: { x: 3, y: 3 } });
+
+    const popup = page.getByRole("dialog", { name: /status\.example\.test/ });
+    await expect(popup).toContainText(excerpt);
+    const source = popup.getByRole("link", { name: "Maintenance schedule" });
+    await expect(source).toHaveAttribute("href", webUrl);
+    await expect(source).toHaveAttribute("target", "_blank");
+    await expect(source).toHaveAttribute("rel", "noopener noreferrer");
+    const popupBounds = await popup.boundingBox();
+    expect(popupBounds?.x).toBeGreaterThanOrEqual(0);
+    expect(popupBounds!.x + popupBounds!.width).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath(`web-claim-citation-${layout}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+    if (layout === "desktop") await expect(marker).toBeFocused();
   });
 }
 

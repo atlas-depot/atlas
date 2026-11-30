@@ -19,8 +19,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Popover } from "@base-ui/react/popover";
 import { ArrowsInSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsInSimple";
 import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
+import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { NotebookIcon } from "@phosphor-icons/react/dist/csr/Notebook";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
@@ -1051,20 +1053,38 @@ export function ChatWorkspace({
     const { source } = citation;
     const number = index + 1;
     if (source.kind === "web") {
-      const label = `Web source ${number}, ${source.title}`;
+      const host = new URL(source.url).hostname;
+      const label = `Web source ${number}, ${source.title}, ${host}`;
       return (
-        <a
-          key={index}
-          aria-label={label}
-          title={label}
-          className="chat-citation-marker"
-          href={source.url}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <GlobeIcon aria-hidden="true" />
-          {number}
-        </a>
+        <Popover.Root key={index}>
+          <Popover.Trigger
+            render={<Button variant="ghost" size="icon-xs" />}
+            aria-label={label}
+            title={label}
+            className="chat-citation-marker"
+          >
+            <span className="chat-citation-marker-label">
+              <GlobeIcon aria-hidden="true" />
+              {number}
+            </span>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner className="chat-citation-positioner" sideOffset={4}>
+              <Popover.Popup className="chat-citation-popover">
+                <Popover.Title className="chat-citation-meta">Web source · {host}</Popover.Title>
+                <blockquote className="chat-citation-excerpt">{citation.excerpt}</blockquote>
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="chat-citation-link"
+                >
+                  {source.title}
+                </a>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
       );
     }
     const noteTitle = citation.deleted ? "Deleted note source" : resolveNoteTitle(source.noteId);
@@ -1078,13 +1098,17 @@ export function ChatWorkspace({
         size="icon-xs"
         className="chat-citation-marker"
         data-citation-deleted={citation.deleted ? "true" : undefined}
+        data-citation-stale={citation.stale ? "true" : undefined}
         aria-label={label}
         aria-current={isActiveNoteCitation(source) ? "location" : undefined}
         title={label}
         disabled={!enabled || !canOpenSource}
         onClick={() => openNoteCitation(citation, noteTitle)}
       >
-        {number}
+        <span className="chat-citation-marker-label">
+          {citation.stale && !citation.deleted && <ClockCounterClockwiseIcon aria-hidden="true" />}
+          {number}
+        </span>
       </Button>
     );
   }
