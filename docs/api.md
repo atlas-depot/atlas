@@ -124,8 +124,9 @@ answers omit the field and retain message-level citations.
 Every claim must cite note or web evidence returned by a tool for this attempt and quote its
 returned text exactly. The server derives source identities from the tool results. A malformed
 result, unknown source or fabricated excerpt becomes an `incomplete` answer with reason
-`failed`. The answer-support evaluation checks whether the excerpts assigned to each claim
-actually support it. `no-support` means the attempt found
+`failed`. Semantic support is assessed separately by the standalone answer-support evaluation.
+Runtime validation checks the citation mapping, source access and provenance.
+`no-support` means the attempt found
 no supporting retrieved evidence; it carries no citations. It is not proof that no note covers the
 question: note search returns a bounded candidate set and some notes may not be indexed yet. If a
 note source is deleted before publication, generated text is suppressed. History keeps an empty

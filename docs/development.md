@@ -154,9 +154,12 @@ apply anything to staging.
 ### Claim citation migration cutover
 
 `0013_claim-citations` adds a nullable mapping to conversation messages and leaves existing
-history intact. Apply the migration before deploying the new API. Deploy the API, web app and
-private runtime together. Let active answers finish first: the new API rejects old result
-formats. Older frontend bundles reject new history responses that carry claim mappings.
+history intact. Stop accepting new chat work on all old API entry points, including retries and
+regeneration. Let active and queued work drain, or cancel active turns and keep their queues
+paused. Keep old dispatch blocked during the switch, including dispatch triggered by reads and
+maintenance. Apply the migration, then deploy the API, web app and private runtime together.
+The new API rejects old result formats. Older frontend bundles reject new history responses
+that carry claim mappings.
 
 ### Note-index migration cutover
 
