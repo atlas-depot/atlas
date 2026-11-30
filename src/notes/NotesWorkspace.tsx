@@ -28,7 +28,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { noteContentSchema, type CreateNote, type NoteSummary } from "../../shared/notes";
+import {
+  noteContentSchema,
+  type CreateNote,
+  type NoteSummary,
+  type OrganizerOriginal,
+} from "../../shared/notes";
+import type { DraftGeneration } from "../../shared/organize";
 import { SignInLink } from "@/auth/SignInLink";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
@@ -195,6 +201,14 @@ export function NotesWorkspace({
   const [unavailableSourceTarget, setUnavailableSourceTarget] = useState<SourceTarget | null>(null);
   const [unavailableLinkNotice, setUnavailableLinkNotice] = useState<string | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState<CopyLinkNotice | null>(null);
+  const [originalInspectOpen, setOriginalInspectOpen] = useState(false);
+  const [originalInspect, setOriginalInspect] = useState<{
+    noteId: string;
+    original?: OrganizerOriginal;
+    generation?: DraftGeneration;
+  } | null>(null);
+  const [originalLoading, setOriginalLoading] = useState(false);
+  const [originalError, setOriginalError] = useState<string | null>(null);
   const [searchResetToken, setSearchResetToken] = useState(0);
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [chatVisibility, setChatOpen] = useState<boolean | null>(null);
@@ -235,6 +249,10 @@ export function NotesWorkspace({
   const unavailableLinkRef = useRef<HTMLElement>(null);
   const pendingSummaryReads = useRef(new Map<string, Promise<NoteSummary | null>>());
   const privateCacheEpoch = useRef(0);
+  const savedNoteIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    savedNoteIdRef.current = saved?.note.id ?? null;
+  }, [saved?.note.id]);
   const dirty = useMemo(
     () => !editorValid || hasUnsavedChanges(draft, saved?.note ?? null),
     [draft, saved, editorValid],
@@ -294,6 +312,10 @@ export function NotesWorkspace({
     setUnavailableSourceTarget(null);
     setUnavailableLinkNotice(null);
     setCopyLinkNotice(null);
+    setOriginalInspectOpen(false);
+    setOriginalInspect(null);
+    setOriginalLoading(false);
+    setOriginalError(null);
     setSearchResetToken((value) => value + 1);
   }, []);
 
@@ -310,6 +332,10 @@ export function NotesWorkspace({
       setComparison(null);
       setUnavailableLinkNotice(null);
       setCopyLinkNotice(null);
+      setOriginalInspectOpen(false);
+      setOriginalInspect(null);
+      setOriginalLoading(false);
+      setOriginalError(null);
       if (creation) setPendingCreation(null);
       if (deletion) {
         setDeleteFailure(null);
@@ -840,6 +866,62 @@ export function NotesWorkspace({
     setReadFailure((current) => (current?.sourceTarget ? null : current));
   }
 
+  async function loadOriginalForNote(noteId: string) {
+    if (!requestsEnabled || blocked || originalLoading) return;
+    const epoch = privateCacheEpoch.current;
+    setOriginalLoading(true);
+    setOriginalError(null);
+    try {
+      const snapshot = await store.read(noteId, { includeOriginal: true });
+      if (epoch !== privateCacheEpoch.current || savedNoteIdRef.current !== noteId) return;
+      setOriginalInspect({
+        noteId: snapshot.note.id,
+        original: snapshot.note.original,
+        generation: snapshot.note.generation,
+      });
+      setOriginalInspectOpen(true);
+    } catch (error) {
+      if (epoch !== privateCacheEpoch.current || savedNoteIdRef.current !== noteId) return;
+      const kind = classifyFailure(error);
+      if (kind === "unauthenticated") {
+        setLoadState("unauthenticated");
+        clearPrivateCache();
+        return;
+      }
+      setOriginalError("Could not load the original input. Try again.");
+      setOriginalInspectOpen(true);
+    } finally {
+      if (epoch === privateCacheEpoch.current) setOriginalLoading(false);
+    }
+  }
+
+  async function toggleInspectOriginal() {
+    if (!saved?.note.origin) return;
+    if (originalInspectOpen) {
+      setOriginalInspectOpen(false);
+      return;
+    }
+    if (
+      saved.note.original !== undefined ||
+      saved.note.generation !== undefined ||
+      originalInspect?.noteId === saved.note.id
+    ) {
+      setOriginalError(null);
+      setOriginalInspectOpen(true);
+      return;
+    }
+    await loadOriginalForNote(saved.note.id);
+  }
+
+  const inspectedOriginal =
+    saved && originalInspect?.noteId === saved.note.id
+      ? originalInspect.original
+      : saved?.note.original;
+  const inspectedGeneration =
+    saved && originalInspect?.noteId === saved.note.id
+      ? originalInspect.generation
+      : saved?.note.generation;
+
   async function copyNoteLink(noteId: string) {
     const href = buildInternalNoteHref(noteId, window.location.origin);
     if (!navigator.clipboard?.writeText) {
@@ -1156,6 +1238,11 @@ export function NotesWorkspace({
                             {formatNoteTimestamp(saved.note.updatedAt)}
                           </time>
                         </span>
+                        {saved.note.origin?.sourceNoteId === null && (
+                          <span className="note-meta-item">
+                            <span className="note-meta-label">Source</span> Request
+                          </span>
+                        )}
                         {noteSources.length > 0 && (
                           <div className="note-meta-sources">
                             <span className="note-meta-label">
@@ -1235,10 +1322,111 @@ export function NotesWorkspace({
                             </ul>
                           </div>
                         )}
+                        {saved.note.origin && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="note-inspect-original-button"
+                            aria-expanded={originalInspectOpen}
+                            aria-controls="note-original-panel"
+                            disabled={busy || blocked || originalLoading}
+                            onClick={() => void toggleInspectOriginal()}
+                          >
+                            {originalLoading
+                              ? "Loading original..."
+                              : originalInspectOpen
+                                ? "Hide original"
+                                : "Inspect original"}
+                          </Button>
+                        )}
                         {copyLinkNotice && copyLinkNotice.noteId === saved.note.id && (
                           <span role="note" aria-live="polite" className="note-meta-item">
                             {copyLinkNotice.message}
                           </span>
+                        )}
+                      </section>
+                    )}
+                    {saved?.note.origin && originalInspectOpen && (
+                      <section
+                        id="note-original-panel"
+                        aria-label="Original input"
+                        className="note-original-panel space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h2 className="ai-draft-pane-heading">Original input</h2>
+                        </div>
+                        {originalError ? (
+                          <div className="space-y-2">
+                            <p role="alert">{originalError}</p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={busy || blocked || originalLoading}
+                              onClick={() => void loadOriginalForNote(saved.note.id)}
+                            >
+                              Retry
+                            </Button>
+                          </div>
+                        ) : (
+                          <>
+                            <dl aria-label="Original provenance" className="ai-draft-provenance">
+                              <div className="ai-draft-provenance-item">
+                                <dt>Source</dt>
+                                <dd>
+                                  {inspectedOriginal?.kind === "note"
+                                    ? `${inspectedOriginal.title.trim() || "Untitled note"} (Revision ${inspectedOriginal.revision})`
+                                    : saved.note.origin.sourceNoteId === null
+                                      ? "Request"
+                                      : `Saved note (Revision ${saved.note.origin.sourceRevision})`}
+                                </dd>
+                              </div>
+                              <div className="ai-draft-provenance-item">
+                                <dt>Model</dt>
+                                <dd>
+                                  {inspectedGeneration?.runtimeModelId ?? "Model unavailable"}
+                                </dd>
+                              </div>
+                              <div className="ai-draft-provenance-item">
+                                <dt>Generated</dt>
+                                <dd>
+                                  {inspectedGeneration?.generatedAt ? (
+                                    <time dateTime={inspectedGeneration.generatedAt}>
+                                      {formatNoteTimestamp(inspectedGeneration.generatedAt)}
+                                    </time>
+                                  ) : (
+                                    "Generation time unavailable"
+                                  )}
+                                </dd>
+                              </div>
+                            </dl>
+                            {inspectedOriginal?.kind === "request" ? (
+                              <pre className="ai-draft-original-text">{inspectedOriginal.text}</pre>
+                            ) : inspectedOriginal?.kind === "note" ? (
+                              <div className="space-y-3">
+                                {inspectedOriginal.instruction && (
+                                  <div className="ai-draft-original-instruction space-y-1">
+                                    <span className="ai-draft-meta-label">Instruction</span>
+                                    <pre className="ai-draft-original-text">
+                                      {inspectedOriginal.instruction}
+                                    </pre>
+                                  </div>
+                                )}
+                                {typeof inspectedOriginal.content === "string" ? (
+                                  <pre className="ai-draft-original-text">
+                                    {inspectedOriginal.content}
+                                  </pre>
+                                ) : (
+                                  <NoteContentView content={inspectedOriginal.content} />
+                                )}
+                              </div>
+                            ) : (
+                              <p role="note" className="text-sm text-muted-foreground">
+                                Original input is unavailable for this note.
+                              </p>
+                            )}
+                          </>
                         )}
                       </section>
                     )}
@@ -1323,6 +1511,7 @@ export function NotesWorkspace({
               client={organizer}
               source={saved}
               sourceDirty={dirty}
+              hasEditorDraft={draft !== null}
               enabled={requestsEnabled && !blocked}
               canStart={
                 draft !== null &&

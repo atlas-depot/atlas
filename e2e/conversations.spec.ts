@@ -85,7 +85,7 @@ async function setupChat(page: Page) {
       },
     }),
   );
-  await page.route("**/api/organize-work", (route) =>
+  await page.route("**/api/organize-work*", (route) =>
     route.fulfill({ json: { runs: [], drafts: [] } }),
   );
   const api: {

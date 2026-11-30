@@ -30,7 +30,7 @@ async function openDocument(
       },
     }),
   );
-  await page.route("**/api/organize-work", (route) =>
+  await page.route("**/api/organize-work*", (route) =>
     route.fulfill({ json: { runs: [], drafts: [] } }),
   );
   await page.route("**/api/conversations*", (route) =>

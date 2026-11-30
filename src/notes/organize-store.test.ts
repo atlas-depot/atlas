@@ -31,6 +31,103 @@ describe("organize REST client", () => {
     expect(init).toMatchObject({ credentials: "same-origin", signal: expect.any(AbortSignal) });
   });
 
+  it("lists standalone request work when includeRequests is enabled", async () => {
+    const work = {
+      runs: [{ runId, noteId: null }],
+      drafts: [{ ...draft, source: null }],
+    };
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(work));
+    expect(await createOrganizeClient(request).list({ includeRequests: true })).toEqual(work);
+    expect(request.mock.calls[0][0]).toBe("/api/organize-work?include=requests");
+  });
+
+  it("starts standalone and instructed runs via POST /api/organize-runs", async () => {
+    const started = { runId, status: "accepted" };
+    const key = "f0a10b01-4b98-4d4a-aabb-000000000099";
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(started, { status: 202 }))
+      .mockResolvedValueOnce(Response.json(started, { status: 202 }));
+    const client = createOrganizeClient(request);
+
+    expect(await client.startRun({ kind: "request", text: "  Create a checklist\n" }, key)).toEqual(
+      started,
+    );
+    const [reqUrl, reqInit] = request.mock.calls[0];
+    expect(reqUrl).toBe("/api/organize-runs");
+    expect(reqInit?.method).toBe("POST");
+    const reqHeaders = new Headers(reqInit?.headers);
+    expect(reqHeaders.get("Idempotency-Key")).toBe(key);
+    expect(reqHeaders.get("If-Match")).toBeNull();
+    if (typeof reqInit?.body !== "string") throw new Error("Expected JSON request body");
+    expect(JSON.parse(reqInit.body)).toEqual({
+      kind: "request",
+      text: "  Create a checklist\n",
+    });
+
+    expect(
+      await client.startRun(
+        { kind: "note", noteId, instruction: "Add objective and open questions" },
+        key,
+        '"note-v4"',
+      ),
+    ).toEqual(started);
+    const [noteUrl, noteInit] = request.mock.calls[1];
+    expect(noteUrl).toBe("/api/organize-runs");
+    const noteHeaders = new Headers(noteInit?.headers);
+    expect(noteHeaders.get("Idempotency-Key")).toBe(key);
+    expect(noteHeaders.get("If-Match")).toBe('"note-v4"');
+    if (typeof noteInit?.body !== "string") throw new Error("Expected JSON note run body");
+    expect(JSON.parse(noteInit.body)).toEqual({
+      kind: "note",
+      noteId,
+      instruction: "Add objective and open questions",
+    });
+  });
+
+  it("lists and recovers failed standalone organize requests", async () => {
+    const expiresAt = "2026-11-10T09:00:00.000Z";
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ requests: [{ runId, expiresAt }] }))
+      .mockResolvedValueOnce(Response.json({ runId, text: "  exact rough text\n", expiresAt }));
+    const client = createOrganizeClient(request);
+
+    expect(await client.listRecoverableRequests()).toEqual([{ runId, expiresAt }]);
+    expect(await client.recoverRequest(runId)).toEqual({
+      runId,
+      text: "  exact rough text\n",
+      expiresAt,
+    });
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      "/api/organize-requests",
+      `/api/organize-requests/${runId}`,
+    ]);
+  });
+
+  it("reads draft original and generation metadata when includeOriginal is requested", async () => {
+    const enriched = {
+      ...draft,
+      original: {
+        kind: "note" as const,
+        noteId,
+        revision: 3,
+        title: "Planning notes",
+        content: "Test size 12, target 95%",
+        instruction: "Group into objective, method, and open questions.",
+      },
+      generation: {
+        generatedAt: "2026-11-09T09:00:00.000Z",
+        runtimeModelId: "gemini-2.5-flash",
+      },
+    };
+    const request = vi.fn<typeof fetch>().mockResolvedValue(draftResponse(enriched));
+    expect(
+      await createOrganizeClient(request).readDraft(draftId, { includeOriginal: true }),
+    ).toEqual(enriched);
+    expect(request.mock.calls[0][0]).toBe(`/api/note-drafts/${draftId}?include=original`);
+  });
+
   it("starts a run on the note with its If-Match tag", async () => {
     const started = { runId, status: "accepted" };
     const request = vi
