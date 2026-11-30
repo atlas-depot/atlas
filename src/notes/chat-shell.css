@@ -2,12 +2,12 @@
 .chat-dialog {
   color-scheme: light dark;
   --chat-bg: light-dark(#fff, #202020);
-  --chat-rail: light-dark(#f8f9f6, #181818);
-  --chat-surface: light-dark(#f1f2ec, #303030);
-  --chat-ink: light-dark(#161514, #f4f4f4);
-  --chat-muted: light-dark(#71706f, #b6b6b6);
-  --chat-line: light-dark(#ececeb, #414141);
-  --chat-hover: light-dark(#fafafa, #373737);
+  --chat-rail: light-dark(#f8f8f7, #181818);
+  --chat-surface: light-dark(#f1f1f0, #303030);
+  --chat-ink: light-dark(#232323, #f4f4f4);
+  --chat-muted: light-dark(#616161, #b6b6b6);
+  --chat-line: light-dark(#e4e4e2, #414141);
+  --chat-hover: light-dark(#ebebea, #373737);
   --chat-button: var(--chat-ink);
   --chat-on-button: var(--chat-bg);
   --background: var(--chat-bg);

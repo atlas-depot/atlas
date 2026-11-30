@@ -1,16 +1,6 @@
 # Design references for team discussion
 
-## Atlas product design
-
-The [Atlas product board in Paper](https://app.paper.design/file/01KXK0XNVD1Y72XF901W37RPS8/1-0) is the reference for the next UI pass. It covers light and dark variants of Today, Capture, Chat, Search, and the other product areas. The Chat frames establish the left product navigation, central conversation, and right sources pane. Use the board to map those surfaces to the features Atlas supports.
-
-## Current draft review and chat
-
-The current draft review uses one editing surface. On wide screens, the submitted original and editable draft appear side by side. Narrow screens switch between the same two panes and preserve edits and scroll position. Model, generation time, and expiry appear under Details. Save as new note is the primary action. Discard requires confirmation.
-
-Chat uses a white surface, slate rail, linen message and composer surfaces, and near-black primary text and controls in light mode. The chat tokens in `src/notes/chat-shell.css` keep these roles shared across the side panel and full-screen chat. Use the same neutral hierarchy in dark mode.
-
-The remaining references are historical inputs for future visual decisions.
+No current visual direction is locked. Earlier approvals and fixed token/layout values are historical inputs, superseded as implementation requirements by the team's upcoming design review.
 
 ## Preserved artifacts
 
