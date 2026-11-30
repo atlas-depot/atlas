@@ -1,5 +1,6 @@
 .chat-workspace,
-.chat-dialog {
+.chat-dialog,
+.chat-citation-popover {
   color-scheme: light dark;
   --chat-bg: light-dark(#fff, #202020);
   --chat-rail: light-dark(#f8f8f7, #181818);

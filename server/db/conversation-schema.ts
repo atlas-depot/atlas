@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ClaimCitations } from "../../shared/conversations.ts";
 import type { AnswerEvidenceSource } from "../../shared/evidence.ts";
 import type { ContextMessage, ContextRecovery, SourceDependency } from "../conversation-context.ts";
 
@@ -162,6 +163,7 @@ export const conversationMessages = pgTable(
     role: text("role").$type<"user" | "assistant">().notNull(),
     deliveryPolicy: text("delivery_policy").$type<"queue" | "steer">(),
     text: text("text").notNull(),
+    claimCitations: jsonb("claim_citations").$type<ClaimCitations>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .notNull()
@@ -185,6 +187,10 @@ export const conversationMessages = pgTable(
     check(
       "conversation_messages_policy_valid",
       sql`(${table.role} = 'user' AND ${table.deliveryPolicy} IS NOT NULL AND ${table.deliveryPolicy} IN ('queue', 'steer')) OR (${table.role} = 'assistant' AND ${table.deliveryPolicy} IS NULL)`,
+    ),
+    check(
+      "conversation_messages_claim_citations_role_valid",
+      sql`${table.claimCitations} IS NULL OR ${table.role} = 'assistant'`,
     ),
   ],
 );

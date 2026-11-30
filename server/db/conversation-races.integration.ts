@@ -58,6 +58,7 @@ async function fixture() {
     text: "Synthetic answer",
     expectedVersion: 0,
     citations: [{ source, excerpt: "Synthetic excerpt", deleted: false }],
+    claimCitations: [{ start: 0, end: "Synthetic answer".length, citationIndexes: [0] }],
   };
   return { owner, id: parent!.id, turnId: attempt.value.id, noteId: note.note.id, store, payload };
 }

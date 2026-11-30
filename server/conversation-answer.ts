@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { conversationTextSchema, type ClaimCitations } from "../shared/conversations.ts";
 import { noteTextSchema } from "../shared/document.ts";
 import {
   answerEvidenceSourceSchema,
@@ -14,7 +15,7 @@ export type AnswerEvidence = { id: string; text: string; source: AnswerEvidenceS
 /** What one bounded read of the runtime shows. `result` is still unvalidated model output. */
 export type AnswerObservation =
   | { status: "running"; text: string }
-  | { status: "result"; result: unknown; evidence: AnswerEvidence[] }
+  | { status: "result"; result: unknown; evidence: AnswerEvidence[]; researchUnavailable?: true }
   | { status: "cancelled"; text: string }
   | { status: "failed"; text: string }
   | { status: "expired"; text: string };
@@ -36,26 +37,36 @@ export type AnswerRuntime = {
 };
 
 const passageIdSchema = z.string().regex(/^p_[0-9a-f]{16}$/);
-const answerTextSchema = noteTextSchema.refine(
-  (text) => text.trim().length > 0 && text.length <= 100_000,
-);
-
 const citationSchema = z.strictObject({
   passageId: passageIdSchema,
-  excerpt: noteTextSchema.refine((text) => text.length > 0 && text.length <= 1_000),
+  excerpt: noteTextSchema.refine((text) => text.trim().length > 0 && text.length <= 1_000),
 });
 
 /**
- * The only shape a model may return. One flat object keeps the runtime's reply schema
- * portable across providers. A valid shape is not yet a supported answer.
+ * All factual answer text is grouped with its own evidence. The only uncited field
+ * is reserved for details that could not be established.
  */
 export const answerResultSchema = z
   .strictObject({
     status: z.enum(["completed", "no-support"]),
-    text: answerTextSchema,
-    citations: z.array(citationSchema).max(100),
+    claims: z
+      .array(
+        z.strictObject({
+          text: conversationTextSchema.refine((text) => text.trim().length > 0),
+          citations: z.array(citationSchema).min(1).max(100),
+        }),
+      )
+      .max(100),
+    missingEvidence: conversationTextSchema,
   })
-  .refine((result) => (result.status === "completed") === result.citations.length > 0);
+  .refine(({ status, claims, missingEvidence }) =>
+    status === "completed"
+      ? claims.length > 0
+      : claims.length === 0 && missingEvidence.trim().length > 0,
+  )
+  .refine(
+    ({ claims }) => claims.reduce((count, claim) => count + claim.citations.length, 0) <= 100,
+  );
 export type AnswerResult = z.infer<typeof answerResultSchema>;
 
 /**
@@ -66,34 +77,51 @@ export type AnswerResult = z.infer<typeof answerResultSchema>;
 export const answerOutputSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["status", "text", "citations"],
+  required: ["status", "claims", "missingEvidence"],
   properties: {
     status: {
       type: "string",
       enum: ["completed", "no-support"],
       description:
-        "completed only when retrieved passages support the answer; otherwise no-support.",
+        "completed only when retrieved evidence answers at least one requested detail; otherwise no-support.",
     },
-    text: { type: "string", minLength: 1, maxLength: 100_000 },
-    citations: {
+    missingEvidence: {
+      type: "string",
+      maxLength: 100_000,
+      description: "What could not be established or searched. Empty when nothing is missing.",
+    },
+    claims: {
       type: "array",
       maxItems: 100,
-      description: "Empty for no-support. At least one for completed.",
+      description: "One supported factual claim per item. Empty for no-support.",
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["passageId", "excerpt"],
+        required: ["text", "citations"],
         properties: {
-          passageId: {
-            type: "string",
-            pattern: "^p_[0-9a-f]{16}$",
-            description: "An evidence id returned by search_notes or research.",
-          },
-          excerpt: {
-            type: "string",
-            minLength: 1,
-            maxLength: 1000,
-            description: "Text copied exactly from that passage.",
+          text: { type: "string", minLength: 1, maxLength: 100_000 },
+          citations: {
+            type: "array",
+            minItems: 1,
+            maxItems: 100,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["passageId", "excerpt"],
+              properties: {
+                passageId: {
+                  type: "string",
+                  pattern: "^p_[0-9a-f]{16}$",
+                  description: "An evidence id returned by search_notes or research.",
+                },
+                excerpt: {
+                  type: "string",
+                  minLength: 1,
+                  maxLength: 1000,
+                  description: "Text copied exactly from that passage and supporting this claim.",
+                },
+              },
+            },
           },
         },
       },
@@ -154,6 +182,7 @@ export type ResolvedAnswer =
       status: "completed";
       text: string;
       citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[];
+      claimCitations: ClaimCitations;
     }
   | { status: "no-support"; text: string; citations: [] };
 export type AnswerRejection = "malformed_result" | "unknown_source" | "excerpt_mismatch";
@@ -165,22 +194,41 @@ export type AnswerRejection = "malformed_result" | "unknown_source" | "excerpt_m
 export function resolveAnswer(
   result: unknown,
   evidence: readonly AnswerEvidence[],
+  researchUnavailable = false,
 ): { ok: true; answer: ResolvedAnswer } | { ok: false; reason: AnswerRejection } {
   const parsed = answerResultSchema.safeParse(result);
   if (!parsed.success) return { ok: false, reason: "malformed_result" };
-  if (parsed.data.status === "no-support")
-    return { ok: true, answer: { status: "no-support", text: parsed.data.text, citations: [] } };
+  const { status, claims, missingEvidence } = parsed.data;
   const known = new Map(evidence.map((passage) => [passage.id, passage]));
   const citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[] = [];
-  const seen = new Set<string>();
-  for (const citation of parsed.data.citations) {
-    const passage = known.get(citation.passageId);
-    if (!passage) return { ok: false, reason: "unknown_source" };
-    if (!passage.text.includes(citation.excerpt)) return { ok: false, reason: "excerpt_mismatch" };
-    const key = `${citation.passageId}\n${citation.excerpt}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    citations.push({ source: passage.source, excerpt: citation.excerpt, deleted: false });
+  const citationIndexes = new Map<string, number>();
+  const claimCitations: ClaimCitations = [];
+  let text = "";
+  for (const claim of claims) {
+    const indexes = new Set<number>();
+    for (const { passageId, excerpt } of claim.citations) {
+      const passage = known.get(passageId);
+      if (!passage) return { ok: false, reason: "unknown_source" };
+      if (!passage.text.includes(excerpt)) return { ok: false, reason: "excerpt_mismatch" };
+      const key = `${passageId}\n${excerpt}`;
+      let index = citationIndexes.get(key);
+      if (index === undefined) {
+        index = citations.length;
+        citationIndexes.set(key, index);
+        citations.push({ source: passage.source, excerpt, deleted: false });
+      }
+      indexes.add(index);
+    }
+    if (text) text += "\n\n";
+    const start = text.length;
+    text += claim.text;
+    claimCitations.push({ start, end: text.length, citationIndexes: [...indexes] });
   }
-  return { ok: true, answer: { status: "completed", text: parsed.data.text, citations } };
+  if (missingEvidence.trim()) text = text ? `${text}\n\n${missingEvidence}` : missingEvidence;
+  if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";
+  if (!conversationTextSchema.safeParse(text).success)
+    return { ok: false, reason: "malformed_result" };
+  return status === "no-support"
+    ? { ok: true, answer: { status, text, citations: [] } }
+    : { ok: true, answer: { status, text, citations, claimCitations } };
 }

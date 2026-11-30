@@ -10,7 +10,11 @@ import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { Pool } from "pg";
 import { createApp } from "../server/app.ts";
-import { evidenceId, type AnswerRuntime } from "../server/conversation-answer.ts";
+import {
+  evidenceId,
+  type AnswerObservation,
+  type AnswerRuntime,
+} from "../server/conversation-answer.ts";
 import { createConversationAnswers } from "../server/conversation-answers.ts";
 import type { ContextCompactor } from "../server/conversation-context.ts";
 import { readCookie } from "../server/cookies.ts";
@@ -34,6 +38,11 @@ import { createAcceptanceOrganizer } from "./organizer-runtime.ts";
 
 const origin = "http://127.0.0.1:4185";
 const syntheticRuntimeUrl = "https://synthetic-organizer.example.test";
+const noSupport = (missingEvidence: string): AnswerObservation => ({
+  status: "result",
+  evidence: [],
+  result: { status: "no-support", claims: [], missingEvidence },
+});
 
 function account(request: Request) {
   const id = readCookie(request.headers.get("Cookie"), "atlas_session");
@@ -180,28 +189,10 @@ export default async function setup() {
       },
       async inspect(sessionId) {
         const submitted = sessionSubmissions.get(sessionId);
-        if (!submitted || !database) {
-          return {
-            status: "result",
-            evidence: [],
-            result: {
-              status: "no-support",
-              text: "No matching passage was found in your indexed notes.",
-              citations: [],
-            },
-          };
-        }
-        if (submitted.message.includes("Synthetic compacted conversation context.")) {
-          return {
-            status: "result",
-            evidence: [],
-            result: {
-              status: "no-support",
-              text: "Compacted context used.",
-              citations: [],
-            },
-          };
-        }
+        const noMatch = "No matching passage was found in your indexed notes.";
+        if (!submitted || !database) return noSupport(noMatch);
+        if (submitted.message.includes("Synthetic compacted conversation context."))
+          return noSupport("Compacted context used.");
         if (submitted.message.includes("[stay-running]")) {
           return {
             status: "running",
@@ -219,57 +210,31 @@ export default async function setup() {
           .from(conversationTurns)
           .innerJoin(conversations, eq(conversations.id, conversationTurns.conversationId))
           .where(eq(conversationTurns.id, submitted.turnId));
-        if (!turnOwner) {
-          return {
-            status: "result",
-            evidence: [],
-            result: {
-              status: "no-support",
-              text: "No matching passage was found in your indexed notes.",
-              citations: [],
-            },
-          };
-        }
+        if (!turnOwner) return noSupport(noMatch);
         const searchResult = await searchStore.candidates(
           turnOwner.ownerId,
           syntheticEmbedding(submitted.message),
           1,
         );
         const top = searchResult.passages[0];
-        if (!top) {
-          return {
-            status: "result",
-            evidence: [],
-            result: {
-              status: "no-support",
-              text: "No matching passage was found in your indexed notes.",
-              citations: [],
-            },
-          };
-        }
+        if (!top) return noSupport(noMatch);
         const pid = evidenceId(top.source);
         let excerpt = top.text.slice(0, 1_000);
         // Keep an exact source substring without splitting a UTF-16 surrogate pair.
         if (/\p{Surrogate}/u.test(excerpt)) excerpt = excerpt.slice(0, -1);
-        if (submitted.message.includes("[long-answer]") && !submitted.longAnswerPublished) {
-          submitted.longAnswerPublished = true;
-          return {
-            status: "result",
-            evidence: [{ id: pid, text: top.text, source: top.source }],
-            result: {
-              status: "completed",
-              text: "Long answer detail. ".repeat(1_200),
-              citations: [{ passageId: pid, excerpt }],
-            },
-          };
-        }
+        const longAnswer =
+          submitted.message.includes("[long-answer]") && !submitted.longAnswerPublished;
+        if (longAnswer) submitted.longAnswerPublished = true;
+        const text = longAnswer
+          ? "Long answer detail. ".repeat(1_200)
+          : `Grounded answer from your notes: ${top.text}`;
         return {
           status: "result",
           evidence: [{ id: pid, text: top.text, source: top.source }],
           result: {
             status: "completed",
-            text: `Grounded answer from your notes: ${top.text}`,
-            citations: [{ passageId: pid, excerpt }],
+            claims: [{ text, citations: [{ passageId: pid, excerpt }] }],
+            missingEvidence: "",
           },
         };
       },

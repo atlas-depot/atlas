@@ -151,6 +151,16 @@ confirm no chat runtime has an in-flight provider call, then keep the migrated s
 migrations only through the existing authorized environment/operator procedure; local tests do not
 apply anything to staging.
 
+### Claim citation migration cutover
+
+`0013_claim-citations` adds a nullable mapping to conversation messages and leaves existing
+history intact. Stop accepting new chat work on all old API entry points, including retries and
+regeneration. Let active and queued work drain, or cancel active turns and keep their queues
+paused. Keep old dispatch blocked during the switch, including dispatch triggered by reads and
+maintenance. Apply the migration, then deploy the API, web app and private runtime together.
+The new API rejects old result formats. Older frontend bundles reject new history responses
+that carry claim mappings.
+
 ### Note-index migration cutover
 
 `0006_note-index` requires a write-paused cutover. Its backfill runs once. Older writers do not create or refresh index intents, and maintenance cannot recover missing or outdated intents. Overlapping old and new writers are unsupported.

@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  claimCitationsSchema,
   conversationCitationInputsSchema,
   conversationIdSchema,
   conversationTextSchema,
+  validClaimCitations,
 } from "../../shared/conversations.ts";
 import type { openDatabase } from "./connection.ts";
 import { enqueueTurnCleanup } from "./conversation-cleanup.ts";
@@ -49,6 +51,7 @@ const finalizationSchema = z
     citations: conversationCitationInputsSchema.refine((citations) =>
       citations.every((citation) => !citation.deleted),
     ),
+    claimCitations: claimCitationsSchema.optional(),
     expectedVersion: z.number().int().nonnegative(),
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
@@ -59,8 +62,16 @@ const finalizationSchema = z
       : value.reason === undefined &&
         value.text.trim().length > 0 &&
         (value.status === "completed" ? value.citations.length > 0 : value.citations.length === 0),
-  );
+  )
+  .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;
+
+// Older completed answers can replay with their original payload and no claim mapping.
+// A new completed publication always needs a mapping.
+const publicationSchema = finalizationSchema.refine(
+  ({ status, claimCitations }) => status !== "completed" || claimCitations !== undefined,
+  { path: ["claimCitations"], message: "A completed answer must include claim citations." },
+);
 
 /** Caller owns the parent lock and, for citations, all referenced live note locks. */
 export async function publishConversationAnswer(
@@ -71,7 +82,7 @@ export async function publishConversationAnswer(
 ) {
   // Stop publishes without the newer defaulted fields while finalization parses them first.
   // Normalize here so equivalent terminal retries share one payload hash.
-  const data = finalizationSchema.parse(input);
+  const data = publicationSchema.parse(input);
   const [message] = await tx
     .insert(conversationMessages)
     .values({
@@ -82,6 +93,7 @@ export async function publishConversationAnswer(
       role: "assistant",
       turnId: turn.id,
       text: data.text,
+      claimCitations: data.claimCitations,
     })
     .returning();
   if (data.citations.length)

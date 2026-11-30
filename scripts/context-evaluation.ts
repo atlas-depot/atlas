@@ -164,9 +164,11 @@ export async function evaluateContext({
       { role: "system", content: answerInstructions },
       { role: "user", content: composeContext(item.summary, history(item.recent), item.question) },
     ];
-    const queries: string[] = [];
+    const queuedQueries: string[] = [];
+    let sentQueryCount = 0;
     let result: unknown;
     for (let step = 0; step < 4 && result === undefined; step++) {
+      sentQueryCount = queuedQueries.length;
       const message = await complete({ model, messages, tools: answerTools });
       const calls = message.tool_calls ?? [];
       if (calls.length === 0) break;
@@ -197,7 +199,7 @@ export async function evaluateContext({
           });
           continue;
         }
-        queries.push(query.data.query);
+        queuedQueries.push(query.data.query);
         messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -208,7 +210,8 @@ export async function evaluateContext({
         });
       }
     }
-    const resolved = resolveAnswer(result, evidence);
+    const queries = queuedQueries.slice(0, sentQueryCount);
+    const resolved = resolveAnswer(result, queries.length > 0 ? evidence : []);
     const text = resolved.ok ? resolved.answer.text : "";
     const checks = {
       /** History never replaces a fresh search of the current notes. */

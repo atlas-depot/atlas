@@ -45,22 +45,15 @@ const database = setupIndexTestDatabase(async ({ db }) => {
   await db.execute(
     sql`INSERT INTO conversation_messages (id, conversation_id, operation_id, payload_hash, sequence, role, text, turn_id) VALUES (${answerId}, ${id}, ${randomUUID()}, 'synthetic', 2, 'assistant', 'An already delivered historical answer.', ${turnId})`,
   );
-  await db.execute(
-    sql.raw(
-      await readFile(
-        new URL("../../drizzle/0010_conversation-context.sql", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-  await db.execute(
-    sql.raw(
-      await readFile(
-        new URL("../../drizzle/0011_conversation-public-research.sql", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
+  for (const name of [
+    "0010_conversation-context",
+    "0011_conversation-public-research",
+    "0012_organizer-inputs",
+    "0013_claim-citations",
+  ])
+    await db.execute(
+      sql.raw(await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), "utf8")),
+    );
 });
 
 it("upgrades existing history without rewriting identities or inventing complete source provenance", async () => {
@@ -76,6 +69,7 @@ it("upgrades existing history without rewriting identities or inventing complete
       inputIds: [inputId],
     },
   ]);
+  expect(history?.messages[1]).not.toHaveProperty("claimCitations");
   const [legacy] = await database.db
     .select()
     .from(conversationTurns)

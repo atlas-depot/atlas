@@ -2,7 +2,6 @@ import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
 import {
   answerOutputSchema,
-  answerResultSchema,
   readResearchEvidence,
   readSearchEvidence,
   type AnswerEvidence,
@@ -160,31 +159,21 @@ export function observeAnswer(
     } else if (event.type === "call.settled" && researches.has(event.data.callId)) {
       // Research is optional evidence. A failed or denied call never invalidates note evidence;
       // an answer that cites it will still fail because no web source was recorded.
-      if (event.data.outcome === "failed") researchMissing = true;
-      if (event.data.outcome === "completed") {
-        const research = readResearchEvidence(event.data.output);
-        if (!research) researchMissing = true;
-        if (research?.status === "completed") {
-          researchMissing = false;
-          for (const source of research.evidence) evidence.set(source.id, source);
-        }
-      }
+      const research =
+        event.data.outcome === "completed" ? readResearchEvidence(event.data.output) : undefined;
+      researchMissing = research?.status !== "completed";
+      if (research?.status === "completed")
+        for (const source of research.evidence) evidence.set(source.id, source);
     } else if (event.type === "content.completed" && event.scope?.turnId === turnId) {
       const part = resultPartSchema.safeParse(event.data);
       if (part.success) result = { value: part.data.value };
     }
   }
   if (!result || !searched) return { status: "failed", text };
-  let value = result.value;
-  if (researchMissing) {
-    const answer = answerResultSchema.safeParse(value);
-    if (answer.success) {
-      const notice = "\n\nA web search returned no usable sources.";
-      const body = answer.data.text
-        .slice(0, MAX_TEXT - notice.length)
-        .replace(/[\uD800-\uDBFF]$/, "");
-      value = { ...answer.data, text: body + notice };
-    }
-  }
-  return { status: "result", result: value, evidence: [...evidence.values()] };
+  return {
+    status: "result",
+    result: result.value,
+    evidence: [...evidence.values()],
+    ...(researchMissing ? { researchUnavailable: true as const } : {}),
+  };
 }

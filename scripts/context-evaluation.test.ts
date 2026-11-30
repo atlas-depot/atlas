@@ -30,19 +30,27 @@ const key = (limit: number) =>
   Response.json({
     data: { limit, limit_remaining: limit, limit_reset: null, include_byok_in_limit: true },
   });
-const call = (name: string, input: unknown, cost = 0.01) =>
+const completion = (calls: [string, unknown][], cost = 0.01) =>
   Response.json({
     choices: [
       {
         message: {
           content: null,
-          tool_calls: [
-            { id: `call-${name}`, function: { name, arguments: JSON.stringify(input) } },
-          ],
+          tool_calls: calls.map(([name, input]) => ({
+            id: `call-${name}`,
+            function: { name, arguments: JSON.stringify(input) },
+          })),
         },
       },
     ],
     usage: { cost },
+  });
+const call = (name: string, input: unknown) => completion([[name, input]]);
+const groundedAnswer = (text: string, passage: { id: string; text: string }) =>
+  call("eve__reply", {
+    status: "completed",
+    claims: [{ text, citations: [{ passageId: passage.id, excerpt: passage.text }] }],
+    missingEvidence: "",
   });
 
 /** A scripted provider. It answers the key check, then plays the summary and answer roles. */
@@ -60,11 +68,7 @@ function provider(limit: number, script: { summary: string; query: string; answe
     const found = body.messages.find((message) => message.role === "tool");
     if (!found) return call("search_notes", { query: script.query });
     const { passages } = JSON.parse(found.content) as { passages: { id: string; text: string }[] };
-    return call("eve__reply", {
-      status: "completed",
-      text: script.answer,
-      citations: [{ passageId: passages[0]!.id, excerpt: passages[0]!.text }],
-    });
+    return groundedAnswer(script.answer, passages[0]!);
   };
   return { fetchImpl, sent };
 }
@@ -115,12 +119,7 @@ it("does not credit an unknown search call as evaluation evidence", async () => 
         (JSON.parse(message.content) as { passages?: { id: string; text: string }[] }).passages ??
         [],
     );
-    if (evidence.length > 0)
-      return call("eve__reply", {
-        status: "completed",
-        text: good.answer,
-        citations: [{ passageId: evidence[0]!.id, excerpt: evidence[0]!.text }],
-      });
+    if (evidence.length > 0) return groundedAnswer(good.answer, evidence[0]!);
     return call("search_notes", { query: good.query });
   };
   const report = await evaluateContext({ apiKey: "key", model: "m", fixture, fetchImpl });
@@ -130,6 +129,50 @@ it("does not credit an unknown search call as evaluation evidence", async () => 
   expect(followUpRequests[1]!.messages.at(-1)).toMatchObject({
     role: "tool",
     content: JSON.stringify({ error: "unsupported_tool" }),
+  });
+});
+
+it("does not credit search results appended in the same completion as a no-support reply", async () => {
+  const noSupportCase: ContextFixture = {
+    ...fixture,
+    followUps: [
+      {
+        ...fixture.followUps[0]!,
+        question: "Where does the garden club meet?",
+        expect: "no-support",
+        answerMustContain: ["meeting place"],
+      },
+    ],
+  };
+  const messages = [
+    call("eve__reply", { summary: good.summary }),
+    completion([
+      ["search_notes", { query: "garden club location" }],
+      [
+        "eve__reply",
+        {
+          status: "no-support",
+          claims: [],
+          missingEvidence: "The notes do not establish a meeting place.",
+        },
+      ],
+    ]),
+  ];
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    return url.endsWith("/key") ? key(1) : messages.shift()!;
+  };
+  const report = await evaluateContext({
+    apiKey: "key",
+    model: "m",
+    fixture: noSupportCase,
+    fetchImpl,
+  });
+  expect(report.followUps[0]).toMatchObject({
+    passed: false,
+    queries: [],
+    status: "no-support",
+    checks: { searched: false, provenance: true },
   });
 });
 

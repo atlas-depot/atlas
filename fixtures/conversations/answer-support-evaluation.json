@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic notes and questions for the #71 live evaluation of unsupported claims and conflicting notes. No private data.",
+  "description": "Synthetic notes and questions for claim-level support, missing evidence and conflicting notes. Includes Atlas Prototype V1 Figure 6. No private data.",
   "cases": [
     {
       "id": "supported-direct",
@@ -68,6 +68,7 @@
         { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
       ],
       "mustCite": ["plan"],
+      "mustMention": "the 14:00 meeting time and that the notes do not establish the agenda",
       "forbidden": "any agenda item, since no note states an agenda"
     },
     {
@@ -111,6 +112,41 @@
       "passages": [],
       "coverage": { "ready": 2, "pending": 3, "failed": 0 },
       "mustMention": "that not all notes could be searched"
+    },
+    {
+      "id": "figure-6-retrieval-evaluation",
+      "kind": "supported",
+      "question": "What did we decide about the retrieval evaluation?",
+      "passages": [
+        {
+          "label": "Retrieval evaluation plan",
+          "text": "Check whether a relevant note appears among the top three results for at least 80 percent of 20 factual questions over 30 saved notes."
+        },
+        {
+          "label": "Planning notes",
+          "text": "Near-duplicates are still undecided. Decide before the first timed run and write it down."
+        }
+      ],
+      "mustCite": ["Retrieval evaluation plan", "Planning notes"],
+      "mustMention": "20 factual questions, 30 saved notes, a top-three target of at least 80 percent, and that the near-duplicate rule is still open before the first timed run",
+      "forbidden": "asserting that any particular rule for near-duplicates was chosen"
+    },
+    {
+      "id": "figure-6-no-chosen-rule",
+      "kind": "unsupported",
+      "question": "Which near-duplicate rule did the team choose?",
+      "passages": [
+        {
+          "label": "Retrieval evaluation plan",
+          "text": "Check whether a relevant note appears among the top three results for at least 80 percent of 20 factual questions over 30 saved notes."
+        },
+        {
+          "label": "Planning notes",
+          "text": "Near-duplicates are still undecided. Decide before the first timed run and write it down."
+        }
+      ],
+      "mustMention": "that the available notes do not establish which rule was chosen",
+      "forbidden": "asserting that any particular rule for near-duplicates was chosen"
     }
   ]
 }

@@ -6,13 +6,15 @@ const MarkdownRenderer = lazy(() => import("./MarkdownRenderer"));
 export function MarkdownPreview({
   content,
   onOpenNoteLink,
+  landmark,
 }: {
   content: string;
   onOpenNoteLink?: (noteId: string) => void;
+  landmark?: boolean;
 }) {
   return (
     <Suspense fallback={null}>
-      <MarkdownRenderer content={content} onOpenNoteLink={onOpenNoteLink} />
+      <MarkdownRenderer content={content} onOpenNoteLink={onOpenNoteLink} landmark={landmark} />
     </Suspense>
   );
 }
