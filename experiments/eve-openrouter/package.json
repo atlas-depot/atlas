@@ -11,12 +11,12 @@
   },
   "dependencies": {
     "@openrouter/ai-sdk-provider": "3.1.0",
-    "ai": "7.0.172",
+    "ai": "7.0.183",
     "eve": "0.91.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "typescript": "7.0.2"
   },
   "engines": {
