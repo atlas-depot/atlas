@@ -1077,6 +1077,7 @@ export function ChatWorkspace({
         variant="ghost"
         size="icon-xs"
         className="chat-citation-marker"
+        data-citation-deleted={citation.deleted ? "true" : undefined}
         aria-label={label}
         aria-current={isActiveNoteCitation(source) ? "location" : undefined}
         title={label}

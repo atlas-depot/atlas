@@ -558,6 +558,9 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   context,
 }, testInfo) => {
   const aliceCookies = await context.cookies(origin);
+  const excerpt = "PostgreSQL pgvector durability relies on synchronous WAL flushing.";
+  const sourceName = "Open source 1, Postgres Durability Guide, Revision 1";
+  const deletedSourceName = "Open source 1, Deleted note source, Revision 1";
   const noteResponse = await page.request.post("/api/notes", {
     headers: { Origin: origin, "Idempotency-Key": randomUUID() },
     data: {
@@ -580,7 +583,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
             content: [
               {
                 type: "text",
-                text: "PostgreSQL pgvector durability relies on synchronous WAL flushing.",
+                text: excerpt,
                 styles: {},
               },
             ],
@@ -626,11 +629,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
       "Grounded answer from your notes: PostgreSQL pgvector durability relies on synchronous WAL flushing.",
     ),
   ).toBeVisible();
-  await expect(
-    chatRegion.getByText("PostgreSQL pgvector durability relies on synchronous WAL flushing.", {
-      exact: true,
-    }),
-  ).toBeVisible();
+  await expect(chatRegion.getByRole("button", { name: sourceName, exact: true })).toBeVisible();
 
   const listResponse = await page.request.get("/api/conversations?limit=50");
   expect(listResponse.status()).toBe(200);
@@ -657,13 +656,15 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
       .getByRole("list", { name: "Conversation messages" })
       .getByText("How does pgvector durability work?"),
   ).toBeVisible();
+  await reopenedChat.getByRole("button", { name: sourceName, exact: true }).press("Enter");
+  const openedSource = page.getByRole("region", { name: "Opened source" });
+  await expect(openedSource.getByText(excerpt, { exact: true })).toBeVisible();
   await expect(
-    reopenedChat.getByText("PostgreSQL pgvector durability relies on synchronous WAL flushing.", {
-      exact: true,
-    }),
-  ).toBeVisible();
+    page.locator('[data-node-type="blockContainer"][data-id="durability-block"]'),
+  ).toHaveAttribute("data-cited-block", "true");
 
   // A follow-up after reload uses the persisted conversation and returns another grounded answer.
+  await page.getByRole("button", { name: "Open chat", exact: true }).click();
   const followUpInput = reopenedChat.getByRole("textbox", { name: "Message", exact: true });
   await followUpInput.fill("How does pgvector confirm durability?");
   await reopenedChat.getByRole("button", { name: "Send message", exact: true }).click();
@@ -700,11 +701,11 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
       )
       .first(),
   ).toBeVisible();
-  await expect(afterNoteDeleteChat.getByText("Deleted source")).toHaveCount(2);
-  await expect(
-    afterNoteDeleteChat.getByText("Source note was deleted; stored excerpt was removed."),
-  ).toHaveCount(2);
-  await expect(afterNoteDeleteChat.locator(".note-search-excerpt")).toHaveCount(0);
+  const deletedMarkers = afterNoteDeleteChat.getByRole("button", {
+    name: deletedSourceName,
+    exact: true,
+  });
+  await expect(deletedMarkers).toHaveCount(2);
   expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
     true,
   );
@@ -712,6 +713,9 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
     path: testInfo.outputPath("conversations-mobile-api.png"),
     fullPage: true,
   });
+  await deletedMarkers.first().click();
+  await expect(openedSource.getByText(/This cited note was deleted/)).toBeVisible();
+  await expect(openedSource.getByText("Retrieved excerpt", { exact: true })).toHaveCount(0);
 
   // Verify ownership isolation across synthetic accounts before deleting the conversation.
   const bob = newAccount();
@@ -843,10 +847,14 @@ test("compaction keeps delivered answers in UI history and continues from the co
     .click();
   await expect(reopened.getByText(/Long answer detail\./)).toBeVisible();
   await expect(reopened.getByText("Compacted context used.", { exact: true })).toBeVisible();
-  await expect(reopened.getByText("Deleted source")).toBeVisible();
-  await expect(
-    reopened.getByText("Source note was deleted; stored excerpt was removed."),
-  ).toBeVisible();
+  const deletedMarker = reopened.getByRole("button", {
+    name: "Open source 1, Deleted note source, Revision 1",
+    exact: true,
+  });
+  await deletedMarker.click();
+  const openedSource = page.getByRole("region", { name: "Opened source" });
+  await expect(openedSource.getByText(/This cited note was deleted/)).toBeVisible();
+  await expect(openedSource.getByText("Retrieved excerpt", { exact: true })).toHaveCount(0);
 });
 
 test("long indexed passages produce a bounded exact citation without splitting Unicode", async ({

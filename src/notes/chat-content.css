@@ -105,6 +105,10 @@
   text-decoration: underline;
 }
 
+.chat-workspace .chat-citation-marker[data-citation-deleted="true"] {
+  text-decoration: line-through;
+}
+
 .chat-workspace .chat-citation-marker:focus-visible {
   outline: 2px solid var(--chat-ink);
   outline-offset: 2px;
