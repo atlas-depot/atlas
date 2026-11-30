@@ -126,28 +126,35 @@ await test("a successful research tool contributes distinct, server-verified web
   });
 });
 
-await test("a declined research request permits a no-support reply but adds no web evidence", () => {
-  const noSupport = {
-    status: "no-support",
-    claims: [],
-    missingEvidence: "No source supports this yet.",
-  };
-  const observation = observeAnswer(
-    [
-      consumed("delivery-1", "turn-1"),
-      ...search("turn-1", "notes-1", "search_notes", { passages: [] }),
-      ...search("turn-1", "research-1", "research", {
-        status: "not_performed",
-        reason: "denied",
-      }),
-      reply("turn-1", noSupport),
-      turnSettled("turn-1"),
-      settled("delivery-1", "turn-1"),
-    ],
-    deliveries,
-  );
-  assert.deepEqual(observation, { status: "result", result: noSupport, evidence: [] });
-});
+for (const reason of ["denied", "expired", "cancelled", "stale"] as const) {
+  await test(`a ${reason} research request permits a no-support reply and requires a notice`, () => {
+    const noSupport = {
+      status: "no-support",
+      claims: [],
+      missingEvidence: "No source supports this yet.",
+    };
+    const observation = observeAnswer(
+      [
+        consumed("delivery-1", "turn-1"),
+        ...search("turn-1", "notes-1", "search_notes", { passages: [] }),
+        ...search("turn-1", "research-1", "research", {
+          status: "not_performed",
+          reason,
+        }),
+        reply("turn-1", noSupport),
+        turnSettled("turn-1"),
+        settled("delivery-1", "turn-1"),
+      ],
+      deliveries,
+    );
+    assert.deepEqual(observation, {
+      status: "result",
+      result: noSupport,
+      evidence: [],
+      researchUnavailable: true,
+    });
+  });
+}
 
 await test("a research-only answer cannot bypass the required note search", () => {
   const observation = observeAnswer(

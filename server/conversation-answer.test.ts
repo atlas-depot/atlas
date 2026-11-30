@@ -164,7 +164,7 @@ it("keeps each claim's range and source indexes when two claims share a citation
     ok: true,
     answer: {
       status: "completed",
-      text: `${first}\n\n${second}\n\nThe date is not recorded.\n\nA web search returned no usable sources.`,
+      text: `${first}\n\n${second}\n\nThe date is not recorded.\n\nNo usable web research was available.`,
       citations: [{ source, excerpt: citation.excerpt, deleted: false }],
       claimCitations: [
         { start: 0, end: first.length, citationIndexes: [0] },
@@ -173,6 +173,29 @@ it("keeps each claim's range and source indexes when two claims share a citation
     },
   });
 });
+
+it.each(["completed", "no-support"] as const)(
+  "rejects a %s answer when the web research notice would exceed the text limit",
+  (status) => {
+    const result =
+      status === "completed"
+        ? {
+            status,
+            claims: [
+              {
+                text: "x".repeat(100_000),
+                citations: [{ passageId: evidence[0]!.id, excerpt: "library at 14:00" }],
+              },
+            ],
+            missingEvidence: "",
+          }
+        : { status, claims: [], missingEvidence: "x".repeat(100_000) };
+    expect(resolveAnswer(result, evidence)).toMatchObject({ ok: true });
+    const resolved = resolveAnswer(result, evidence, true);
+    expect(resolved.ok).toBe(false);
+    if (!resolved.ok) expect(resolved.reason).toBe("malformed_result");
+  },
+);
 
 it("recomputes passage identity from the recorded source instead of trusting a returned id", () => {
   expect(
