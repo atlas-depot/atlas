@@ -237,6 +237,7 @@ export function NotesWorkspace({
     }
   }
 
+  const workspaceRef = useRef<HTMLElement>(null);
   const busyRef = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -607,6 +608,7 @@ export function NotesWorkspace({
       if (
         !pending &&
         !deleteOpen &&
+        !workspaceRef.current?.querySelector(".ai-draft-panel") &&
         !(event.target instanceof Element && event.target.closest(".chat-workspace"))
       )
         void save();
@@ -964,6 +966,7 @@ export function NotesWorkspace({
 
   return (
     <main
+      ref={workspaceRef}
       className="notes-workspace workspace-shell"
       onFocusCapture={preferNotesOnNarrowScreen}
       onPointerDownCapture={preferNotesOnNarrowScreen}
@@ -989,7 +992,7 @@ export function NotesWorkspace({
         {canShowChat && !chatOpen && (
           <Button
             ref={chatLauncherRef}
-            className="workspace-nav-action"
+            className="workspace-nav-action workspace-chat-launcher"
             aria-label="Open chat"
             title="Open chat"
             variant="ghost"

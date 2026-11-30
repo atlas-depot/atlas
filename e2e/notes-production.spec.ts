@@ -1,5 +1,6 @@
 import {
   openNoteDeleteDialog,
+  serveEmptyOrganizeWork,
   expectEditorContent,
   paragraphDocument,
   serveNotes,
@@ -28,9 +29,7 @@ const serverNote = {
 };
 
 test.beforeEach(async ({ page }) => {
-  await page.route("**/api/organize-work*", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
-  );
+  await serveEmptyOrganizeWork(page);
   await page.route("**/api/conversations*", (route) =>
     route.fulfill({ json: { conversations: [], nextCursor: null } }),
   );

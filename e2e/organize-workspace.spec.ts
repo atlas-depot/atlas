@@ -1,22 +1,21 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { noteContentSchema, type Note } from "../shared/notes.ts";
 import { noteDraftSchema } from "../shared/drafts.ts";
+import {
+  serveReviewScenario,
+  demoModel,
+  planningNote,
+  planningBody,
+  prepareReviewSession,
+} from "./organizer-review-fixture.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
-import { expectEditorContent } from "./notes-editor.ts";
+import { expectEditorContent, organizeWorkUrl, toListRow } from "./notes-editor.ts";
 
 const sourceId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const draftId = runId; // Handoff uses the run ID for the draft.
 const savedId = "00000000-0000-4000-8000-000000000004";
 const date = "2026-11-05T12:00:00.000Z";
-/** GET /api/notes rows carry no content; per-note routes return the full note. */
-const listRow = ({
-  content: _content,
-  original: _original,
-  generation: _generation,
-  ...row
-}: Note) => row;
-
 // Reproduce the hosted edge weakening ETags while compressing JSON responses.
 const compressedHeaders = (tag: string) => ({ ETag: `W/${tag}`, "Atlas-Revision": tag });
 
@@ -65,7 +64,7 @@ async function fixture(page: Page) {
     }),
   );
   await page.route("**/api/notes", (route) =>
-    route.fulfill({ json: { notes: [source, ...(saved ? [saved] : [])].map(listRow) } }),
+    route.fulfill({ json: { notes: [source, ...(saved ? [saved] : [])].map(toListRow) } }),
   );
   await page.route(`**/api/notes/${sourceId}`, (route) => {
     if (route.request().method() === "PUT") {
@@ -84,7 +83,10 @@ async function fixture(page: Page) {
       headers: compressedHeaders(`"source-${sourceRevision}"`),
     });
   });
-  await page.route("**/api/organize-work*", (route) =>
+  await page.route("**/api/organize-requests", (route) =>
+    route.fulfill({ json: { requests: [] } }),
+  );
+  await page.route(organizeWorkUrl, (route) =>
     route.fulfill({
       json: {
         runs: run ? [{ runId, noteId: sourceId }] : [],
@@ -266,7 +268,7 @@ test("Save & organize binds the saved revision and preserves source while draft 
   expect(state.starts).toEqual(['"source-2"']);
   expect(state.sourceWrites).toHaveLength(1);
   expect(state.handoffs).toBe(1);
-  await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeDisabled();
+  await expect(page.getByRole("region", { name: "Original note", exact: true })).toBeHidden();
   await expectEditorContent(draftEditor(page), "Generated note");
   await draftEditor(page).fill("My revised generated note");
   await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
@@ -276,14 +278,14 @@ test("Save & organize binds the saved revision and preserves source while draft 
     "href",
     "https://example.com/reference",
   );
-  await expect(page.locator("main > header").getByRole("status")).toHaveText("Saved");
+  await expect(page.locator("main > header").getByRole("status")).toBeHidden();
   await expect(
     panel(page).locator("header").getByRole("button", { name: "Save as new note", exact: true }),
   ).toBeVisible();
-  const originalBox = await page
-    .getByRole("region", { name: "Original note", exact: true })
+  const originalBox = await panel(page)
+    .getByRole("region", { name: "Submitted original", exact: true })
     .boundingBox();
-  const aiBox = await panel(page).boundingBox();
+  const aiBox = await panel(page).locator(".ai-draft-editor-pane").boundingBox();
   expect(originalBox).not.toBeNull();
   expect(aiBox).not.toBeNull();
   if (originalBox && aiBox)
@@ -463,17 +465,35 @@ test("a rejected final save can reload the current draft and save with its new r
 test("reconnecting other work does not erase local edits to a remotely removed draft", async ({
   page,
 }) => {
-  const state = await fixture(page);
-  state.resumeDraft();
-  if (state.draft) state.draft.source.noteId = savedId;
-  await page.goto("/");
-  await expect(draftEditor(page)).toBeVisible();
-  await page.route("**/api/organize-work*", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
+  await fixture(page);
+  // The other run completes while this note's start is still waiting for confirmation.
+  const otherRun = { runId, noteId: savedId };
+  let transferred = false;
+  await page.route(organizeWorkUrl, (route) =>
+    route.fulfill({ json: { runs: transferred ? [] : [otherRun], drafts: [] } }),
   );
-  await page.route(`**/api/notes/${sourceId}/organize`, (route) => route.abort("failed"));
-  await draftEditor(page).fill("Do not lose these local edits");
+  let finishOtherRun!: () => void;
+  const otherCanFinish = new Promise<void>((resolve) => {
+    finishOtherRun = resolve;
+  });
+  let failStart!: () => void;
+  const startCanFail = new Promise<void>((resolve) => {
+    failStart = resolve;
+  });
+  await page.route(`**/api/organize-runs/${runId}`, async (route) => {
+    await otherCanFinish;
+    await route.fallback();
+  });
+  await page.route(`**/api/notes/${sourceId}/organize`, async (route) => {
+    finishOtherRun();
+    await startCanFail;
+    await route.abort("failed");
+  });
+  await page.goto("/");
   await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await draftEditor(page).fill("Do not lose these local edits");
+  transferred = true;
+  failStart();
   await expect(
     page.getByRole("alert").filter({ hasText: "Could not confirm Organize started" }),
   ).toBeVisible();
@@ -513,9 +533,7 @@ test("session revalidation pauses draft autosave and account switching clears pr
   await expect(page.getByText("Checking your session. Note requests are paused.")).toBeVisible();
   await page.clock.fastForward(1_000);
   expect(writes).toBe(0);
-  await page.route("**/api/organize-work*", (route) =>
-    route.fulfill({ json: { runs: [], drafts: [] } }),
-  );
+  await page.route(organizeWorkUrl, (route) => route.fulfill({ json: { runs: [], drafts: [] } }));
   await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
   finishSession?.();
   await expect(
@@ -666,7 +684,7 @@ test("a missing run recovers an already delivered draft before offering dismissa
   state.resumeRun();
   state.resumeDraft();
   let reads = 0;
-  await page.route("**/api/organize-work*", (route) =>
+  await page.route(organizeWorkUrl, (route) =>
     route.fulfill({
       json: { runs: [{ runId, noteId: sourceId }], drafts: reads++ === 0 ? [] : [state.draft] },
     }),
@@ -689,7 +707,7 @@ test("missing run recovery stays retryable while the delivered-draft check is un
   const state = await fixture(page);
   state.resumeRun();
   let reads = 0;
-  await page.route("**/api/organize-work*", (route) =>
+  await page.route(organizeWorkUrl, (route) =>
     reads++ === 0
       ? route.fulfill({ json: { runs: [{ runId, noteId: sourceId }], drafts: [] } })
       : route.abort("failed"),
@@ -755,7 +773,7 @@ for (const settled of [false, true]) {
     const delayed = new Promise<void>((resolve) => {
       releaseList = resolve;
     });
-    await page.route("**/api/organize-work*", async (route) => {
+    await page.route(organizeWorkUrl, async (route) => {
       if (++listCalls === 3) {
         await delayed;
         return route.fulfill({
@@ -855,7 +873,7 @@ for (const changed of ["edited", "deleted"] as const) {
             ...(changed === "edited" && originalSaved
               ? [{ ...originalSaved, title: "Changed elsewhere" }]
               : []),
-          ].map(listRow),
+          ].map(toListRow),
         },
       });
     });
@@ -909,8 +927,16 @@ test("a source changed after handoff keeps the draft's bound origin when saved",
   await page.getByRole("button", { name: "Organize", exact: true }).click();
   await expect(draftEditor(page)).toBeVisible();
   expect(state.draft?.source.revision).toBe(1);
-  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Source edited later");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  // Another client can edit the source while the draft comparison occupies this workspace.
+  const status = await page.evaluate(async (id) => {
+    const response = await fetch(`/api/notes/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-Match": '"source-1"' },
+      body: JSON.stringify({ title: "Source edited later", content: "Original note" }),
+    });
+    return response.status;
+  }, sourceId);
+  expect(status).toBe(200);
   await expect.poll(() => state.source.title).toBe("Source edited later");
   await page.reload();
   await expect(panel(page)).toContainText(
@@ -965,154 +991,7 @@ test("standalone request creates a draft with no saved note selected, shows prov
   page,
 }, testInfo) => {
   const requestText = "Create a note titled Review checklist: check the source links.";
-  const requestRunId = "00000000-0000-4000-8000-000000000101";
-  const savedReviewId = "00000000-0000-4000-8000-000000000102";
-  const generatedAt = "2026-11-30T08:15:00.000Z";
-  const modelId = "gemini-2.5-flash";
-  const starts: { body: unknown; idempotencyKey: string | null; ifMatch: string | null }[] = [];
-  let activeRun = false;
-  let storedDraft: {
-    id: string;
-    title: string;
-    content: string | Record<string, unknown>;
-    etag: string;
-    source: null;
-    sources: { id: string; title: string; url: string }[];
-    original: { kind: "request"; text: string };
-    generation: { generatedAt: string; runtimeModelId: string };
-    expiresAt: string;
-    updatedAt: string;
-  } | null = null;
-  let draftRevision = 1;
-  let savedNote: Note | null = null;
-
-  await page.route("**/api/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        user: { id: "user_alice", email: "alice@example.test", firstName: "Alice", lastName: null },
-      },
-    }),
-  );
-  await page.route("**/api/conversations*", (route) =>
-    route.fulfill({ json: { conversations: [], nextCursor: null } }),
-  );
-  await page.route("**/api/organize-requests", (route) =>
-    route.fulfill({ json: { requests: [] } }),
-  );
-  await page.route("**/api/notes", (route) =>
-    route.fulfill({ json: { notes: savedNote ? [listRow(savedNote)] : [] } }),
-  );
-  await page.route(`**/api/notes/${savedReviewId}*`, (route) => {
-    if (!savedNote) return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    const includeOriginal =
-      new URL(route.request().url()).searchParams.get("include") === "original";
-    const { original, generation, ...base } = savedNote;
-    return route.fulfill({
-      json: includeOriginal ? { ...base, original, generation } : base,
-      headers: compressedHeaders('"review-1"'),
-    });
-  });
-  await page.route("**/api/organize-work*", (route) => {
-    const includeRequests =
-      new URL(route.request().url()).searchParams.get("include") === "requests";
-    const drafts =
-      includeRequests && storedDraft
-        ? [
-            (() => {
-              const { original: _o, generation: _g, ...plain } = storedDraft;
-              return plain;
-            })(),
-          ]
-        : [];
-    return route.fulfill({
-      json: {
-        runs: includeRequests && activeRun ? [{ runId: requestRunId, noteId: null }] : [],
-        drafts,
-      },
-    });
-  });
-  await page.route("**/api/organize-runs", (route) => {
-    starts.push({
-      body: route.request().postDataJSON(),
-      idempotencyKey: route.request().headers()["idempotency-key"] ?? null,
-      ifMatch: route.request().headers()["if-match"] ?? null,
-    });
-    activeRun = true;
-    return route.fulfill({ status: 202, json: { runId: requestRunId, status: "accepted" } });
-  });
-  await page.route(`**/api/organize-runs/${requestRunId}`, (route) =>
-    route.fulfill({
-      json: {
-        runId: requestRunId,
-        status: "draft",
-        source: null,
-        draft: {
-          title: "Review checklist",
-          markdown: "- Check every source link before publishing.",
-          sources: [],
-          generation: { generatedAt, runtimeModelId: modelId },
-        },
-      },
-    }),
-  );
-  await page.route(`**/api/organize-runs/${requestRunId}/handoff`, (route) => {
-    activeRun = false;
-    storedDraft = {
-      id: requestRunId,
-      title: "Review checklist",
-      content: "- Check every source link before publishing.",
-      etag: `"req-draft-${draftRevision}"`,
-      source: null,
-      sources: [],
-      original: { kind: "request", text: requestText },
-      generation: { generatedAt, runtimeModelId: modelId },
-      expiresAt: "2099-11-06T12:00:00.000Z",
-      updatedAt: date,
-    };
-    const { original: _o, generation: _g, ...plain } = storedDraft;
-    return route.fulfill({ json: plain, headers: compressedHeaders(storedDraft.etag) });
-  });
-  await page.route(`**/api/note-drafts/${requestRunId}**`, (route) => {
-    if (!storedDraft) return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    const url = new URL(route.request().url());
-    if (url.pathname.endsWith("/save") && route.request().method() === "POST") {
-      const parsed = noteContentSchema.parse(route.request().postDataJSON());
-      savedNote = {
-        id: savedReviewId,
-        title: parsed.title,
-        content: parsed.content,
-        origin: { sourceNoteId: null, sourceRevision: null, sources: [] },
-        original: storedDraft.original,
-        generation: storedDraft.generation,
-        createdAt: date,
-        updatedAt: date,
-      };
-      storedDraft = null;
-      const { original: _o, generation: _g, ...base } = savedNote;
-      return route.fulfill({
-        status: 201,
-        json: base,
-        headers: compressedHeaders('"review-1"'),
-      });
-    }
-    if (route.request().method() === "PUT") {
-      const parsed = noteContentSchema.parse(route.request().postDataJSON());
-      draftRevision += 1;
-      storedDraft = {
-        ...storedDraft,
-        ...parsed,
-        etag: `"req-draft-${draftRevision}"`,
-      };
-      const { original: _o, generation: _g, ...plain } = storedDraft;
-      return route.fulfill({ json: plain, headers: compressedHeaders(storedDraft.etag) });
-    }
-    const includeOriginal = url.searchParams.get("include") === "original";
-    const { original: _o, generation: _g, ...plain } = storedDraft;
-    return route.fulfill({
-      json: includeOriginal ? storedDraft : plain,
-      headers: compressedHeaders(storedDraft.etag),
-    });
-  });
+  const { starts } = await serveReviewScenario(page);
 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
@@ -1130,11 +1009,13 @@ test("standalone request creates a draft with no saved note selected, shows prov
   expect(starts[0].idempotencyKey).toMatch(/^[0-9a-f-]{36}$/i);
   expect(starts[0].ifMatch).toBeNull();
 
-  await expect(panel(page)).toContainText("Model-generated draft");
+  await expect(panel(page).getByRole("heading", { name: "AI draft", exact: true })).toBeVisible();
+  await panel(page).getByText("Details", { exact: true }).click();
   const provenance = panel(page).getByLabel("Draft provenance");
-  await expect(provenance).toContainText("Request");
-  await expect(provenance).toContainText(modelId);
-  await expect(provenance.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
+  await expect(panel(page).locator("header")).toContainText("Request");
+  await expect(provenance).toContainText(demoModel);
+  await expect(provenance.locator('time[datetime="2026-11-30T09:00:00.000Z"]')).toBeVisible();
+  await panel(page).getByText("Details", { exact: true }).click();
 
   const submittedOriginal = panel(page).getByRole("region", {
     name: "Submitted original",
@@ -1169,7 +1050,6 @@ test("standalone request creates a draft with no saved note selected, shows prov
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
   await page.screenshot({
     path: testInfo.outputPath("issue-115-standalone-mobile.png"),
-    fullPage: true,
   });
   await panel(page).getByRole("button", { name: "Editable draft", exact: true }).click();
   await expect(
@@ -1197,221 +1077,17 @@ test("standalone request creates a draft with no saved note selected, shows prov
   const originalPanel = page.getByRole("region", { name: "Original input", exact: true });
   await expect(originalPanel).toBeVisible();
   await expect(originalPanel).toContainText(requestText);
-  await expect(originalPanel).toContainText(modelId);
-  await expect(originalPanel.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
+  await expect(originalPanel).toContainText(demoModel);
+  await expect(originalPanel.locator(`time[datetime="2026-11-30T09:00:00.000Z"]`)).toBeVisible();
 });
 
 test("instructed organize of Planning notes compares exact original, preserves mobile edits across view switches, and handles discard, failure, and lost save", async ({
   page,
 }, testInfo) => {
-  const planningId = "00000000-0000-4000-8000-000000000201";
-  const savedOrganizedId = "00000000-0000-4000-8000-000000000209";
   const instructionText = "Organize with an objective, method, and open questions.";
-  const planningBody =
-    "Test size: 24 participants\nTarget: 95% completion rate\nRough study notes.";
-  const generatedAt = "2026-11-30T09:00:00.000Z";
-  const modelId = "gemini-2.5-pro";
-  const planningNote: Note = {
-    id: planningId,
-    title: "Planning notes",
-    content: planningBody,
-    createdAt: date,
-    updatedAt: date,
-  };
-  let runCounter = 0;
-  let activeRun: { runId: string; shouldFail: boolean; instruction: string } | null = null;
-  let storedDraft: {
-    id: string;
-    title: string;
-    content: string | Record<string, unknown>;
-    etag: string;
-    source: { noteId: string; revision: number; stale: boolean; deleted: boolean };
-    sources: { id: string; title: string; url: string }[];
-    original: {
-      kind: "note";
-      noteId: string;
-      revision: number;
-      title: string;
-      content: string;
-      instruction?: string;
-    };
-    generation: { generatedAt: string; runtimeModelId: string };
-    expiresAt: string;
-    updatedAt: string;
-  } | null = null;
-  let draftRevision = 1;
-  let savedNote: Note | null = null;
-  let loseNextFinalSave = false;
-  let saveCalls = 0;
-  const runRequests: { body: unknown; ifMatch: string | null; key: string | null }[] = [];
-
-  await page.route("**/api/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        user: { id: "user_alice", email: "alice@example.test", firstName: "Alice", lastName: null },
-      },
-    }),
-  );
-  await page.route("**/api/conversations*", (route) =>
-    route.fulfill({ json: { conversations: [], nextCursor: null } }),
-  );
-  await page.route("**/api/organize-requests", (route) =>
-    route.fulfill({ json: { requests: [] } }),
-  );
-  await page.route("**/api/notes", (route) =>
-    route.fulfill({
-      json: { notes: [planningNote, ...(savedNote ? [savedNote] : [])].map(listRow) },
-    }),
-  );
-  await page.route(`**/api/notes/${planningId}*`, (route) =>
-    route.fulfill({ json: planningNote, headers: compressedHeaders('"plan-1"') }),
-  );
-  await page.route(`**/api/notes/${savedOrganizedId}*`, (route) => {
-    if (!savedNote) return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    return route.fulfill({ json: savedNote, headers: compressedHeaders('"org-1"') });
-  });
-  await page.route("**/api/organize-work*", (route) => {
-    const drafts = storedDraft
-      ? [
-          (() => {
-            const { original: _o, generation: _g, ...plain } = storedDraft;
-            return plain;
-          })(),
-        ]
-      : [];
-    return route.fulfill({
-      json: {
-        runs: activeRun ? [{ runId: activeRun.runId, noteId: planningId }] : [],
-        drafts,
-      },
-    });
-  });
-  await page.route("**/api/organize-runs", (route) => {
-    const body = route.request().postDataJSON() as {
-      kind: "note";
-      noteId: string;
-      instruction?: string;
-    };
-    runRequests.push({
-      body,
-      ifMatch: route.request().headers()["if-match"] ?? null,
-      key: route.request().headers()["idempotency-key"] ?? null,
-    });
-    runCounter += 1;
-    const nextRunId = `00000000-0000-4000-8000-00000000021${runCounter}`;
-    activeRun = {
-      runId: nextRunId,
-      shouldFail: runCounter === 1,
-      instruction: body.instruction ?? "",
-    };
-    return route.fulfill({ status: 202, json: { runId: nextRunId, status: "accepted" } });
-  });
-  await page.route("**/api/organize-runs/**", (route) => {
-    const url = new URL(route.request().url());
-    const segments = url.pathname.split("/").filter(Boolean);
-    const currentRunId = segments[2];
-    const action = segments[3];
-    if (action === "handoff" && activeRun && activeRun.runId === currentRunId) {
-      const instruction = activeRun.instruction;
-      activeRun = null;
-      draftRevision = 1;
-      storedDraft = {
-        id: currentRunId,
-        title: "Structured planning notes",
-        content:
-          "## Objective\nValidate completion with 24 participants.\n\n## Method\nTarget 95% completion rate.\n\n## Open questions\n- Confirm recruitment timeline.",
-        etag: `"plan-draft-${draftRevision}"`,
-        source: { noteId: planningId, revision: 1, stale: false, deleted: false },
-        sources: [],
-        original: {
-          kind: "note",
-          noteId: planningId,
-          revision: 1,
-          title: planningNote.title,
-          content: planningBody,
-          instruction,
-        },
-        generation: { generatedAt, runtimeModelId: modelId },
-        expiresAt: "2099-11-06T12:00:00.000Z",
-        updatedAt: date,
-      };
-      const { original: _o, generation: _g, ...plain } = storedDraft;
-      return route.fulfill({ json: plain, headers: compressedHeaders(storedDraft.etag) });
-    }
-    if (!activeRun || activeRun.runId !== currentRunId) {
-      return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    }
-    if (activeRun.shouldFail) {
-      return route.fulfill({
-        json: { runId: currentRunId, status: "failed", reason: "generation_failed" },
-      });
-    }
-    return route.fulfill({
-      json: {
-        runId: currentRunId,
-        status: "draft",
-        source: { noteId: planningId, revision: 1, stale: false },
-        draft: {
-          title: "Structured planning notes",
-          markdown:
-            "## Objective\nValidate completion with 24 participants.\n\n## Method\nTarget 95% completion rate.\n\n## Open questions\n- Confirm recruitment timeline.",
-          sources: [],
-          generation: { generatedAt, runtimeModelId: modelId },
-        },
-      },
-    });
-  });
-  await page.route("**/api/note-drafts/**", (route) => {
-    const url = new URL(route.request().url());
-    if (!storedDraft && !url.pathname.endsWith("/save")) {
-      return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    }
-    if (url.pathname.endsWith("/save") && route.request().method() === "POST") {
-      const parsed = noteContentSchema.parse(route.request().postDataJSON());
-      if (!savedNote) {
-        saveCalls += 1;
-        savedNote = {
-          id: savedOrganizedId,
-          title: parsed.title,
-          content: parsed.content,
-          origin: { sourceNoteId: planningId, sourceRevision: 1, sources: [] },
-          original: storedDraft?.original,
-          generation: storedDraft?.generation,
-          createdAt: date,
-          updatedAt: date,
-        };
-      }
-      if (loseNextFinalSave) {
-        loseNextFinalSave = false;
-        return route.abort("failed");
-      }
-      storedDraft = null;
-      const { original: _o, generation: _g, ...base } = savedNote;
-      return route.fulfill({
-        status: 201,
-        json: base,
-        headers: compressedHeaders('"org-1"'),
-      });
-    }
-    if (route.request().method() === "DELETE") {
-      storedDraft = null;
-      return route.fulfill({ status: 204 });
-    }
-    if (route.request().method() === "PUT" && storedDraft) {
-      const parsed = noteContentSchema.parse(route.request().postDataJSON());
-      draftRevision += 1;
-      storedDraft = { ...storedDraft, ...parsed, etag: `"plan-draft-${draftRevision}"` };
-      const { original: _o, generation: _g, ...plain } = storedDraft;
-      return route.fulfill({ json: plain, headers: compressedHeaders(storedDraft.etag) });
-    }
-    if (!storedDraft) return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } });
-    const includeOriginal = url.searchParams.get("include") === "original";
-    const { original: _o, generation: _g, ...plain } = storedDraft;
-    return route.fulfill({
-      json: includeOriginal ? storedDraft : plain,
-      headers: compressedHeaders(storedDraft.etag),
-    });
-  });
+  const state = await serveReviewScenario(page, { source: planningNote, failFirst: true });
+  const runRequests = state.starts;
+  const planningId = planningNote.id;
 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
@@ -1455,7 +1131,10 @@ test("instructed organize of Planning notes compares exact original, preserves m
   await expect(submittedOriginal).toContainText(instructionText);
   await expect(submittedOriginal).toContainText("Test size: 24 participants");
   await expect(submittedOriginal).toContainText("Target: 95% completion rate");
-  await expect(panel(page).getByLabel("Draft provenance")).toContainText(modelId);
+  await panel(page).getByText("Details", { exact: true }).click();
+  await expectEditorContent(draftEditor(page), /Validate completion with 24 participants/);
+  await expect(panel(page).getByLabel("Draft provenance")).toContainText(demoModel);
+  await panel(page).getByText("Details", { exact: true }).click();
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
   await page.screenshot({
     path: testInfo.outputPath("issue-115-instructed-desktop.png"),
@@ -1477,7 +1156,6 @@ test("instructed organize of Planning notes compares exact original, preserves m
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
   await page.screenshot({
     path: testInfo.outputPath("issue-115-instructed-mobile.png"),
-    fullPage: true,
   });
 
   await panel(page).getByRole("button", { name: "Editable draft", exact: true }).click();
@@ -1502,7 +1180,7 @@ test("instructed organize of Planning notes compares exact original, preserves m
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("button", { name: "Organize", exact: true }).click();
   await expect(panel(page)).toBeVisible();
-  loseNextFinalSave = true;
+  state.loseNextSave();
   await panel(page).getByRole("button", { name: "Save as new note", exact: true }).click();
   await expect(panel(page)).toContainText("Could not confirm the new note was saved.");
   await expect(
@@ -1510,19 +1188,27 @@ test("instructed organize of Planning notes compares exact original, preserves m
   ).toBeDisabled();
   await panel(page).getByRole("button", { name: "Retry saving note", exact: true }).click();
   await expect(panel(page)).toHaveCount(0);
-  expect(saveCalls).toBe(1);
+  expect(state.saved?.title).toBe("Structured planning notes");
   await expect(
     page.getByRole("navigation", { name: "Notes", exact: true }).locator("li"),
   ).toHaveCount(2);
-  expect(planningNote.content).toBe(planningBody);
+  expect(state.sourceWrites).toEqual([]);
+  await page
+    .getByRole("navigation", { name: "Notes", exact: true })
+    .getByRole("button", { name: "Planning notes", exact: true })
+    .click();
+  await expectEditorContent(
+    page
+      .getByRole("region", { name: "Original note", exact: true })
+      .getByRole("textbox", { name: /^(Note content|Markdown source)$/ }),
+    planningBody,
+  );
 });
 
-test("legacy draft displays unavailable metadata truthfully and recoverable failed standalone request restores exact text", async ({
+test("legacy draft distinguishes unavailable metadata from a retryable read failure", async ({
   page,
 }) => {
-  const failedReqId = "00000000-0000-4000-8000-000000000301";
   const legacyDraftId = "00000000-0000-4000-8000-000000000302";
-  const recoveredText = "  Keep exact indentation\n- Bullet one\n- Bullet two";
   const legacyDraft = {
     id: legacyDraftId,
     title: "Legacy organized draft",
@@ -1534,34 +1220,71 @@ test("legacy draft displays unavailable metadata truthfully and recoverable fail
     updatedAt: date,
   };
 
-  await page.route("**/api/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        user: { id: "user_alice", email: "alice@example.test", firstName: "Alice", lastName: null },
-      },
-    }),
-  );
-  await page.route("**/api/conversations*", (route) =>
-    route.fulfill({ json: { conversations: [], nextCursor: null } }),
-  );
+  await prepareReviewSession(page);
   await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
-  await page.route("**/api/organize-work*", (route) =>
+  await page.route(organizeWorkUrl, (route) =>
     route.fulfill({ json: { runs: [], drafts: [legacyDraft] } }),
   );
   let failFirstMetadataFetch = true;
-  await page.route(`**/api/note-drafts/${legacyDraftId}*`, (route) => {
-    if (
-      failFirstMetadataFetch &&
-      new URL(route.request().url()).searchParams.get("include") === "original"
-    ) {
-      failFirstMetadataFetch = false;
-      return route.fulfill({
-        status: 503,
-        json: { error: { code: "SERVICE_UNAVAILABLE", message: "Temporary failure" } },
-      });
+  await page.route(
+    (url) =>
+      url.pathname === `/api/note-drafts/${legacyDraftId}` &&
+      (!url.search || url.search === "?include=original"),
+    (route) => {
+      if (
+        failFirstMetadataFetch &&
+        new URL(route.request().url()).searchParams.get("include") === "original"
+      ) {
+        failFirstMetadataFetch = false;
+        return route.fulfill({
+          status: 503,
+          json: { error: { code: "SERVICE_UNAVAILABLE", message: "Temporary failure" } },
+        });
+      }
+      return route.fulfill({ json: legacyDraft, headers: compressedHeaders(legacyDraft.etag) });
+    },
+  );
+  await page.goto("/");
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page).getByRole("heading", { name: "AI draft", exact: true })).toBeVisible();
+  await panel(page).getByText("Details", { exact: true }).click();
+  const provenance = panel(page).getByLabel("Draft provenance");
+  await expect(panel(page).locator("header")).toContainText("Request");
+  // A transient metadata fetch failure is retryable and never mislabeled as a legacy draft.
+  await expect(provenance).toContainText("Could not load");
+  await expect(
+    panel(page).getByRole("region", { name: "Submitted original", exact: true }),
+  ).toContainText("Could not load the original input.");
+  await panel(page).getByRole("button", { name: "Retry loading original", exact: true }).click();
+  // Once a 200 OK omits original and generation, the legacy unavailable state displays truthfully.
+  await expect(provenance).toContainText("Model unavailable");
+  await expect(provenance).toContainText("Generation time unavailable");
+  await expect(
+    panel(page).getByRole("region", { name: "Submitted original", exact: true }),
+  ).toContainText("Original input is unavailable for this legacy draft.");
+
+  const saveButton = panel(page).getByRole("button", { name: "Save as new note", exact: true });
+  await tabTo(page, saveButton);
+});
+
+async function tabTo(page: Page, target: Locator) {
+  // A programmatic focus() would also succeed for an unreachable control.
+  for (let i = 0; i < 60; i++) {
+    await page.keyboard.press("Tab");
+    if (await target.and(page.locator(":focus-visible")).count()) {
+      await expect(target).not.toHaveCSS("box-shadow", "none");
+      return;
     }
-    return route.fulfill({ json: legacyDraft, headers: compressedHeaders(legacyDraft.etag) });
-  });
+  }
+  throw new Error("Control was not reachable by Tab");
+}
+
+test("restoring a failed request only replaces existing composer text after confirmation", async ({
+  page,
+}) => {
+  await serveReviewScenario(page);
+  const failedReqId = "00000000-0000-4000-8000-000000000301";
+  const recoveredText = "  Keep exact indentation\n- Bullet one\n- Bullet two";
   await page.route("**/api/organize-requests", (route) =>
     route.fulfill({
       json: { requests: [{ runId: failedReqId, expiresAt: "2099-11-06T12:00:00.000Z" }] },
@@ -1578,35 +1301,61 @@ test("legacy draft displays unavailable metadata truthfully and recoverable fail
   );
 
   await page.goto("/");
-  await expect(panel(page)).toBeVisible();
-  await expect(panel(page)).toContainText("Model-generated draft");
-  const provenance = panel(page).getByLabel("Draft provenance");
-  await expect(provenance).toContainText("Request");
-  // A transient metadata fetch failure is retryable and never mislabeled as a legacy draft.
-  await expect(provenance).toContainText("Could not load");
-  await expect(
-    panel(page).getByRole("region", { name: "Submitted original", exact: true }),
-  ).toContainText("Could not load the original input.");
-  await panel(page).getByRole("button", { name: "Retry loading original", exact: true }).click();
-  // Once a 200 OK omits original and generation, the legacy unavailable state displays truthfully.
-  await expect(provenance).toContainText("Model unavailable");
-  await expect(provenance).toContainText("Generation time unavailable");
-  await expect(
-    panel(page).getByRole("region", { name: "Submitted original", exact: true }),
-  ).toContainText("Original input is unavailable for this legacy draft.");
-
-  // Keyboard access & visible focus on recoverable request restore and draft actions.
+  const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await input.fill("Unsubmitted work");
   const restoreButton = page.getByRole("button", { name: "Restore failed request", exact: true });
-  await expect(restoreButton).toBeVisible();
-  await restoreButton.focus();
-  await expect(restoreButton).toBeFocused();
+  await tabTo(page, restoreButton);
   await page.keyboard.press("Enter");
+  const confirm = page.getByRole("alertdialog", { name: "Replace current request?" });
+  await confirm.getByRole("button", { name: "Keep current" }).click();
+  await expect(input).toHaveValue("Unsubmitted work");
+  await restoreButton.click();
+  await confirm.getByRole("button", { name: "Replace request" }).click();
+  await expect(input).toHaveValue(recoveredText);
+  await expect(input).toBeFocused();
+});
 
-  const requestInput = page.getByRole("textbox", { name: "Request or rough text", exact: true });
-  await expect(requestInput).toHaveValue(recoveredText);
-  await expect(requestInput).toBeFocused();
+test("retrying a failed standalone run uses its original input and preserves the current composer", async ({
+  page,
+}) => {
+  const { starts } = await serveReviewScenario(page, { failFirst: true });
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await input.fill("The first request");
+  await page.getByRole("button", { name: "Create draft", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
+  await expect(progress).toContainText("Generation failed.");
+  const unrelated = "A different unsent request.";
+  await input.fill(unrelated);
+  await progress.getByRole("button", { name: "Retry generation", exact: true }).click();
+  await expect(panel(page)).toBeVisible();
+  expect(starts.map(({ body }) => body)).toEqual([
+    { kind: "request", text: "The first request" },
+    { kind: "request", text: "The first request" },
+  ]);
+  await panel(page).getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Discard permanently", exact: true })
+    .click();
+  await expect(input).toHaveValue(unrelated);
+});
 
-  const saveButton = panel(page).getByRole("button", { name: "Save as new note", exact: true });
-  await saveButton.focus();
-  await expect(saveButton).toBeFocused();
+test("a failed note run reopened without its instruction offers dismissal instead of retry", async ({
+  page,
+}) => {
+  const state = await serveReviewScenario(page, { source: planningNote, failFirst: true });
+  await page.goto("/");
+  await page
+    .getByRole("textbox", { name: "Organize instruction (optional)" })
+    .fill("Write an outline.");
+  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
+  await expect(progress.getByRole("button", { name: "Retry generation" })).toBeVisible();
+  await page.reload();
+  await expect(progress).toContainText("Generation failed.");
+  await expect(progress.getByRole("button", { name: "Retry generation" })).toHaveCount(0);
+  await progress.getByRole("button", { name: "Dismiss generation" }).click();
+  expect(state.starts).toHaveLength(1);
+  await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeEnabled();
 });

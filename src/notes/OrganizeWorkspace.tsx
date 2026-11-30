@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -12,7 +22,7 @@ import { formatNoteTimestamp } from "./note-metadata";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
 
-type Run = { runId: string; noteId: string | null };
+type Run = { runId: string; noteId: string | null; input?: RunInput; attempt?: number };
 type RunInput =
   | { kind: "request"; text: string }
   | { kind: "note"; noteId: string; instruction?: string };
@@ -43,9 +53,10 @@ export function OrganizeWorkspace({
   onCheckNotes: () => Promise<void>;
 }) {
   const [runs, setRuns] = useState<Run[]>([]);
-  const [runInputs, setRunInputs] = useState<Record<string, RunInput>>({});
   const [drafts, setDrafts] = useState<NoteDraft[]>([]);
   const [recoverableRequests, setRecoverableRequests] = useState<RecoverableRequestSummary[]>([]);
+  const [recoveryListFailed, setRecoveryListFailed] = useState(false);
+  const [replaceRequestId, setReplaceRequestId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,17 +69,9 @@ export function OrganizeWorkspace({
   const startingRef = useRef(false);
   const finishedDrafts = useRef(new Set<string>());
   const finishedRuns = useRef(new Set<string>());
-  const runInputsRef = useRef<Record<string, RunInput>>({});
-  useEffect(() => {
-    runInputsRef.current = runInputs;
-  }, [runInputs]);
-  const pendingNoteStart = useRef<{
-    key: string;
-    noteId: string;
-    instruction: string;
-    etag: string;
-  } | null>(null);
-  const pendingRequestStart = useRef<{ key: string; text: string } | null>(null);
+  // Each failed run owns its replacement key, independent of the current composer.
+  const pendingStarts = useRef(new Map<string, { key: string; text: string; etag?: string }>());
+  const recoveryListVersion = useRef(0);
   const previousSourceId = useRef<string | null>(source?.note.id ?? null);
   const previousSelectionKey = useRef<number | undefined>(selectionKey);
   const sourceIdRef = useRef<string | null>(source?.note.id ?? null);
@@ -95,21 +98,25 @@ export function OrganizeWorkspace({
       selectionKey !== undefined && selectionKey !== previousSelectionKey.current;
     if (selectionChanged || (previousSourceId.current && nextId !== previousSourceId.current)) {
       setInstruction("");
-      pendingNoteStart.current = null;
+      pendingStarts.current.delete("note");
     } else if (nextId !== previousSourceId.current) {
-      pendingNoteStart.current = null;
+      pendingStarts.current.delete("note");
     }
     previousSourceId.current = nextId;
     previousSelectionKey.current = selectionKey;
   }, [source?.note.id, selectionKey]);
 
   const refreshRecoverableRequests = useCallback(async () => {
-    if (!enabledRef.current || !client.listRecoverableRequests) return;
+    if (!enabledRef.current) return;
+    const version = ++recoveryListVersion.current;
     try {
       const items = await client.listRecoverableRequests();
-      if (alive.current) setRecoverableRequests(items);
+      if (alive.current && version === recoveryListVersion.current) {
+        setRecoverableRequests(items);
+        setRecoveryListFailed(false);
+      }
     } catch {
-      // Optional recovery endpoint: ignore unavailability so main draft recovery still succeeds.
+      if (alive.current && version === recoveryListVersion.current) setRecoveryListFailed(true);
     }
   }, [client]);
 
@@ -149,9 +156,31 @@ export function OrganizeWorkspace({
     if (enabled && !loaded) void Promise.resolve().then(recover);
   }, [enabled, loaded, recover]);
 
-  async function start(overrideInstruction?: string) {
+  function startKey(scope: string, text: string, etag?: string) {
+    const pending = pendingStarts.current.get(scope);
+    if (pending?.text === text && pending.etag === etag) return pending.key;
+    const key = crypto.randomUUID();
+    pendingStarts.current.set(scope, { key, text, etag });
+    return key;
+  }
+
+  function acceptRun(runId: string, input: RunInput, retryOf?: Run) {
+    if (retryOf && retryOf.runId !== runId) finishedRuns.current.add(retryOf.runId);
+    finishedRuns.current.delete(runId);
+    setRuns((current) => [
+      ...current.filter((item) => item.runId !== runId && item.runId !== retryOf?.runId),
+      {
+        runId,
+        noteId: input.kind === "note" ? input.noteId : null,
+        input,
+        attempt: retryOf?.runId === runId ? (retryOf.attempt ?? 0) + 1 : 0,
+      },
+    ]);
+  }
+
+  async function start(activeInstruction = instruction, retryOf?: Run) {
     if (startingRef.current || !enabled || !loaded || !canStart) return;
-    const activeInstruction = overrideInstruction ?? instruction;
+    const scope = retryOf?.runId ?? "note";
     if (activeInstruction.length > MAX_INPUT_LENGTH) {
       setFailure("Organize instructions must be 100,000 characters or fewer.");
       return;
@@ -166,63 +195,45 @@ export function OrganizeWorkspace({
       if (!snapshot || !alive.current || !enabledRef.current) return;
       let result: { runId: string; status: "accepted" | "cleanup_pending" };
       if (hasInstruction) {
-        const pending =
-          overrideInstruction === undefined &&
-          pendingNoteStart.current &&
-          pendingNoteStart.current.noteId === snapshot.note.id &&
-          pendingNoteStart.current.instruction === activeInstruction &&
-          pendingNoteStart.current.etag === snapshot.etag
-            ? pendingNoteStart.current
-            : {
-                key: crypto.randomUUID(),
-                noteId: snapshot.note.id,
-                instruction: activeInstruction,
-                etag: snapshot.etag,
-              };
-        pendingNoteStart.current = pending;
         result = await client.startRun(
           { kind: "note", noteId: snapshot.note.id, instruction: activeInstruction },
-          pending.key,
+          startKey(scope, activeInstruction, snapshot.etag),
           snapshot.etag,
         );
-        pendingNoteStart.current = null;
+        pendingStarts.current.delete(scope);
       } else {
         result = await client.start(snapshot.note.id, snapshot.etag);
       }
       if (alive.current) {
-        finishedRuns.current.delete(result.runId);
-        setRunInputs((current) => ({
-          ...current,
-          [result.runId]: {
+        acceptRun(
+          result.runId,
+          {
             kind: "note",
             noteId: snapshot.note.id,
             instruction: hasInstruction ? activeInstruction : undefined,
           },
-        }));
-        setRuns((current) => [
-          ...current.filter((run) => run.runId !== result.runId),
-          { runId: result.runId, noteId: snapshot.note.id },
-        ]);
+          retryOf,
+        );
       }
     } catch (cause) {
       if (!alive.current) return;
       // 412: the saved note revision is stale. 409: an AI draft for this note already exists.
       const kind = classifyFailure(cause);
       if (cause instanceof NotesRequestError && cause.status === 429) {
-        pendingNoteStart.current = null;
+        pendingStarts.current.delete(scope);
         setFailure("Too many organize runs are in progress. Finish or cancel one, then try again.");
       } else if (kind === "conflict") {
-        pendingNoteStart.current = null;
+        pendingStarts.current.delete(scope);
         setFailure(
           "The saved note changed before Organize started. Reload or compare the latest note, then try again.",
         );
       } else if (kind === "creation-conflict") {
-        pendingNoteStart.current = null;
+        pendingStarts.current.delete(scope);
         await recover();
         setFailure("Save or discard the existing AI draft before organizing this note again.");
       } else {
         if (cause instanceof NotesRequestError && [400, 404, 422, 428].includes(cause.status)) {
-          pendingNoteStart.current = null;
+          pendingStarts.current.delete(scope);
         }
         // The start may have reached the server. Recover its owned handle rather
         // than assuming failure and blindly issuing another generation request.
@@ -237,9 +248,9 @@ export function OrganizeWorkspace({
     }
   }
 
-  async function startRequest(overrideText?: string) {
+  async function startRequest(submitted = requestText, retryOf?: Run) {
     if (startingRef.current || !enabled || !loaded) return;
-    const submitted = overrideText ?? requestText;
+    const scope = retryOf?.runId ?? "request";
     if (submitted.trim().length === 0 || submitted.length > MAX_INPUT_LENGTH) {
       setFailure("Enter a request or rough text up to 100,000 characters.");
       return;
@@ -249,38 +260,28 @@ export function OrganizeWorkspace({
     setFailure(null);
     setNotice(null);
     try {
-      const pending =
-        overrideText === undefined && pendingRequestStart.current?.text === submitted
-          ? pendingRequestStart.current
-          : { key: crypto.randomUUID(), text: submitted };
-      pendingRequestStart.current = pending;
-      const result = await client.startRun({ kind: "request", text: submitted }, pending.key);
-      pendingRequestStart.current = null;
+      const input = { kind: "request" as const, text: submitted };
+      const result = await client.startRun(input, startKey(scope, submitted));
+      pendingStarts.current.delete(scope);
       if (alive.current) {
-        finishedRuns.current.delete(result.runId);
-        setRunInputs((current) => ({
-          ...current,
-          [result.runId]: { kind: "request", text: submitted },
-        }));
-        setRuns((current) => [
-          ...current.filter((run) => run.runId !== result.runId),
-          { runId: result.runId, noteId: null },
-        ]);
-        setRequestText((current) => (current === submitted ? "" : current));
-        setRequestComposerPreference(false);
+        acceptRun(result.runId, input, retryOf);
+        if (requestTextRef.current === submitted) {
+          setRequestText("");
+          setRequestComposerPreference(false);
+        }
       }
     } catch (cause) {
       if (!alive.current) return;
       const kind = classifyFailure(cause);
       if (cause instanceof NotesRequestError && cause.status === 429) {
-        pendingRequestStart.current = null;
+        pendingStarts.current.delete(scope);
         setFailure("Too many organize runs are in progress. Finish or cancel one, then try again.");
       } else if (kind === "creation-conflict") {
-        pendingRequestStart.current = null;
+        pendingStarts.current.delete(scope);
         await recover();
         setFailure("Could not start a new draft with that request. Reconnect or try again.");
       } else if (cause instanceof NotesRequestError && [400, 422].includes(cause.status)) {
-        pendingRequestStart.current = null;
+        pendingStarts.current.delete(scope);
         setFailure("Enter a request or rough text up to 100,000 characters.");
       } else {
         await recover();
@@ -295,7 +296,7 @@ export function OrganizeWorkspace({
   }
 
   async function restoreFailedRequest(runId: string) {
-    if (!enabled || restoringRunId !== null) return;
+    if (!enabled || startingRef.current || restoringRunId !== null) return;
     const textBeforeRestore = requestTextRef.current;
     setRestoringRunId(runId);
     setFailure(null);
@@ -307,7 +308,7 @@ export function OrganizeWorkspace({
         setNotice("Kept the request text you typed while restoring.");
         return;
       }
-      pendingRequestStart.current = null;
+      pendingStarts.current.delete("request");
       setRequestText(recovered.text);
       setRequestComposerPreference(true);
       setRecoverableRequests((current) => current.filter((item) => item.runId !== runId));
@@ -323,10 +324,9 @@ export function OrganizeWorkspace({
   }
 
   const handleRunFailed = useCallback(
-    (runId: string) => {
-      const savedInput = runInputsRef.current[runId];
+    (savedInput?: RunInput) => {
       if (savedInput?.kind === "request") {
-        setRequestText((current) => (current.trim().length === 0 ? savedInput.text : current));
+        setRequestText((current) => (current.length === 0 ? savedInput.text : current));
         setRequestComposerPreference(true);
       } else if (
         savedInput?.kind === "note" &&
@@ -334,7 +334,7 @@ export function OrganizeWorkspace({
         sourceIdRef.current === savedInput.noteId
       ) {
         setInstruction((current) =>
-          current.trim().length === 0 ? (savedInput.instruction ?? "") : current,
+          current.length === 0 ? (savedInput.instruction ?? "") : current,
         );
       }
       void refreshRecoverableRequests();
@@ -344,11 +344,6 @@ export function OrganizeWorkspace({
 
   const receiveDraft = useCallback((runId: string, draft: NoteDraft) => {
     finishedRuns.current.add(runId);
-    setRunInputs((current) => {
-      if (!(runId in current)) return current;
-      const { [runId]: _removed, ...rest } = current;
-      return rest;
-    });
     setRuns((current) => current.filter((run) => run.runId !== runId));
     setRecoverableRequests((current) => current.filter((item) => item.runId !== runId));
     if (!finishedDrafts.current.has(draft.id))
@@ -412,7 +407,7 @@ export function OrganizeWorkspace({
               disabled={!enabled || !canStart || !loaded || starting || !!selectedPending}
               placeholder="e.g., Organize with an objective, method, and open questions"
               onChange={(event) => {
-                pendingNoteStart.current = null;
+                pendingStarts.current.delete("note");
                 setInstruction(event.target.value);
               }}
               onKeyDown={(event) => {
@@ -451,7 +446,7 @@ export function OrganizeWorkspace({
               disabled={!enabled || !loaded || starting || restoringRunId !== null}
               placeholder="Create a note from an instruction or paste rough text..."
               onChange={(event) => {
-                pendingRequestStart.current = null;
+                pendingStarts.current.delete("request");
                 setRequestText(event.target.value);
               }}
             />
@@ -462,7 +457,12 @@ export function OrganizeWorkspace({
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" disabled={!enabled || !loaded || starting || !requestSubmittable}>
+            <Button
+              type="submit"
+              disabled={
+                !enabled || !loaded || starting || restoringRunId !== null || !requestSubmittable
+              }
+            >
               {starting ? "Starting..." : "Create draft"}
             </Button>
             <p className="text-sm text-muted-foreground">
@@ -488,8 +488,11 @@ export function OrganizeWorkspace({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={!enabled || restoringRunId !== null}
-                  onClick={() => void restoreFailedRequest(item.runId)}
+                  disabled={!enabled || starting || restoringRunId !== null}
+                  onClick={() => {
+                    if (requestText.length > 0) setReplaceRequestId(item.runId);
+                    else void restoreFailedRequest(item.runId);
+                  }}
                 >
                   {restoringRunId === item.runId
                     ? "Restoring request..."
@@ -505,6 +508,45 @@ export function OrganizeWorkspace({
         </section>
       )}
 
+      {recoveryListFailed && (
+        <div>
+          <p role="alert">Could not load failed requests.</p>
+          <Button
+            variant="outline"
+            disabled={!enabled}
+            onClick={() => void refreshRecoverableRequests()}
+          >
+            Retry loading failed requests
+          </Button>
+        </div>
+      )}
+      <AlertDialog
+        open={replaceRequestId !== null}
+        onOpenChange={(open) => {
+          if (!open) setReplaceRequestId(null);
+        }}
+      >
+        <AlertDialogContent className="notes-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Replace current request?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Restoring this failed request replaces the text in the composer.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep current</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (replaceRequestId) void restoreFailedRequest(replaceRequestId);
+                setReplaceRequestId(null);
+              }}
+            >
+              Replace request
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {failure && (
         <div className="space-y-2">
           <p role="alert">{failure}</p>
@@ -515,64 +557,25 @@ export function OrganizeWorkspace({
       )}
       {notice && <p role="status">{notice}</p>}
       {runs.map((run) => {
-        const savedInput = runInputs[run.runId];
-        const canRetryNote =
-          run.noteId !== null &&
-          source?.note.id === run.noteId &&
-          canStart &&
-          !starting &&
-          !instructionTooLong;
-        const canRetryRequest =
-          run.noteId === null &&
-          !starting &&
-          !requestTooLong &&
-          (savedInput?.kind === "request" || requestText.trim().length > 0);
-        const clearRunInput = (runId: string) =>
-          setRunInputs((current) => {
-            if (!(runId in current)) return current;
-            const { [runId]: _removed, ...rest } = current;
-            return rest;
-          });
+        const input = run.input;
+        const retry =
+          !starting && input?.kind === "request"
+            ? () => void startRequest(input.text, run)
+            : !starting && input?.kind === "note" && source?.note.id === input.noteId && canStart
+              ? () => void start(input.instruction ?? "", run)
+              : undefined;
         return (
           <RunPanel
-            key={run.runId}
+            key={`${run.runId}:${run.attempt ?? 0}`}
             run={run}
             client={client}
             enabled={enabled}
             onDraft={receiveDraft}
             onFailed={handleRunFailed}
-            onRetry={
-              canRetryNote
-                ? () => {
-                    const savedInstruction =
-                      instruction.trim().length > 0
-                        ? instruction
-                        : savedInput?.kind === "note"
-                          ? savedInput.instruction
-                          : undefined;
-                    finishedRuns.current.add(run.runId);
-                    clearRunInput(run.runId);
-                    setRuns((current) => current.filter((item) => item.runId !== run.runId));
-                    void start(savedInstruction);
-                  }
-                : canRetryRequest
-                  ? () => {
-                      const textToRetry =
-                        requestText.trim().length > 0
-                          ? requestText
-                          : savedInput?.kind === "request"
-                            ? savedInput.text
-                            : requestText;
-                      finishedRuns.current.add(run.runId);
-                      clearRunInput(run.runId);
-                      setRuns((current) => current.filter((item) => item.runId !== run.runId));
-                      void startRequest(textToRetry);
-                    }
-                  : undefined
-            }
+            onRetry={retry}
             onDismiss={() => {
               finishedRuns.current.add(run.runId);
-              clearRunInput(run.runId);
+              pendingStarts.current.delete(run.runId);
               setRuns((current) => current.filter((item) => item.runId !== run.runId));
             }}
           />
@@ -585,7 +588,6 @@ export function OrganizeWorkspace({
             initial={draft}
             client={client}
             enabled={enabled}
-            standalone={!hasEditorDraft}
             onCheckNotes={onCheckNotes}
             onClosed={() => {
               finishedDrafts.current.add(draft.id);
@@ -633,7 +635,7 @@ function RunPanel({
   onDraft: (runId: string, draft: NoteDraft) => void;
   onDismiss: () => void;
   onRetry?: () => void;
-  onFailed?: (runId: string) => void;
+  onFailed?: (input?: RunInput) => void;
 }) {
   const [state, setState] = useState<OrganizeRunResponse | null>(null);
   const [failedRead, setFailedRead] = useState(false);
@@ -688,7 +690,7 @@ function RunPanel({
         else {
           if (result.status === "failed" && !reportedFailure.current) {
             reportedFailure.current = true;
-            onFailed?.(run.runId);
+            onFailed?.(run.input);
           }
           await recoveredDraft();
         }
@@ -715,7 +717,7 @@ function RunPanel({
       active = false;
       clearTimeout(timer);
     };
-  }, [attempt, client, enabled, onDraft, onFailed, run.runId, run.noteId]);
+  }, [attempt, client, enabled, onDraft, onFailed, run.runId, run.input]);
 
   async function cancel() {
     if (cancelLock.current || !enabled) return;
@@ -770,6 +772,9 @@ function RunPanel({
         <p role="status">{failing ? null : progress}</p>
         <p role="alert">{failing ? progress : null}</p>
       </div>
+      {terminal && !run.input && run.noteId && (
+        <p>Dismiss this run and enter your instruction again to start a new draft.</p>
+      )}
       {state?.status === "running" && state.stalled && (
         <p>No recent progress. You can keep waiting or cancel.</p>
       )}

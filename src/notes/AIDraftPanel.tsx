@@ -41,7 +41,6 @@ export function AIDraftPanel({
   initial,
   client,
   enabled,
-  standalone = false,
   onSaved,
   onDiscarded,
   onClosed,
@@ -50,7 +49,6 @@ export function AIDraftPanel({
   initial: NoteDraft;
   client: OrganizeClient;
   enabled: boolean;
-  standalone?: boolean;
   onSaved: (note: NoteSnapshot) => void;
   onDiscarded: () => void;
   onClosed: () => void;
@@ -393,7 +391,6 @@ export function AIDraftPanel({
     <section
       className="ai-draft-panel space-y-4"
       aria-label="AI draft"
-      data-layout={standalone ? "standalone" : "beside-note"}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();
@@ -402,22 +399,11 @@ export function AIDraftPanel({
         }
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-lg font-semibold">AI draft</h2>
-          <span className="ai-draft-badge">Model-generated draft</span>
+      <header className="ai-draft-heading">
+        <div>
+          <h2 className="ai-draft-title">AI draft</h2>
+          <p className="ai-draft-source">{sourceSummary}</p>
         </div>
-        <span role="status" className="text-sm text-muted-foreground">
-          {action === "save"
-            ? "Saving as a new note..."
-            : savePending
-              ? "Save not confirmed"
-              : saving
-                ? "Saving draft..."
-                : dirty
-                  ? "Draft changes not saved"
-                  : "Draft saved"}
-        </span>
         <div className="flex flex-wrap gap-3">
           <Button
             disabled={disabled || !valid || error !== null}
@@ -441,38 +427,50 @@ export function AIDraftPanel({
         </div>
       </header>
 
-      <dl aria-label="Draft provenance" className="ai-draft-provenance">
-        <div className="ai-draft-provenance-item">
-          <dt>Source</dt>
-          <dd>{sourceSummary}</dd>
-        </div>
-        <div className="ai-draft-provenance-item">
-          <dt>Model</dt>
-          <dd>{modelLabel}</dd>
-        </div>
-        <div className="ai-draft-provenance-item">
-          <dt>Generated</dt>
-          <dd>
-            {remote.generation?.generatedAt ? (
-              <time dateTime={remote.generation.generatedAt}>
-                {formatNoteTimestamp(remote.generation.generatedAt)}
-              </time>
-            ) : metadataState === "loading" ? (
-              "Loading..."
-            ) : metadataState === "error" ? (
-              "Could not load"
-            ) : (
-              "Generation time unavailable"
-            )}
-          </dd>
-        </div>
-        <div className="ai-draft-provenance-item">
-          <dt>Expires</dt>
-          <dd>
-            <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
-          </dd>
-        </div>
-      </dl>
+      <div className="ai-draft-meta">
+        <details>
+          <summary>Details</summary>
+          <dl aria-label="Draft provenance" className="ai-draft-provenance">
+            <div className="ai-draft-provenance-item">
+              <dt>Model</dt>
+              <dd>{modelLabel}</dd>
+            </div>
+            <div className="ai-draft-provenance-item">
+              <dt>Generated</dt>
+              <dd>
+                {remote.generation?.generatedAt ? (
+                  <time dateTime={remote.generation.generatedAt}>
+                    {formatNoteTimestamp(remote.generation.generatedAt)}
+                  </time>
+                ) : metadataState === "loading" ? (
+                  "Loading..."
+                ) : metadataState === "error" ? (
+                  "Could not load"
+                ) : (
+                  "Generation time unavailable"
+                )}
+              </dd>
+            </div>
+            <div className="ai-draft-provenance-item">
+              <dt>Expires</dt>
+              <dd>
+                <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
+              </dd>
+            </div>
+          </dl>
+        </details>
+        <span role="status" className="ai-draft-save-status">
+          {action === "save"
+            ? "Saving as a new note..."
+            : savePending
+              ? "Save not confirmed"
+              : saving
+                ? "Saving draft..."
+                : dirty
+                  ? "Draft changes not saved"
+                  : "Draft saved"}
+        </span>
+      </div>
 
       {remote.source?.deleted ? (
         <p role="note">
@@ -587,7 +585,9 @@ export function AIDraftPanel({
         <div className="ai-draft-editor-pane space-y-3">
           <h3 className="ai-draft-pane-heading">Editable draft</h3>
           <div className="space-y-1.5">
-            <Label htmlFor={`draft-title-${initial.id}`}>Draft title</Label>
+            <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
+              Draft title
+            </Label>
             <Input
               id={`draft-title-${initial.id}`}
               value={content.title}
