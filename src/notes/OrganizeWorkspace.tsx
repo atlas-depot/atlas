@@ -77,6 +77,7 @@ export function OrganizeWorkspace({
   const sourceIdRef = useRef<string | null>(source?.note.id ?? null);
   const requestTextRef = useRef(requestText);
   const requestInputRef = useRef<HTMLTextAreaElement>(null);
+  const focusAfterReplace = useRef(false);
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
   useEffect(() => {
@@ -295,7 +296,7 @@ export function OrganizeWorkspace({
     }
   }
 
-  async function restoreFailedRequest(runId: string) {
+  async function restoreFailedRequest(runId: string, confirmedReplacement = false) {
     if (!enabled || startingRef.current || restoringRunId !== null) return;
     const textBeforeRestore = requestTextRef.current;
     setRestoringRunId(runId);
@@ -313,13 +314,17 @@ export function OrganizeWorkspace({
       setRequestComposerPreference(true);
       setRecoverableRequests((current) => current.filter((item) => item.runId !== runId));
       setNotice("Previous request text restored. Edit or submit to try again.");
-      requestAnimationFrame(() => requestInputRef.current?.focus());
+      if (confirmedReplacement) focusAfterReplace.current = true;
+      else requestAnimationFrame(() => requestInputRef.current?.focus());
     } catch {
       if (alive.current) {
         setFailure("Could not restore the previous request text. Try reconnecting.");
       }
     } finally {
-      if (alive.current) setRestoringRunId(null);
+      if (alive.current) {
+        setRestoringRunId(null);
+        if (confirmedReplacement) setReplaceRequestId(null);
+      }
     }
   }
 
@@ -490,8 +495,10 @@ export function OrganizeWorkspace({
                   variant="outline"
                   disabled={!enabled || starting || restoringRunId !== null}
                   onClick={() => {
-                    if (requestText.length > 0) setReplaceRequestId(item.runId);
-                    else void restoreFailedRequest(item.runId);
+                    if (requestText.length > 0) {
+                      focusAfterReplace.current = false;
+                      setReplaceRequestId(item.runId);
+                    } else void restoreFailedRequest(item.runId);
                   }}
                 >
                   {restoringRunId === item.runId
@@ -523,10 +530,13 @@ export function OrganizeWorkspace({
       <AlertDialog
         open={replaceRequestId !== null}
         onOpenChange={(open) => {
-          if (!open) setReplaceRequestId(null);
+          if (!open && restoringRunId === null) setReplaceRequestId(null);
         }}
       >
-        <AlertDialogContent className="notes-dialog">
+        <AlertDialogContent
+          className="notes-dialog"
+          finalFocus={() => (focusAfterReplace.current ? requestInputRef.current : undefined)}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Replace current request?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -534,14 +544,14 @@ export function OrganizeWorkspace({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep current</AlertDialogCancel>
+            <AlertDialogCancel disabled={restoringRunId !== null}>Keep current</AlertDialogCancel>
             <AlertDialogAction
+              disabled={restoringRunId !== null}
               onClick={() => {
-                if (replaceRequestId) void restoreFailedRequest(replaceRequestId);
-                setReplaceRequestId(null);
+                if (replaceRequestId) void restoreFailedRequest(replaceRequestId, true);
               }}
             >
-              Replace request
+              {restoringRunId === null ? "Replace request" : "Restoring..."}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
