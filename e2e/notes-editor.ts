@@ -30,10 +30,19 @@ export function paragraphDocument(text: string) {
   });
 }
 
-/** GET /api/notes rows carry metadata only. The strict list schema rejects `content`. */
+export async function serveEmptyOrganizeWork(page: Page) {
+  await page.route(organizeWorkUrl, (route) => route.fulfill({ json: { runs: [], drafts: [] } }));
+  await page.route("**/api/organize-requests", (route) =>
+    route.fulfill({ json: { requests: [] } }),
+  );
+}
+
+export const organizeWorkUrl = /\/api\/organize-work(?:\?include=requests)?$/;
+
+/** Independently model the public list fields so full-note fixtures cannot leak private details. */
 export function toListRow(note: Note): NoteSummary {
-  const { content: _content, ...row } = note;
-  return row;
+  const { id, title, origin, createdAt, updatedAt } = note;
+  return { id, title, origin, createdAt, updatedAt };
 }
 
 /**

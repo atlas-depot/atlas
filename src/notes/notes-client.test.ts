@@ -33,6 +33,30 @@ describe("notes REST client", () => {
     });
   });
 
+  it("reads original input and generation metadata when includeOriginal is requested", async () => {
+    const aiNote = {
+      ...note,
+      origin: { sourceNoteId: null, sourceRevision: null, sources: [] },
+      original: {
+        kind: "request" as const,
+        text: "Create a note titled Review checklist: check the source links.",
+      },
+      generation: {
+        generatedAt: "2026-10-28T09:00:00.000Z",
+        runtimeModelId: "gemini-2.5-flash",
+      },
+    };
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json(aiNote, { headers: { ETag: '"opaque-18"' } }));
+    const client = createNotesClient(request);
+    expect(await client.read(id, { includeOriginal: true })).toEqual({
+      note: aiNote,
+      etag: '"opaque-18"',
+    });
+    expect(request.mock.calls[0][0]).toBe(`/api/notes/${id}?include=original`);
+  });
+
   it("deletes with If-Match and accepts an empty 204 response", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
     const client = createNotesClient(request);

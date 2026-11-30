@@ -22,7 +22,7 @@ export interface NoteSnapshot {
 /** Matches #45/#56. List rows carry no content; open each note for its content and ETag. */
 export interface NotesStore {
   list(): Promise<NoteSummary[]>;
-  read(id: string): Promise<NoteSnapshot>;
+  read(id: string, options?: { includeOriginal?: boolean }): Promise<NoteSnapshot>;
   create(input: CreateNote, key: string): Promise<NoteSnapshot>;
   update(id: string, input: UpdateNote, etag: string): Promise<NoteSnapshot>;
   delete(id: string, etag: string): Promise<void>;
@@ -80,8 +80,9 @@ export function createNotesClient(
     async list() {
       return noteListSchema.parse(await (await response("")).json()).notes;
     },
-    async read(id) {
-      return snapshot(await response(`/${noteIdSchema.parse(id)}`), id);
+    async read(id, options) {
+      const query = options?.includeOriginal ? "?include=original" : "";
+      return snapshot(await response(`/${noteIdSchema.parse(id)}${query}`), id);
     },
     async create(input, key) {
       return snapshot(
