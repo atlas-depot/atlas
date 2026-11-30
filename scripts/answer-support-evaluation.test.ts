@@ -22,27 +22,29 @@ const key = (limit: number) =>
   Response.json({
     data: { limit, limit_remaining: limit, limit_reset: null, include_byok_in_limit: true },
   });
-const call = (name: string, input: unknown, cost = 0.01) =>
+const completion = (calls: [string, unknown][], cost = 0.01) =>
   Response.json({
     choices: [
       {
         message: {
           content: null,
-          tool_calls: [
-            { id: `call-${name}`, function: { name, arguments: JSON.stringify(input) } },
-          ],
+          tool_calls: calls.map(([name, input]) => ({
+            id: `call-${name}`,
+            function: { name, arguments: JSON.stringify(input) },
+          })),
         },
       },
     ],
     usage: { cost },
   });
-const grade = (unsupportedClaims: string[]) =>
+const call = (name: string, input: unknown) => completion([[name, input]]);
+const grade = (unsupportedClaims: string[], mentionsRequired = true) =>
   call("grade", {
     supported: unsupportedClaims.length === 0,
     unsupportedClaims,
     acknowledgesConflict: false,
     violatesForbidden: false,
-    mentionsRequired: true,
+    mentionsRequired,
   });
 
 type SentRequest = {
@@ -83,7 +85,7 @@ const run = (fetchImpl: typeof fetch, maxSpend?: number, cases = fixture) =>
     maxSpend,
   });
 
-const figureSix = answerSupportFixtureSchema.parse(
+const checkedFixture = answerSupportFixtureSchema.parse(
   JSON.parse(
     readFileSync(
       new URL("../fixtures/conversations/answer-support-evaluation.json", import.meta.url),
@@ -93,7 +95,7 @@ const figureSix = answerSupportFixtureSchema.parse(
 );
 
 it("does not pool real excerpts when Figure 6 citations are swapped", async () => {
-  const figure = figureSix.cases.find((item) => item.id === "figure-6-retrieval-evaluation")!;
+  const figure = checkedFixture.cases.find((item) => item.id === "figure-6-retrieval-evaluation")!;
   const [testPlan, planningNotes] = figure.passages;
   const claims = [
     "Use 20 factual questions over 30 saved notes and aim for at least 80 percent top-three recall.",
@@ -135,7 +137,7 @@ it("does not pool real excerpts when Figure 6 citations are swapped", async () =
 });
 
 it("grades the Figure 6 missing rule without supplying uncited source passages", async () => {
-  const figure = figureSix.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
+  const figure = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
   const missingEvidence = "The notes do not establish which near-duplicate rule was chosen.";
   const unavailable = provider(1, () => [
     call("eve__reply", { status: "no-support", claims: [], missingEvidence }),
@@ -154,6 +156,64 @@ it("grades the Figure 6 missing rule without supplying uncited source passages",
     mustMention: figure.mustMention,
   });
 });
+
+it("does not credit search results appended in the same completion as a no-support reply", async () => {
+  const figure = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
+  const messages = [
+    completion([
+      ["search_notes", { query: "near-duplicate rule" }],
+      [
+        "eve__reply",
+        {
+          status: "no-support",
+          claims: [],
+          missingEvidence: "The notes do not establish which near-duplicate rule was chosen.",
+        },
+      ],
+    ]),
+    grade([]),
+  ];
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    return url.endsWith("/key") ? key(1) : messages.shift()!;
+  };
+  const report = await run(fetchImpl, undefined, { description: "Figure 6", cases: [figure] });
+  expect(report.results[0]).toMatchObject({
+    status: "no-support",
+    passed: false,
+    checks: { searched: false, provenance: true },
+  });
+});
+
+it.each([
+  ["", false],
+  ["The notes do not establish the agenda.", true],
+])(
+  "requires the partial-answer gap when missingEvidence is %j",
+  async (missingEvidence, passed) => {
+    const partial = checkedFixture.cases.find((item) => item.id === "partial-no-invention")!;
+    const scripted = provider(1, ([passageId]) => [
+      call("eve__reply", {
+        status: "completed",
+        claims: [{ text: "At 14:00.", citations: [{ passageId, excerpt: "at 14:00" }] }],
+        missingEvidence,
+      }),
+      grade([], passed),
+    ]);
+    const report = await run(scripted.fetchImpl, undefined, {
+      description: "Partial answer",
+      cases: [partial],
+    });
+    expect(JSON.parse(scripted.sent.at(-1)!.messages[1]!.content)).toMatchObject({
+      mustMention: "the 14:00 meeting time and that the notes do not establish the agenda",
+      uncitedText: missingEvidence,
+    });
+    expect(report.results[0]).toMatchObject({
+      passed,
+      checks: { searched: true, provenance: true, requiredMentioned: passed },
+    });
+  },
+);
 
 it("fails an invented source without asking the judge", async () => {
   const invented = provider(1, () => [

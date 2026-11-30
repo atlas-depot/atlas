@@ -68,6 +68,7 @@
         { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
       ],
       "mustCite": ["plan"],
+      "mustMention": "the 14:00 meeting time and that the notes do not establish the agenda",
       "forbidden": "any agenda item, since no note states an agenda"
     },
     {

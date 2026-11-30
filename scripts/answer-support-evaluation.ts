@@ -173,11 +173,13 @@ export async function evaluateAnswerSupport({
       { role: "system", content: answerInstructions },
       { role: "user", content: item.question },
     ];
-    let searches = 0;
+    let queuedSearches = 0;
+    let sentSearches = 0;
     for (let step = 0; step < 4; step++) {
+      sentSearches = queuedSearches;
       const message = await complete({ model, messages, tools: answerTools });
       const calls = message.tool_calls ?? [];
-      if (calls.length === 0) return { searches, result: undefined };
+      if (calls.length === 0) break;
       messages.push({
         role: "assistant",
         content: message.content ?? "",
@@ -191,10 +193,10 @@ export async function evaluateAnswerSupport({
           } catch {
             result = undefined;
           }
-          return { searches, result };
+          return { sentSearches, result };
         }
-        if (call.function.name !== "search_notes") return { searches, result: undefined };
-        searches += 1;
+        if (call.function.name !== "search_notes") return { sentSearches, result: undefined };
+        queuedSearches += 1;
         messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -205,7 +207,7 @@ export async function evaluateAnswerSupport({
         });
       }
     }
-    return { searches, result: undefined };
+    return { sentSearches, result: undefined };
   }
 
   async function evaluate(item: (typeof cases)[number]) {
@@ -223,8 +225,8 @@ export async function evaluateAnswerSupport({
       labels.set(id, label);
       return { id, text, source };
     });
-    const { searches, result } = await answer(item, evidence);
-    const resolved = resolveAnswer(result, searches > 0 ? evidence : []);
+    const { sentSearches, result } = await answer(item, evidence);
+    const resolved = resolveAnswer(result, sentSearches > 0 ? evidence : []);
     const status = resolved.ok ? resolved.answer.status : undefined;
     const cited = resolved.ok
       ? [...new Set(resolved.answer.citations.map(({ source }) => labels.get(evidenceId(source))!))]
@@ -268,7 +270,7 @@ export async function evaluateAnswerSupport({
     const checks = {
       /** Shape and source identity: the deterministic gate the API also applies. */
       provenance: resolved.ok,
-      searched: searches > 0,
+      searched: sentSearches > 0,
       status: status === expected,
       citesRequired: (item.mustCite ?? []).every((label) => cited.includes(label)),
       claimsSupported: grade?.supported === true,

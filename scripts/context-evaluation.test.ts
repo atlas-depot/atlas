@@ -30,20 +30,22 @@ const key = (limit: number) =>
   Response.json({
     data: { limit, limit_remaining: limit, limit_reset: null, include_byok_in_limit: true },
   });
-const call = (name: string, input: unknown, cost = 0.01) =>
+const completion = (calls: [string, unknown][], cost = 0.01) =>
   Response.json({
     choices: [
       {
         message: {
           content: null,
-          tool_calls: [
-            { id: `call-${name}`, function: { name, arguments: JSON.stringify(input) } },
-          ],
+          tool_calls: calls.map(([name, input]) => ({
+            id: `call-${name}`,
+            function: { name, arguments: JSON.stringify(input) },
+          })),
         },
       },
     ],
     usage: { cost },
   });
+const call = (name: string, input: unknown) => completion([[name, input]]);
 const groundedAnswer = (text: string, passage: { id: string; text: string }) =>
   call("eve__reply", {
     status: "completed",
@@ -127,6 +129,50 @@ it("does not credit an unknown search call as evaluation evidence", async () => 
   expect(followUpRequests[1]!.messages.at(-1)).toMatchObject({
     role: "tool",
     content: JSON.stringify({ error: "unsupported_tool" }),
+  });
+});
+
+it("does not credit search results appended in the same completion as a no-support reply", async () => {
+  const noSupportCase: ContextFixture = {
+    ...fixture,
+    followUps: [
+      {
+        ...fixture.followUps[0]!,
+        question: "Where does the garden club meet?",
+        expect: "no-support",
+        answerMustContain: ["meeting place"],
+      },
+    ],
+  };
+  const messages = [
+    call("eve__reply", { summary: good.summary }),
+    completion([
+      ["search_notes", { query: "garden club location" }],
+      [
+        "eve__reply",
+        {
+          status: "no-support",
+          claims: [],
+          missingEvidence: "The notes do not establish a meeting place.",
+        },
+      ],
+    ]),
+  ];
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    return url.endsWith("/key") ? key(1) : messages.shift()!;
+  };
+  const report = await evaluateContext({
+    apiKey: "key",
+    model: "m",
+    fixture: noSupportCase,
+    fetchImpl,
+  });
+  expect(report.followUps[0]).toMatchObject({
+    passed: false,
+    queries: [],
+    status: "no-support",
+    checks: { searched: false, provenance: true },
   });
 });
 
