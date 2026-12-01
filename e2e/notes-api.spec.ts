@@ -2,6 +2,7 @@ import { openNoteDeleteDialog, expectEditorContent, paragraphDocument } from "./
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { noteListSchema, noteSchema } from "../shared/notes.ts";
+import { noteSearchResponseSchema } from "../shared/note-search.ts";
 import { conversationHistorySchema } from "../shared/conversations.ts";
 
 const origin = "http://127.0.0.1:4185";
@@ -414,7 +415,7 @@ test("a malformed table names its missing delimiter and survives the saved-note 
   });
 });
 
-test("keyboard search and source opening work on narrow mobile through the real API path", async ({
+test("keyboard search opens a source and hides unsupported real API candidates on mobile", async ({
   page,
 }, testInfo) => {
   const firstResponse = await page.request.post("/api/notes", {
@@ -451,6 +452,7 @@ test("keyboard search and source opening work on narrow mobile through the real 
     },
   });
   expect(firstResponse.status()).toBe(201);
+  const incidentNote = noteSchema.parse(await firstResponse.json());
 
   const secondResponse = await page.request.post("/api/notes", {
     headers: { Origin: origin, "Idempotency-Key": randomUUID() },
@@ -501,14 +503,16 @@ test("keyboard search and source opening work on narrow mobile through the real 
   expect(secondResponse.status()).toBe(201);
   const vectorNote = noteSchema.parse(await secondResponse.json());
 
-  await expect
-    .poll(async () => {
-      const statusResponse = await page.request.get(`/api/notes/${vectorNote.id}/index`);
-      if (statusResponse.status() !== 200) return "pending";
-      const body = (await statusResponse.json()) as { status: string };
-      return body.status;
-    })
-    .toBe("ready");
+  for (const { id } of [incidentNote, vectorNote]) {
+    await expect
+      .poll(async () => {
+        const statusResponse = await page.request.get(`/api/notes/${id}/index`);
+        if (statusResponse.status() !== 200) return "pending";
+        const body = (await statusResponse.json()) as { status: string };
+        return body.status;
+      })
+      .toBe("ready");
+  }
 
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
@@ -551,6 +555,28 @@ test("keyboard search and source opening work on narrow mobile through the real 
     path: testInfo.outputPath("search-source-mobile-api.png"),
     fullPage: true,
   });
+
+  const unrelated = "Do koalas sleep in eucalyptus trees?";
+  const nearMiss =
+    "What room hosts the PostgreSQL pgvector service for ranking passages by cosine similarity?";
+  for (const query of [unrelated, nearMiss]) {
+    const rawResponse = page.waitForResponse((response) =>
+      response.url().endsWith("/api/note-search"),
+    );
+    await searchInput.fill(query);
+    await searchInput.press("Enter");
+    const response = await rawResponse;
+    expect(response.status()).toBe(200);
+    const { candidates, coverage } = noteSearchResponseSchema.parse(await response.json());
+    expect(coverage).toEqual({ ready: 2, pending: 0, failed: 0 });
+    expect(candidates.length).toBeGreaterThan(0);
+    if (query === nearMiss) {
+      expect(candidates[0].source.noteId).toBe(vectorNote.id);
+      expect(candidates[0].score).toBeGreaterThan(0.35);
+    }
+    await expect(searchRegion.getByText(`No saved notes matched "${query}".`)).toBeVisible();
+    await expect(searchRegion.getByRole("list", { name: "Search results" })).toHaveCount(0);
+  }
 });
 
 test("saved conversations reopen across reload, redact deleted note excerpts, enforce ownership and deletion fences, and work on narrow mobile", async ({

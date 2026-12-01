@@ -2,6 +2,7 @@ import type { ConversationCitation } from "../../shared/conversations";
 import type { AtlasBlock, BlockNoteDocument, NoteContent } from "../../shared/document";
 import type { NoteSearchResponse } from "../../shared/note-search";
 import type { NotePassageSource } from "../../shared/passages";
+import { selectSearchResults } from "./note-search-display";
 import type { NoteIndexCoverage, NoteSearchCandidate } from "./note-search-store";
 import type { NoteSnapshot } from "./notes-store";
 
@@ -336,7 +337,8 @@ export function resolveSourceInNote(
 
 export function describeSearchOutcome(query: string, response: NoteSearchResponse): SearchOutcome {
   const trimmedQuery = query.trim();
-  const { candidates, coverage } = response;
+  const { coverage } = response;
+  const candidates = selectSearchResults(trimmedQuery, response.candidates);
   const coverageNotice = buildCoverageNotice(coverage);
 
   if (candidates.length > 0) {

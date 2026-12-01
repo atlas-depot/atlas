@@ -125,13 +125,14 @@ export function NoteSearchWorkspace({
       if (requestId !== requestIdRef.current || !enabledRef.current) {
         return;
       }
-      setOutcome(describeSearchOutcome(trimmed, response));
+      const result = describeSearchOutcome(trimmed, response);
+      setOutcome(result);
       setResultTitles(titles);
       setFailure(null);
 
       const knownNoteIds = new Set(notes.map((note) => note.id));
       const missingNoteIds = [
-        ...new Set(response.candidates.map((candidate) => candidate.source.noteId)),
+        ...new Set(result.candidates.map((candidate) => candidate.source.noteId)),
       ].filter((noteId) => !knownNoteIds.has(noteId));
       if (missingNoteIds.length > 0 && loadNoteSummary) {
         void Promise.allSettled(missingNoteIds.map((noteId) => loadNoteSummary(noteId)));

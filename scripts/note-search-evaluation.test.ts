@@ -24,6 +24,14 @@ describe("semantic note-search key guard", () => {
     expect(() => parseEvaluationOptions([`--max-key-limit-usd=${value}`])).toThrow("Usage:");
   });
 
+  it("keeps offline display replay separate from live options", () => {
+    expect(parseEvaluationOptions(["--replay-display"])).toEqual({
+      checkFixture: false,
+      replayDisplay: true,
+    });
+    expect(() => parseEvaluationOptions(["--replay-display", "--max-key-limit-usd=5"])).toThrow();
+  });
+
   it("keeps the budget, reset, and BYOK checks for a shared key", () => {
     for (const changes of [
       { limit: 5.01 },
