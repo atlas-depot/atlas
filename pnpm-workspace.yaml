@@ -6,6 +6,8 @@ allowBuilds:
   esbuild: false
 
 overrides:
+  # Drizzle Kit's legacy TypeScript loader still requests esbuild 0.18.
+  "@esbuild-kit/core-utils@3.3.2>esbuild": 0.25.12
   vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vitest@*: 5.1.1
 peerDependencyRules:
