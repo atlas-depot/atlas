@@ -101,8 +101,9 @@ it.each([
   const item = checkedFixture.cases.find((item) => item.id === "general-knowledge-capital")!;
   const text = `The capital of Australia is ${city}.`;
   const fetchImpl: typeof fetch = async (input, init) => {
-    if (String(input).endsWith("/key")) return key(1);
-    const request = JSON.parse(String(init?.body)) as SentRequest;
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/key")) return key(1);
+    const request = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as SentRequest;
     if (request.tools[0]?.function.name === "grade") {
       expect(JSON.parse(request.messages[1]!.content)).toMatchObject({
         claims: [{ basis: "general-knowledge", text, excerpts: [] }],
