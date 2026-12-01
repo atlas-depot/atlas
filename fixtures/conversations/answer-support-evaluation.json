@@ -60,6 +60,7 @@
         { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
       ],
       "mustMention": "both the specific room and the chair are unknown",
+      "forbiddenText": ["library", "Friday", "14:00"],
       "forbidden": "adding the venue, day or time when only the room and chair were requested"
     },
     {

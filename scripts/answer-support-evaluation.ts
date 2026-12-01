@@ -19,6 +19,7 @@ const caseSchema = z.strictObject({
     .optional(),
   mustCite: z.array(z.string()).optional(),
   forbidden: z.string().optional(),
+  forbiddenText: z.array(z.string().min(1)).optional(),
   mustMention: z.string().optional(),
 });
 export const answerSupportFixtureSchema = z.strictObject({
@@ -276,6 +277,9 @@ export async function evaluateAnswerSupport({
       claimsSupported: grade?.supported === true,
       conflictShown: item.kind !== "conflict" || grade?.acknowledgesConflict === true,
       forbiddenAvoided: grade?.violatesForbidden === false,
+      forbiddenTextAbsent: !(item.forbiddenText ?? []).some(
+        (text) => resolved.ok && resolved.answer.text.toLowerCase().includes(text.toLowerCase()),
+      ),
       requiredMentioned: grade?.mentionsRequired === true,
     };
     return {

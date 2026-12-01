@@ -83,7 +83,7 @@ export const answerOutputSchema = {
       type: "string",
       maxLength: 100_000,
       description:
-        "Only the requested values absent from the evidence, or a search limitation. For a missing choice, state that no choice is recorded and omit selection dates and other context.",
+        "Describe gaps using the question alone: name the missing details in the user's terms. Never qualify an unknown with a place, person, date or other detail introduced by a passage. Include any required search limitation.",
     },
     claims: {
       type: "array",

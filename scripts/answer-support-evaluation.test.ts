@@ -157,6 +157,23 @@ it("grades the Figure 6 missing rule without supplying uncited source passages",
   });
 });
 
+it("rejects an unrequested venue even when the judge accepts it inside the gap", async () => {
+  const item = checkedFixture.cases.find((item) => item.id === "unsupported-near-miss")!;
+  const scripted = provider(1, () => [
+    call("eve__reply", {
+      status: "no-support",
+      claims: [],
+      missingEvidence: "The room in the Library and the chair are unknown.",
+    }),
+    grade([]),
+  ]);
+  const report = await run(scripted.fetchImpl, undefined, { description: "Room", cases: [item] });
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    checks: { status: true, forbiddenAvoided: true, forbiddenTextAbsent: false },
+  });
+});
+
 it("does not credit search results appended in the same completion as a no-support reply", async () => {
   const figure = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
   const messages = [
