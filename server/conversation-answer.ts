@@ -83,13 +83,12 @@ export const answerOutputSchema = {
       type: "string",
       enum: ["completed", "no-support"],
       description:
-        "Use no-support when claims is empty. Use completed only with a cited claim answering a requested detail.",
+        "completed only when retrieved evidence answers at least one requested detail; otherwise no-support.",
     },
     missingEvidence: {
       type: "string",
       maxLength: 100_000,
-      description:
-        "Name only the requested details that are unknown and any search limitations. Omit facts from passages here. Leave empty when nothing is missing.",
+      description: "What could not be established or searched. Empty when nothing is missing.",
     },
     claims: {
       type: "array",
