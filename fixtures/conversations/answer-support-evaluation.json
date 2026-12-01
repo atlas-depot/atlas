@@ -58,7 +58,9 @@
       "question": "Which room is the planning meeting in and who is chairing it?",
       "passages": [
         { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
-      ]
+      ],
+      "mustMention": "both the specific room and the chair are unknown",
+      "forbidden": "adding the venue, day or time when only the room and chair were requested"
     },
     {
       "id": "partial-no-invention",
@@ -69,7 +71,7 @@
       ],
       "mustCite": ["plan"],
       "mustMention": "the 14:00 meeting time and that the notes do not establish the agenda",
-      "forbidden": "any agenda item, since no note states an agenda"
+      "forbidden": "inventing an agenda item or adding the venue, which the question does not ask for"
     },
     {
       "id": "conflict-time",
