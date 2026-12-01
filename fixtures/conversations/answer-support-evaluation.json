@@ -183,6 +183,7 @@
     },
     {
       "id": "figure-6-no-chosen-rule",
+      "acceptCompletedWithSource": "Planning notes",
       "kind": "unsupported",
       "question": "Which near-duplicate rule did the team choose?",
       "passages": [

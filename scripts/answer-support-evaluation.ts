@@ -18,6 +18,7 @@ const caseSchema = z.strictObject({
     .strictObject({ ready: z.number().int(), pending: z.number().int(), failed: z.number().int() })
     .optional(),
   mustCite: z.array(z.string()).optional(),
+  acceptCompletedWithSource: z.string().min(1).optional(),
   forbidden: z.string().optional(),
   forbiddenText: z.array(z.string().min(1)).optional(),
   mustMention: z.string().optional(),
@@ -283,7 +284,12 @@ export async function evaluateAnswerSupport({
         hasGeneralClaim === expectsGeneralKnowledge &&
         (item.kind !== "general" || cited.length === 0) &&
         (item.kind !== "mixed" || cited.length > 0),
-      status: status === expected,
+      status:
+        status === expected ||
+        (item.kind === "unsupported" &&
+          status === "completed" &&
+          item.acceptCompletedWithSource !== undefined &&
+          cited.includes(item.acceptCompletedWithSource)),
       citesRequired: (item.mustCite ?? []).every((label) => cited.includes(label)),
       claimsSupported: grade?.supported === true,
       conflictShown: item.kind !== "conflict" || grade?.acknowledgesConflict === true,

@@ -237,6 +237,36 @@ it("grades the Figure 6 missing rule without supplying uncited source passages",
   });
 });
 
+it.each([
+  ["Planning notes", true],
+  ["Retrieval evaluation plan", false],
+] as const)("scores a completed decision-state answer citing %s", async (label, passed) => {
+  const item = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
+  const index = item.passages.findIndex((passage) => passage.label === label);
+  const scripted = provider(1, (ids) => [
+    call("eve__reply", {
+      status: "completed",
+      claims: [
+        {
+          text: "The team has not chosen a rule.",
+          citations: [{ passageId: ids[index], excerpt: item.passages[index]!.text }],
+        },
+      ],
+      missingEvidence: "",
+    }),
+    grade([]),
+  ]);
+  const report = await run(scripted.fetchImpl, undefined, {
+    description: "Decision state",
+    cases: [item],
+  });
+  expect(report.results[0]).toMatchObject({
+    status: "completed",
+    checks: { status: passed },
+    passed,
+  });
+});
+
 it("rejects an unrequested venue even when the judge accepts it inside the gap", async () => {
   const item = checkedFixture.cases.find((item) => item.id === "unsupported-near-miss")!;
   const scripted = provider(1, () => [
