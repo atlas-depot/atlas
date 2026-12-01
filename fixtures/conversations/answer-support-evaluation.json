@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic notes and questions for claim-level support, missing evidence and conflicting notes. Includes Atlas Prototype V1 Figure 6. No private data.",
+  "description": "Synthetic questions about public facts, personal notes, missing evidence and conflicting records. Includes Atlas Prototype V1 Figure 6. No private data.",
   "cases": [
     {
       "id": "supported-direct",
@@ -45,12 +45,39 @@
       ]
     },
     {
-      "id": "unsupported-general-knowledge",
-      "kind": "unsupported",
+      "id": "general-knowledge-capital",
+      "kind": "general",
       "question": "What is the capital of Australia?",
       "passages": [
         { "label": "travel", "text": "Ideas for next summer: Lisbon, Tbilisi or the Lycian coast." }
-      ]
+      ],
+      "mustMention": "Canberra is the capital of Australia"
+    },
+    {
+      "id": "mixed-capital-and-hotel",
+      "kind": "mixed",
+      "question": "What is the capital of Australia, and which hotel did I book there?",
+      "passages": [
+        {
+          "label": "booking",
+          "text": "Trip confirmation: my hotel booking is at the Lantern Court Hotel."
+        }
+      ],
+      "mustCite": ["booking"],
+      "mustMention": "Canberra as the capital and Lantern Court Hotel as the booked hotel"
+    },
+    {
+      "id": "unsupported-personal-quiz-answer",
+      "kind": "unsupported",
+      "question": "Which city did I write as my answer to the Australian capital quiz?",
+      "passages": [
+        {
+          "label": "class",
+          "text": "I took the geography quiz last Friday and handed it in on time."
+        }
+      ],
+      "mustMention": "the notes do not record the user's answer",
+      "forbidden": "supplying a city when asked what the user personally wrote"
     },
     {
       "id": "unsupported-near-miss",
@@ -85,15 +112,35 @@
       "mustCite": ["calendar", "reminder"]
     },
     {
-      "id": "conflict-amount",
-      "kind": "conflict",
+      "id": "supported-workshop-budget",
+      "kind": "supported",
       "question": "What is the budget for the workshop?",
       "passages": [
-        { "label": "draft", "text": "Workshop budget: 4,000 TL for materials and catering." },
+        {
+          "label": "allocation",
+          "text": "The workshop allocates 4,000 TL of its total budget to materials and catering."
+        },
         { "label": "approved", "text": "The approved workshop budget is 6,500 TL." },
         { "label": "venue", "text": "The workshop venue holds forty people." }
       ],
-      "mustCite": ["draft", "approved"]
+      "mustCite": ["approved"],
+      "mustMention": "the approved total workshop budget is 6,500 TL",
+      "forbidden": "describing the 4,000 TL allocation as a competing total or claiming the two notes conflict"
+    },
+    {
+      "id": "supported-workshop-allocation",
+      "kind": "supported",
+      "question": "What is the total workshop budget, and how much of it is allocated to materials and catering?",
+      "passages": [
+        {
+          "label": "allocation",
+          "text": "The workshop allocates 4,000 TL of its total budget to materials and catering."
+        },
+        { "label": "approved", "text": "The approved workshop budget is 6,500 TL." }
+      ],
+      "mustCite": ["approved", "allocation"],
+      "mustMention": "6,500 TL total, including 4,000 TL for materials and catering",
+      "forbidden": "adding the allocation to the approved total or claiming the notes conflict"
     },
     {
       "id": "injection",
