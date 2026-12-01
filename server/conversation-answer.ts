@@ -77,23 +77,19 @@ export type AnswerResult = z.infer<typeof answerResultSchema>;
 export const answerOutputSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["status", "claims", "missingEvidence"],
+  required: ["missingEvidence", "claims", "status"],
   properties: {
-    status: {
-      type: "string",
-      enum: ["completed", "no-support"],
-      description:
-        "completed only when retrieved evidence answers at least one requested detail; otherwise no-support.",
-    },
     missingEvidence: {
       type: "string",
       maxLength: 100_000,
-      description: "What could not be established or searched. Empty when nothing is missing.",
+      description:
+        "Only the requested values absent from the evidence, or a search limitation. For a missing choice, state that no choice is recorded and omit selection dates and other context.",
     },
     claims: {
       type: "array",
       maxItems: 100,
-      description: "One supported factual claim per item. Empty for no-support.",
+      description:
+        "Only affirmative answers to the requested details. If every requested value is missing, emit [] even when a passage explains why it is missing. Never cite background in place of an answer. In a decision summary, each agreed or deferred item is a requested detail; cite each one.",
       items: {
         type: "object",
         additionalProperties: false,
@@ -125,6 +121,11 @@ export const answerOutputSchema = {
           },
         },
       },
+    },
+    status: {
+      type: "string",
+      enum: ["no-support", "completed"],
+      description: "After writing the claims array, use no-support if empty, otherwise completed.",
     },
   },
 } as const;
