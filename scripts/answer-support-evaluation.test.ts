@@ -38,6 +38,56 @@ const completion = (calls: [string, unknown][], cost = 0.01) =>
     usage: { cost },
   });
 const call = (name: string, input: unknown) => completion([[name, input]]);
+const textCompletion = (content: string | null, finishReason = "stop") =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: finishReason,
+        native_finish_reason: finishReason,
+        message: { content, tool_calls: null, refusal: null },
+      },
+    ],
+    usage: {
+      cost: 0.01,
+      completion_tokens: 73,
+      completion_tokens_details: { reasoning_tokens: 0 },
+    },
+  });
+const malformedReply = (argumentsText: string) =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: "tool_calls",
+        native_finish_reason: "tool_calls",
+        message: {
+          content: null,
+          tool_calls: [
+            { id: "call-eve__reply", function: { name: "eve__reply", arguments: argumentsText } },
+          ],
+        },
+      },
+    ],
+    usage: {
+      cost: 0.01,
+      completion_tokens: 73,
+      completion_tokens_details: { reasoning_tokens: 0 },
+    },
+  });
+const legacyFunctionCall = (name: string, argumentsText: string) =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: "function_call",
+        native_finish_reason: "function_call",
+        message: { content: null, function_call: { name, arguments: argumentsText } },
+      },
+    ],
+    usage: {
+      cost: 0.01,
+      completion_tokens: 73,
+      completion_tokens_details: { reasoning_tokens: 0 },
+    },
+  });
 const grade = (unsupportedClaims: string[], mentionsRequired = true) =>
   call("grade", {
     supported: unsupportedClaims.length === 0,
@@ -341,6 +391,69 @@ it.each([
     });
   },
 );
+
+it("records the final message when the answer ends without a tool call", async () => {
+  const content = "The planning meeting is at 14:00. The agenda is not recorded.";
+  const scripted = provider(1, () => [textCompletion(content)]);
+  const report = await run(scripted.fetchImpl);
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    status: "malformed_result",
+    noteSearches: 1,
+    finalMessage: {
+      step: 1,
+      finishReason: "stop",
+      nativeFinishReason: "stop",
+      content,
+      toolCalls: null,
+      refusal: null,
+      usage: { completionTokens: 73, reasoningTokens: 0 },
+    },
+  });
+  expect(report.requests).toBe(2);
+});
+
+it("records the raw tool call when eve__reply arguments are malformed", async () => {
+  const scripted = provider(1, () => [malformedReply("{")]);
+  const report = await run(scripted.fetchImpl);
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    status: "malformed_result",
+    finalMessage: {
+      step: 1,
+      finishReason: "tool_calls",
+      content: null,
+      toolCalls: [{ id: "call-eve__reply", function: { name: "eve__reply", arguments: "{" } }],
+      usage: { completionTokens: 73, reasoningTokens: 0 },
+    },
+  });
+  expect(report.requests).toBe(2);
+});
+
+it("records a legacy function_call instead of dropping it", async () => {
+  const scripted = provider(1, () => [legacyFunctionCall("eve__reply", '{"status":"completed"}')]);
+  const report = await run(scripted.fetchImpl);
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    status: "malformed_result",
+    finalMessage: {
+      finishReason: "function_call",
+      content: null,
+      toolCalls: null,
+      functionCall: { name: "eve__reply", arguments: '{"status":"completed"}' },
+    },
+  });
+});
+
+it("keeps the time-only control next to the partial case", () => {
+  const partialIndex = checkedFixture.cases.findIndex((item) => item.id === "partial-no-invention");
+  expect(partialIndex).toBeGreaterThanOrEqual(0);
+  expect(checkedFixture.cases[partialIndex + 1]).toMatchObject({
+    id: "time-only-control",
+    kind: "supported",
+    question: "What time is the planning meeting?",
+  });
+});
 
 it("fails an invented source without asking the judge", async () => {
   const invented = provider(1, () => [

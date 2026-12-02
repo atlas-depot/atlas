@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic questions about public facts, personal notes, missing evidence and conflicting records. Includes Atlas Prototype V1 Figure 6. No private data.",
+  "description": "Synthetic questions about public facts, personal notes, missing evidence and conflicting records. Includes Atlas Prototype V1 Figure 6 and a time-only control for the partial-answer case. No private data.",
   "cases": [
     {
       "id": "supported-direct",
@@ -100,6 +100,15 @@
       "mustCite": ["plan"],
       "mustMention": "the 14:00 meeting time and that the notes do not establish the agenda",
       "forbidden": "inventing an agenda item or adding the venue, which the question does not ask for"
+    },
+    {
+      "id": "time-only-control",
+      "kind": "supported",
+      "question": "What time is the planning meeting?",
+      "passages": [
+        { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
+      ],
+      "mustCite": ["plan"]
     },
     {
       "id": "conflict-time",
