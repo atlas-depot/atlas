@@ -16,7 +16,7 @@ const weekdays = [
 ];
 const clockQuestion = /\b(?:what time|at which time|kacta|saat kac(?:ta)?)\b/;
 const clockTime =
-  /\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\bsaat\s+(?:[01]?\d|2[0-3])(?:\.[0-5]\d)?\b|\b(?:1[0-2]|[1-9])\s*(?:a\.?m|p\.?m)\b|\b(?:noon|midnight|midday|ogle|gece yarisi)\b/;
+  /\b(?:[01]?\d|2[0-3])(?::[0-5]\d\b|\.[0-5]\d['’](?:te|ta|de|da)\b)|\bsaat\s+(?:[01]?\d|2[0-3])(?:\.[0-5]\d)?\b|\b(?:1[0-2]|[1-9])\s*(?:a\.?m|p\.?m)\b|\b(?:noon|midnight|midday|ogle|gece yarisi)\b/;
 
 const genericQuestionTerms = new Set([
   "are",
@@ -57,7 +57,7 @@ const priceQuestion =
 const priceSubjectBefore = /\b([a-z][a-z0-9]*)\s+(?:fiyati|ucreti|price|cost|fee)\b/;
 const priceSubjectFillers = new Set(["a", "an", "the", "it", "its", "total"]);
 const moneyAmount =
-  /[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dollars?|euros?|pounds?)\b)/;
+  /[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dolar|dollars?|euros?|pounds?)\b)/;
 
 const roomQuestion = /\b(?:(?:which|what) room|hangi (?:oda|salon)(?:da|da\s+ki)?)\b/;
 const roomLocation =
@@ -93,7 +93,10 @@ export function selectSearchResults<T extends { score: number; text: string }>(
     (text, phrase) => text.replace(phrase, " "),
     normalizedQuery,
   );
-  const topicTerms = (topicText.match(/[a-z]{3,}/g) ?? []).filter(
+  const asksTime = clockQuestion.test(normalizedQuery);
+  // A pickup location can have its own hours. Match the event before the location qualifier.
+  const eventText = asksTime ? topicText.split(/\bfrom (?:the )?/u, 1)[0] : topicText;
+  const topicTerms = (eventText.match(/[a-z]{3,}/g) ?? []).filter(
     (term) => !genericQuestionTerms.has(term),
   );
 
@@ -103,6 +106,14 @@ export function selectSearchResults<T extends { score: number; text: string }>(
     if (requestedDays.length && !requestedDays.some((day) => day.test(passage))) return false;
     if (evidencePatterns.some(([, evidence]) => !evidence.test(passage))) return false;
     if (priceSubjectPattern && !priceSubjectPattern.test(passage)) return false;
+    if (asksTime && topicTerms.length) {
+      const clauses = passage.split(/[.!?;](?:\s+|$)|\n+/u);
+      const related = clauses.filter((clause) => {
+        const words = new Set(clause.match(/[a-z]{3,}/g));
+        return topicTerms.some((term) => words.has(term));
+      });
+      if (related.length && !related.some((clause) => clockTime.test(clause))) return false;
+    }
     if (index === 0 || !topicTerms.length) return true;
 
     // A lower-ranked passage can contain the requested detail for a different subject.

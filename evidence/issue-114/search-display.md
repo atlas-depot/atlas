@@ -19,7 +19,7 @@ questions with the same workspace. The [local archive](local-rankings.json) reta
 candidates per query, the normal search request limit. The query hashes in the archive bind the
 question order and passage labels to the rankings. The holdout was fixed before scoring the final
 rule. The tested display module SHA-256 was
-`60fa1bf908416fed4eb5aaa8312e5adea1008a393e1a674aad3446553c8bfc12`.
+`0460cb60d4e0787f6f1c85258d2de08b16b1b0dbf15c88538cedcc77b530774e`.
 
 To reproduce the local ranking setup, use [llama.cpp b12892](https://github.com/ggml-org/llama.cpp/releases/tag/b12892)
 with the [Qwen3 Embedding 8B Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/tree/69d0e58a13e463cd99a9b83e3f5fee7c10265fab)
@@ -73,6 +73,11 @@ remaining false match asks how many hours the shoreline survey will take. The le
 states where and when the survey starts, with no duration. The rule checks a limited set of
 explicit evidence types, so an unsupported question can still display results.
 
+The review regressions exercise dotted Turkish clock times without a preceding "saat", prices
+written with "dolar", and a pickup passage containing separate opening hours. Replaying the
+archived rankings after these fixes reproduced all four display rows above. Matching words
+and times within a clause is a heuristic; it cannot establish which event every time describes.
+
 ## Application checks
 
 - On `main` at `6d2f9d9`, the Chrome regression failed at the expected empty-result assertion.
@@ -92,5 +97,5 @@ explicit evidence types, so an unsupported question can still display results.
   model-facing result and verifies its source is recorded before delivery. HTTP search and
   grounded chat consume the owner- and revision-checked rankings directly.
 
-`pnpm check` passed. The root suite passed 699 tests, the organizer suite passed 168, and the
+On the initial implementation, `pnpm check` passed. The root suite passed 699 tests, the organizer suite passed 168, and the
 database suite passed 279. Chrome passed all 156 intercepted tests and all 15 real API tests.
