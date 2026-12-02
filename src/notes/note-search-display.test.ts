@@ -2,6 +2,10 @@ import { expect, it } from "vite-plus/test";
 import { selectSearchResults } from "./note-search-display.ts";
 
 it.each([
+  ["Fidan dikimine ne kadar ödenek ayrıldı?", "Fidan dikimine baharda başlanacak.", false],
+  ["Müze gezisine ne kadar para ayırdık?", "Müze gezisine 750 lira ayırdık.", true],
+  ["What was the printer cost?", "The printer needs cleaning; the toner fee was $250.", false],
+  ["What was the printer cost?", "The toner is on order; the printer cost was $250.", true],
   [
     "What time will the projector be picked up from the media lab?",
     "The media lab closes at 17:00.",

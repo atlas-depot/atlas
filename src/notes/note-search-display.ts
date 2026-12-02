@@ -61,11 +61,12 @@ const genericQuestionTerms = new Set([
   "zaman",
 ]);
 const priceQuestion =
-  /\b(?:how much|what(?: is| was| are| were)?)\b.*\b(?:price|cost|fee)\b|\b(?:fiyati|ucreti)\b.*\b(?:ne kadar|kac)\b/;
+  /\b(?:how much|what(?: is| was| are| were)?)\b.*\b(?:price|cost|fee)\b|\b(?:fiyati|ucreti)\b.*\b(?:ne kadar|kac)\b|\bne kadar (?:para|butce|odenek)\b/;
 const priceSubjectBefore = /\b([a-z][a-z0-9]*)\s+(?:fiyati|ucreti|price|cost|fee)\b/;
 const priceSubjectFillers = new Set(["a", "an", "the", "it", "its", "total"]);
+const clauseBoundary = /[;\n]+|[.!?](?:\s+|$)|\b(?:but|whereas|however|ama|fakat|ancak)\b/u;
 const moneyAmount =
-  /\b(?:estimate|cost|costs|price|fee|fiyati|ucreti)\s*(?:(?:is|was|of)\s+|[:=]\s*)?\d|[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dolar|dollars?|euros?|pounds?)\b)/;
+  /\b(?:estimate|cost|costs|price|fee|budget|fiyati|ucreti|butce|odenek)\s*(?:(?:is|was|of)\s+|[:=]\s*)?\d|[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dolar|dollars?|euros?|pounds?)\b)/;
 
 const roomQuestion = /\b(?:(?:which|what) room|hangi (?:oda|salon)(?:da|da\s+ki)?)\b/;
 const roomLocation =
@@ -125,11 +126,15 @@ export function selectSearchResults<T extends { score: number; text: string }>(
       return false;
     if (requestedDays.length && !requestedDays.some((day) => day.test(passage))) return false;
     if (evidencePatterns.some(([, evidence]) => !evidence.test(passage))) return false;
-    if (priceSubjectPattern && !priceSubjectPattern.test(passage)) return false;
+    if (
+      priceSubjectPattern &&
+      !passage
+        .split(clauseBoundary)
+        .some((clause) => priceSubjectPattern.test(clause) && moneyAmount.test(clause))
+    )
+      return false;
     if (asksTime && topicTerms.length) {
-      const clauses = passage.split(
-        /[.!?;](?:\s+|$)|\n+|\b(?:but|whereas|however|ama|fakat|ancak)\b/u,
-      );
+      const clauses = passage.split(clauseBoundary);
       return clauses.some((clause) => {
         if (!clockTime.test(clause)) return false;
         const words = new Set(clause.match(/[a-z]{3,}/g));

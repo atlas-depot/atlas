@@ -19,7 +19,7 @@ questions with the same workspace. The [local archive](local-rankings.json) reta
 candidates per query, the normal search request limit. The replay verifies each query fixture
 by hash and checks that the archive contains the same number of rankings. It pairs them by
 position. The holdout was fixed before scoring the final rule. The tested display module SHA-256 was
-`1a63c63b5a7c720324518176e0fcb9a873fa9cb0387550d56a81b7004064a0a5`.
+`d32902ac233769c791cd1e214f8db719034aba2a8bcb134559efe40323d8a7c1`.
 
 To reproduce the local ranking setup, use [llama.cpp b12892](https://github.com/ggml-org/llama.cpp/releases/tag/b12892)
 with the [Qwen3 Embedding 8B Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/tree/69d0e58a13e463cd99a9b83e3f5fee7c10265fab)
@@ -68,7 +68,7 @@ matches (a geology question, a missing inspection room and a missing recorder vo
 rule uses 0.35, the next 0.05 step above the highest unrelated development score (0.336), and
 checks for explicit room and voltage details alongside the original evidence types. For questions requesting an explicit detail, lower-ranked passages must share a topic term.
 Weekday-only searches rely on the weekday cue and semantic ranking. The rule keeps the order of the
-passages it shows. The separate local holdout supplied the final figures without further tuning.
+passages it shows. The local holdout supplied the original figures before review. A later review identified a Turkish allocation question in that set, so its current replay is regression evidence.
 
 The final filter missed zero factual questions in either the #109 or local holdout. The one
 remaining false match asks how many hours the shoreline survey will take. The leading passage
@@ -76,7 +76,7 @@ states where and when the survey starts, with no duration. The rule checks a lim
 explicit evidence types, so an unsupported question can still display results.
 
 The review regressions exercise dotted Turkish clock times without a preceding "saat", prices
-written with "dolar", and a pickup passage containing separate opening hours. Replaying the
+written with "dolar", and a pickup passage containing separate opening hours. Independent nursery, museum, and printer examples cover Turkish allocation questions and prices belonging to a different subject in the same passage. Replaying the
 archived rankings after these fixes reproduced all four display rows above. Matching words
 and times within a clause is a heuristic; it cannot establish which event every time describes.
 
