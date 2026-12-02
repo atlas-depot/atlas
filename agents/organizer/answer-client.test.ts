@@ -528,7 +528,7 @@ await test("note search records every returned passage and withholds output it c
     ownerOfSession: async () => "owner-alex",
     embed: async () => [0.1],
     candidates: async () => ({
-      passages: [{ text: passage.text, source }],
+      passages: [{ text: passage.text, source, score: 0.19 }],
       coverage: { ready: 1, pending: 0, failed: 0 },
     }),
     record: async (sessionId: string, sources: unknown) => {
@@ -536,7 +536,10 @@ await test("note search records every returned passage and withholds output it c
       return saved;
     },
   });
-  await searchOwnedNotes("session-alex", { query: "anything" }, dependencies(true));
+  assert.deepEqual(
+    await searchOwnedNotes("session-alex", { query: "anything" }, dependencies(true)),
+    { passages: [passage], coverage: { ready: 1, pending: 0, failed: 0 } },
+  );
   assert.deepEqual(recorded, [
     ["session-alex", [{ noteId: source.noteId, version: source.version }]],
   ]);

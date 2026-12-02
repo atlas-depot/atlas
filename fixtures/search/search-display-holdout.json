@@ -1,0 +1,63 @@
+[
+  {
+    "kind": "factual",
+    "text": "Wednesday is the return day for the borrowed projector. Who is bringing it back?",
+    "expected": [{ "label": "N", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Cuma günkü tasarım değerlendirmesi saat kaçta başlayacak?",
+    "expected": [{ "label": "B", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Erişilebilirlik değerlendirmesi hangi salonda yapılacak?",
+    "expected": [{ "label": "I", "ordinal": 1 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What was the price for renting the studio in December?",
+    "expected": [{ "label": "K", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What is the number on the bunk reserved on the overnight rail journey?",
+    "expected": [{ "label": "Q", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "At which fountain do we stop for water a second time on the bicycle ride?",
+    "expected": [{ "label": "U", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Where should the musicians leave the cases of their string instruments during the spring recital?",
+    "expected": [{ "label": "L", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Göreve yeni başlayan gönüllülerin el kitabı hangi boyutta basılacak?",
+    "expected": [{ "label": "T", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Sahil taramasının haritaları nerede duruyor?",
+    "expected": [{ "label": "Y", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What sort of batteries does the media lab's handheld sound recorder use?",
+    "expected": [{ "label": "V", "ordinal": 0 }]
+  },
+  { "kind": "unrelated", "text": "What causes the aurora borealis to glow green?" },
+  { "kind": "unrelated", "text": "Bir satranç maçında rok hangi koşullarda yapılabilir?" },
+  { "kind": "unrelated", "text": "Which organ in a spider produces silk?" },
+  { "kind": "unrelated", "text": "Okyanus tabanındaki hidrotermal bacalar nasıl oluşur?" },
+  { "kind": "near-miss", "text": "What time on Wednesday is Mina returning the projector?" },
+  { "kind": "near-miss", "text": "Gönüllülerin el kitabını basmanın ücreti kaç lira?" },
+  {
+    "kind": "near-miss",
+    "text": "In which room is the camera equipment stored for the photography exhibition?"
+  },
+  { "kind": "near-miss", "text": "How many hours will the shoreline survey take?" }
+]

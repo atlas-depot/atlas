@@ -1,0 +1,62 @@
+[
+  {
+    "kind": "factual",
+    "text": "Which room hosts the design feedback session on Friday?",
+    "expected": [{ "label": "B", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Kıyıdan toplanan su örnekleri hangi laboratuvara gönderilecek?",
+    "expected": [{ "label": "P", "ordinal": 1 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What day is the flat back tyre scheduled for repair?",
+    "expected": [{ "label": "C", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "When does the library subscription expire for renewal?",
+    "expected": [{ "label": "E", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Analog fotoğrafların sigortası için ne kadar para ayrılmış?",
+    "expected": [{ "label": "S", "ordinal": 1 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Hasarlı seramik sırrı gönderisinin iade tutarı neydi?",
+    "expected": [{ "label": "R", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What time does the Monday gathering begin?",
+    "expected": [{ "label": "G", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What vegetables are being sown first in the community garden?",
+    "expected": [{ "label": "O", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "Ses kayıt cihazında kaç pil kullanılacak?",
+    "expected": [{ "label": "V", "ordinal": 0 }]
+  },
+  {
+    "kind": "factual",
+    "text": "What is the kiln temperature for the initial bisque firing rather than the glaze firing?",
+    "expected": [{ "label": "X", "ordinal": 0 }]
+  },
+  { "kind": "unrelated", "text": "Which moon is the largest in the solar system?" },
+  { "kind": "unrelated", "text": "Kapadokya'da hangi kayaç türü yaygındır?" },
+  { "kind": "unrelated", "text": "How do penguins keep their eggs warm?" },
+  {
+    "kind": "near-miss",
+    "text": "What time will the library membership be renewed on 12 December?"
+  },
+  { "kind": "near-miss", "text": "Perşembe toplantısına katılım ücreti kaç lira?" },
+  { "kind": "near-miss", "text": "In what room will the generator inspection take place?" },
+  { "kind": "near-miss", "text": "What is the operating voltage of the portable recorder?" }
+]

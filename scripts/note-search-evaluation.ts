@@ -14,11 +14,15 @@ const keyBudgetSchema = z.object({
 
 export function parseEvaluationOptions(
   args: string[],
-): { checkFixture: true } | { checkFixture: false; maxKeyLimitUsd: number } {
+):
+  | { checkFixture: true }
+  | { checkFixture: false; replayDisplay: true }
+  | { checkFixture: false; replayDisplay?: false; maxKeyLimitUsd: number } {
   if (args.length === 0) return { checkFixture: false, maxKeyLimitUsd: defaultKeyLimitUsd };
   if (args.length === 1) {
     const [arg] = args;
     if (arg === "--check-fixture") return { checkFixture: true };
+    if (arg === "--replay-display") return { checkFixture: false, replayDisplay: true };
     if (arg.startsWith(keyLimitOption)) {
       const value = arg.slice(keyLimitOption.length);
       const limit = Number(value);
@@ -27,7 +31,7 @@ export function parseEvaluationOptions(
     }
   }
   throw new Error(
-    "Usage: node scripts/evaluate-note-search.ts [--check-fixture | --max-key-limit-usd=<0.01-5>]",
+    "Usage: node scripts/evaluate-note-search.ts [--check-fixture | --replay-display | --max-key-limit-usd=<0.01-5>]",
   );
 }
 

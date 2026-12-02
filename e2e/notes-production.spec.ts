@@ -1776,6 +1776,82 @@ test.describe("search and source opening", () => {
     await expect(openedSource).toContainText("This source note is no longer available.");
   });
 
+  test("hides unrelated and near-miss passages while a semantic paraphrase opens its source", async ({
+    page,
+  }, testInfo) => {
+    const designReview = {
+      ...serverNote,
+      title: "Design review",
+      content: "The design review is on Friday at 09:30 in room B12.",
+    };
+    const projector = {
+      ...serverNote,
+      id: secondId,
+      title: "Media lab",
+      content: "Mina will bring the borrowed projector back to the media lab on Wednesday.",
+    };
+    const candidate = (note: typeof designReview, score: number) => ({
+      text: note.content,
+      score,
+      source: {
+        kind: "markdown",
+        noteId: note.id,
+        version: `"${note.id}:1"`,
+        headingPath: [],
+        startOffset: 0,
+        endOffset: note.content.length,
+      },
+    });
+    const unrelated = "Antarktika’da hangi penguen türleri ürer?";
+    const nearMiss = "What time will the projector be picked up from the media lab?";
+    const paraphrase = "Where is the Friday critique?";
+    const candidates = new Map([
+      [unrelated, [candidate(designReview, 0.19)]],
+      [nearMiss, [candidate(projector, 0.751), candidate(designReview, 0.42)]],
+      [paraphrase, [candidate(designReview, 0.546)]],
+    ]);
+
+    await serveNotes(page, [
+      [designReview, `"${firstId}:1"`],
+      [projector, `"${secondId}:1"`],
+    ]);
+    await page.route("**/api/note-search", (route) =>
+      route.fulfill({
+        json: {
+          candidates: candidates.get(route.request().postDataJSON().query),
+          coverage: { ready: 2, pending: 0, failed: 0 },
+        },
+      }),
+    );
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    const search = page.getByRole("region", { name: "Search notes" });
+    const input = search.getByRole("searchbox");
+    for (const query of [unrelated, nearMiss]) {
+      const rawResponse = page.waitForResponse((response) =>
+        response.url().endsWith("/api/note-search"),
+      );
+      await input.fill(query);
+      await input.press("Enter");
+      const response = await (await rawResponse).json();
+      expect(response.candidates).toEqual(candidates.get(query));
+      expect(response.candidates.length).toBeGreaterThan(0);
+      expect(response.coverage).toEqual({ ready: 2, pending: 0, failed: 0 });
+      await expect(search.getByText(`No saved notes matched "${query}".`)).toBeVisible();
+      await expect(search.getByRole("list", { name: "Search results" })).toHaveCount(0);
+    }
+    await page.screenshot({ path: testInfo.outputPath("search-near-miss.png") });
+
+    await input.fill(paraphrase);
+    await input.press("Enter");
+    await search.getByRole("button", { name: "Open source" }).press("Enter");
+    const source = page.getByRole("region", { name: "Opened source" });
+    await expect(source).toContainText(designReview.content);
+    await expect(source).toContainText(`UTF-16 range 0-${designReview.content.length}`);
+    await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
+  });
+
   test("distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection", async ({
     page,
   }) => {
@@ -1787,12 +1863,26 @@ test.describe("search and source opening", () => {
       resolveSlowQuery = resolve;
     });
 
+    const weakCandidates = [
+      {
+        text: serverNote.content,
+        score: 0.19,
+        source: {
+          kind: "markdown",
+          noteId: firstId,
+          version: '"v1"',
+          headingPath: [],
+          startOffset: 0,
+          endOffset: serverNote.content.length,
+        },
+      },
+    ];
     await page.route("**/api/note-search", async (route) => {
       const body = route.request().postDataJSON() as { query: string };
       if (mode === "updating") {
         return route.fulfill({
           json: {
-            candidates: [],
+            candidates: weakCandidates,
             coverage: { ready: 0, pending: 2, failed: 0 },
           },
         });
@@ -1800,7 +1890,7 @@ test.describe("search and source opening", () => {
       if (mode === "index-failed") {
         return route.fulfill({
           json: {
-            candidates: [],
+            candidates: weakCandidates,
             coverage: { ready: 1, pending: 0, failed: 1 },
           },
         });
@@ -1811,7 +1901,7 @@ test.describe("search and source opening", () => {
           json: {
             error: {
               code: "SERVICE_UNAVAILABLE",
-              message: "Search temporarily unavailable",
+              message: "Search embedding is unavailable.",
             },
           },
         });

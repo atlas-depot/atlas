@@ -1,0 +1,61 @@
+import { expect, it } from "vite-plus/test";
+import { selectSearchResults } from "./note-search-display.ts";
+
+it.each([
+  ["Fidan dikimine ne kadar ödenek ayrıldı?", "Fidan dikimine baharda başlanacak.", false],
+  ["Müze gezisine ne kadar para ayırdık?", "Müze gezisine 750 lira ayırdık.", true],
+  ["What was the printer cost?", "The printer needs cleaning; the toner fee was $250.", false],
+  ["What was the printer cost?", "The toner is on order; the printer cost was $250.", true],
+  [
+    "What time will the projector be picked up from the media lab?",
+    "The media lab closes at 17:00.",
+    false,
+  ],
+  [
+    "What time is the projector pickup?",
+    "Mina will pick up the projector on Wednesday, but the media lab closes at 17:00.",
+    false,
+  ],
+  ["What was the roof cost?", "The roof estimate is 4000.", true],
+  ["What was the roof cost?", "The roof needs 4000 tiles.", false],
+  ["What day is the roof inspection?", "The roof inspection needs a ladder.", false],
+  ["What day is the roof inspection?", "The roof inspection is on Tuesday.", true],
+  ["Bakım hangi gün?", "Bakım 14 Mart günü.", true],
+  ["What date is the meeting?", "Meeting is on December 2nd.", true],
+  ["Where is the Friday review?", "The review takes place on Monday.", false],
+  ["Where is the Friday review?", "Friday review is in the studio.", true],
+  ["Which room hosts the seminar?", "The seminar takes place in room 302.", true],
+  ["Which room hosts the seminar?", "The seminar is on campus.", false],
+  ["What voltage does the recorder need?", "The recorder needs 24 V.", true],
+  ["What voltage does the recorder need?", "The recorder needs 2 batteries.", false],
+  ["Kurulum toplantısı saat kaçta başlayacak?", "Kurulum toplantısı 14.00’te başlayacak.", true],
+  ["What time is the projector pickup?", "The projector pickup fee is $14.00.", false],
+  ["Stüdyo ücreti ne kadar?", "Stüdyo ücreti 500 dolar.", true],
+  [
+    "What time will the projector be picked up from the media lab?",
+    "Mina will pick up the projector on Wednesday. The media lab closes at 17:00.",
+    false,
+  ],
+  [
+    "What time is the projector pickup?",
+    "The media lab closes early. Mina will pick up the projector at 17:00.",
+    true,
+  ],
+] as const)("screens the explicit detail in %s", (query, text, expected) => {
+  expect(selectSearchResults(query, [{ text, score: 0.9 }])).toHaveLength(expected ? 1 : 0);
+});
+
+it.each(["roof maintenance", "What time is the roof inspection?"])(
+  "applies the inclusive calibrated score floor for %s",
+  (query) => {
+    const text = "The roof inspection is at 17:00.";
+    const candidates = [0.35, 0.349].map((score) => ({ text, score }));
+    expect(selectSearchResults(query, candidates)).toEqual([candidates[0]]);
+  },
+);
+
+it("shows a weekday location paraphrase below a higher-scoring passage with no location", () => {
+  const lunch = { text: "Lunch is on Friday at noon.", score: 0.7 };
+  const review = { text: "The design review is on Friday at 09:30 in room B12.", score: 0.546 };
+  expect(selectSearchResults("Where is the Friday critique?", [lunch, review])).toEqual([review]);
+});

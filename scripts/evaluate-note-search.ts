@@ -16,6 +16,7 @@ import {
   scoreSearchResults,
   summarizeHitAt3,
 } from "./note-search-evaluation.ts";
+import { replaySearchDisplay } from "./search-display-evaluation.ts";
 
 const fixtureSchema = z.strictObject({
   description: z.string(),
@@ -103,6 +104,14 @@ const args = process.argv.slice(2);
 const options = parseEvaluationOptions(args);
 if (options.checkFixture) {
   console.log(JSON.stringify(configuration, null, 2));
+} else if (options.replayDisplay) {
+  const replay = await replaySearchDisplay(
+    configuration.fixtureSha256,
+    configuration.fingerprint,
+    passages,
+    queries,
+  );
+  console.log(JSON.stringify({ ...configuration, ...replay }, null, 2));
 } else {
   await runLiveEvaluation(options.maxKeyLimitUsd);
 }
