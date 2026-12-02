@@ -221,7 +221,9 @@ export function describeAssistantMessageState(
 ): AssistantAnswerPresentation {
   if (message.status === "completed") {
     return {
-      badge: "Supported answer",
+      badge: message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
+        ? "Answer"
+        : "Supported answer",
       warning: null,
       emptyFallback: null,
       isComplete: true,

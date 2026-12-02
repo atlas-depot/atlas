@@ -41,20 +41,24 @@ export const conversationCitationInputsSchema = z
 const conversationCitationsSchema = z.array(conversationCitationSchema).max(maximumCitations);
 export const claimCitationsSchema = z
   .array(
-    z.strictObject({
-      start: z.number().int().nonnegative(),
-      end: z.number().int().positive().max(100_000),
-      citationIndexes: z
-        .array(
-          z
-            .number()
-            .int()
-            .min(0)
-            .max(maximumCitations - 1),
-        )
-        .min(1)
-        .max(100),
-    }),
+    z
+      .strictObject({
+        start: z.number().int().nonnegative(),
+        end: z.number().int().positive().max(100_000),
+        citationIndexes: z
+          .array(
+            z
+              .number()
+              .int()
+              .min(0)
+              .max(maximumCitations - 1),
+          )
+          .max(maximumCitations),
+        basis: z.literal("general-knowledge").optional(),
+      })
+      .refine(({ basis, citationIndexes }) =>
+        basis === "general-knowledge" ? citationIndexes.length === 0 : citationIndexes.length > 0,
+      ),
   )
   .min(1)
   .max(100);

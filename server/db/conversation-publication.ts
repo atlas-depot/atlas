@@ -61,7 +61,9 @@ const finalizationSchema = z
       ? value.reason !== undefined && value.citations.length === 0
       : value.reason === undefined &&
         value.text.trim().length > 0 &&
-        (value.status === "completed" ? value.citations.length > 0 : value.citations.length === 0),
+        (value.status === "completed"
+          ? value.claimCitations !== undefined || value.citations.length > 0
+          : value.citations.length === 0),
   )
   .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;

@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 import type { NotePassageSource } from "../shared/passages.ts";
 import {
   evidenceId,
+  isGeneralKnowledgeOnly,
   readResearchEvidence,
   readSearchEvidence,
   resolveAnswer,
@@ -32,6 +33,41 @@ it("publishes the server's own source record for a citation that quotes retrieve
       text: "It is at 14:00.",
       citations: [{ source, excerpt: "library at 14:00", deleted: false }],
       claimCitations: [{ start: 0, end: 15, citationIndexes: [0] }],
+    },
+  });
+});
+
+it("publishes explicit general knowledge without inventing a source", () => {
+  const text = "Canberra is the capital of Australia.";
+  const general = { text, basis: "general-knowledge", citations: [] };
+  const result = { status: "completed", claims: [general], missingEvidence: "" };
+  expect(isGeneralKnowledgeOnly(result)).toBe(true);
+  expect(resolveAnswer(result, [])).toEqual({
+    ok: true,
+    answer: {
+      status: "completed",
+      text,
+      citations: [],
+      claimCitations: [
+        { start: 0, end: text.length, citationIndexes: [], basis: "general-knowledge" },
+      ],
+    },
+  });
+  expect(isGeneralKnowledgeOnly({ ...result, missingEvidence: "Your booking is unknown." })).toBe(
+    false,
+  );
+  const citation = { passageId: evidence[0]!.id, excerpt: "library" };
+  const mislabeled = { ...result, claims: [{ ...general, citations: [citation] }] };
+  expect(resolveAnswer(mislabeled, evidence)).toEqual({ ok: false, reason: "malformed_result" });
+  const mixed = { ...result, claims: [general, ...answer([citation]).claims] };
+  expect(isGeneralKnowledgeOnly(mixed)).toBe(false);
+  expect(resolveAnswer(mixed, evidence)).toMatchObject({
+    ok: true,
+    answer: {
+      claimCitations: [
+        { basis: "general-knowledge", citationIndexes: [] },
+        { citationIndexes: [0] },
+      ],
     },
   });
 });

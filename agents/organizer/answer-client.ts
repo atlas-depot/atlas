@@ -2,6 +2,7 @@ import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
 import {
   answerOutputSchema,
+  isGeneralKnowledgeOnly,
   readResearchEvidence,
   readSearchEvidence,
   type AnswerEvidence,
@@ -169,7 +170,9 @@ export function observeAnswer(
       if (part.success) result = { value: part.data.value };
     }
   }
-  if (!result || !searched) return { status: "failed", text };
+  if (!result) return { status: "failed", text };
+  if (!searched && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
+    return { status: "failed", text };
   return {
     status: "result",
     result: result.value,

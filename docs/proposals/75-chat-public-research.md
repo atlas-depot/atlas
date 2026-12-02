@@ -68,10 +68,9 @@ from note dependencies. Deleting a note redacts only note citations; it does not
 note source or remove public evidence. This records provenance, not claim-to-page attribution
 quality.
 
-A research failure is optional evidence, not a reason to discard a note-supported answer. An
-answer still needs one successful `search_notes` call from the #71 contract; research alone cannot
-replace it. An answer that cites a web source whose research call failed has no recorded evidence
-and fails server resolution.
+A reply using research or personal context still needs a successful `search_notes` call.
+A reply composed entirely of stable general knowledge may skip both tools. If research fails,
+the answer can still use note evidence. A web citation requires a recorded research result.
 
 The owner authorizes the exact text Atlas sends to OpenRouter, including its use in web search.
 The chat shows that OpenRouter's model may rephrase the text into one or more searches.
