@@ -2,6 +2,18 @@ import { expect, it } from "vite-plus/test";
 import { selectSearchResults } from "./note-search-display.ts";
 
 it.each([
+  ["What was the roof cost?", "The roof estimate is 4000.", true],
+  ["What was the roof cost?", "The roof needs 4000 tiles.", false],
+  ["What day is the roof inspection?", "The roof inspection needs a ladder.", false],
+  ["What day is the roof inspection?", "The roof inspection is on Tuesday.", true],
+  ["Bakım hangi gün?", "Bakım 14 Mart günü.", true],
+  ["What date is the meeting?", "Meeting is on December 2nd.", true],
+  ["Where is the Friday review?", "The review takes place on Monday.", false],
+  ["Where is the Friday review?", "Friday review is in the studio.", true],
+  ["Which room hosts the seminar?", "The seminar takes place in room 302.", true],
+  ["Which room hosts the seminar?", "The seminar is on campus.", false],
+  ["What voltage does the recorder need?", "The recorder needs 24 V.", true],
+  ["What voltage does the recorder need?", "The recorder needs 2 batteries.", false],
   ["Kurulum toplantısı saat kaçta başlayacak?", "Kurulum toplantısı 14.00’te başlayacak.", true],
   ["What time is the projector pickup?", "The projector pickup fee is $14.00.", false],
   ["Stüdyo ücreti ne kadar?", "Stüdyo ücreti 500 dolar.", true],
@@ -18,3 +30,12 @@ it.each([
 ] as const)("screens the explicit detail in %s", (query, text, expected) => {
   expect(selectSearchResults(query, [{ text, score: 0.9 }])).toHaveLength(expected ? 1 : 0);
 });
+
+it.each(["roof maintenance", "What time is the roof inspection?"])(
+  "applies the inclusive calibrated score floor for %s",
+  (query) => {
+    const text = "The roof inspection is at 17:00.";
+    const candidates = [0.35, 0.349].map((score) => ({ text, score }));
+    expect(selectSearchResults(query, candidates)).toEqual([candidates[0]]);
+  },
+);

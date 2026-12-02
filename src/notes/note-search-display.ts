@@ -1,5 +1,5 @@
 // Scores are cosine similarity. The floor is calibrated on archived and local development cases.
-const minimumSimilarity = 0.35;
+export const minimumSearchDisplaySimilarity = 0.35;
 
 function normalize(text: string): string {
   return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("ı", "i");
@@ -14,6 +14,14 @@ const weekdays = [
   /\b(?:saturday|cumartesi(?:leri|ye|de|den)?)\b/,
   /\b(?:sunday|pazar gunu|pazar gunleri|pazarlari)\b/,
 ];
+const dateQuestion = /\b(?:(?:what|which) (?:day|date)|hangi (?:gun|tarih)(?:de|te)?|ayin kaci)\b/;
+const calendarDate =
+  /\b(?:today|yesterday|tomorrow|bugun|yarin|dun|pazar)\b|\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/;
+const monthName =
+  "(?:january|february|march|april|may|june|july|august|september|october|november|december|ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)";
+const monthAndDay = new RegExp(
+  `\\b(?:\\d{1,2}\\s+${monthName}|${monthName}\\s+\\d{1,2}(?:st|nd|rd|th)?)\\b`,
+);
 const clockQuestion = /\b(?:what time|at which time|kacta|saat kac(?:ta)?)\b/;
 const clockTime =
   /\b(?:[01]?\d|2[0-3])(?::[0-5]\d\b|\.[0-5]\d['’](?:te|ta|de|da)\b)|\bsaat\s+(?:[01]?\d|2[0-3])(?:\.[0-5]\d)?\b|\b(?:1[0-2]|[1-9])\s*(?:a\.?m|p\.?m)\b|\b(?:noon|midnight|midday|ogle|gece yarisi)\b/;
@@ -57,7 +65,7 @@ const priceQuestion =
 const priceSubjectBefore = /\b([a-z][a-z0-9]*)\s+(?:fiyati|ucreti|price|cost|fee)\b/;
 const priceSubjectFillers = new Set(["a", "an", "the", "it", "its", "total"]);
 const moneyAmount =
-  /[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dolar|dollars?|euros?|pounds?)\b)/;
+  /\b(?:estimate|cost|costs|price|fee|fiyati|ucreti)\s*(?:(?:is|was|of)\s+|[:=]\s*)?\d|[$€£₺]\s*\d|\d[\d.,]*\s*(?:[$€£₺]|(?:tl|try|usd|eur|gbp|lira|avro|dolar|dollars?|euros?|pounds?)\b)/;
 
 const roomQuestion = /\b(?:(?:which|what) room|hangi (?:oda|salon)(?:da|da\s+ki)?)\b/;
 const roomLocation =
@@ -72,6 +80,7 @@ export function selectSearchResults<T extends { score: number; text: string }>(
 ): T[] {
   const normalizedQuery = normalize(query);
   const requestedDays = weekdays.filter((day) => day.test(normalizedQuery));
+  const asksDate = dateQuestion.test(normalizedQuery);
   const evidencePatterns = [
     [clockQuestion, clockTime],
     [priceQuestion, moneyAmount],
@@ -85,14 +94,15 @@ export function selectSearchResults<T extends { score: number; text: string }>(
       ? new RegExp(`\\b${priceSubject}(?:s|es|ler|lar|i|in|nin)?\\b`)
       : null;
 
-  if (!requestedDays.length && !evidencePatterns.length) {
-    return candidates.filter(({ score }) => score >= minimumSimilarity);
+  if (!asksDate && !requestedDays.length && !evidencePatterns.length) {
+    return candidates.filter(({ score }) => score >= minimumSearchDisplaySimilarity);
   }
 
-  const topicText = [...requestedDays, ...evidencePatterns.map(([question]) => question)].reduce(
-    (text, phrase) => text.replace(phrase, " "),
-    normalizedQuery,
-  );
+  const topicText = [
+    dateQuestion,
+    ...requestedDays,
+    ...evidencePatterns.map(([question]) => question),
+  ].reduce((text, phrase) => text.replace(phrase, " "), normalizedQuery);
   const asksTime = clockQuestion.test(normalizedQuery);
   // A pickup location can have its own hours. Match the event before the location qualifier.
   const eventText = asksTime ? topicText.split(/\bfrom (?:the )?/u, 1)[0] : topicText;
@@ -101,8 +111,15 @@ export function selectSearchResults<T extends { score: number; text: string }>(
   );
 
   return candidates.filter(({ score, text }, index) => {
-    if (score < minimumSimilarity) return false;
+    if (score < minimumSearchDisplaySimilarity) return false;
     const passage = normalize(text);
+    if (
+      asksDate &&
+      !calendarDate.test(passage) &&
+      !monthAndDay.test(passage) &&
+      !weekdays.some((day) => day.test(passage))
+    )
+      return false;
     if (requestedDays.length && !requestedDays.some((day) => day.test(passage))) return false;
     if (evidencePatterns.some(([, evidence]) => !evidence.test(passage))) return false;
     if (priceSubjectPattern && !priceSubjectPattern.test(passage)) return false;

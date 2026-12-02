@@ -2,6 +2,7 @@ import { openNoteDeleteDialog, expectEditorContent, paragraphDocument } from "./
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { noteListSchema, noteSchema } from "../shared/notes.ts";
+import { minimumSearchDisplaySimilarity } from "../src/notes/note-search-display.ts";
 import { noteSearchResponseSchema } from "../shared/note-search.ts";
 import { conversationHistorySchema } from "../shared/conversations.ts";
 
@@ -572,7 +573,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
     expect(candidates.length).toBeGreaterThan(0);
     if (query === nearMiss) {
       expect(candidates[0].source.noteId).toBe(vectorNote.id);
-      expect(candidates[0].score).toBeGreaterThan(0.35);
+      expect(candidates[0].score).toBeGreaterThan(minimumSearchDisplaySimilarity);
     }
     await expect(searchRegion.getByText(`No saved notes matched "${query}".`)).toBeVisible();
     await expect(searchRegion.getByRole("list", { name: "Search results" })).toHaveCount(0);

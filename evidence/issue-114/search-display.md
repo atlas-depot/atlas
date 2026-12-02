@@ -16,10 +16,10 @@ OpenRouter Qwen3 Embedding 8B at 1,536 dimensions. It reserves factual positions
 The [local development](../../fixtures/search/search-display-development.json) and
 [local holdout](../../fixtures/search/search-display-holdout.json) use new Turkish and English
 questions with the same workspace. The [local archive](local-rankings.json) retains five raw
-candidates per query, the normal search request limit. The query hashes in the archive bind the
-question order and passage labels to the rankings. The holdout was fixed before scoring the final
-rule. The tested display module SHA-256 was
-`5c4bc5c72ec6a076bd6eaa634da2d6ece77f37e709f3627263d14b56ccc201ea`.
+candidates per query, the normal search request limit. The replay verifies each query fixture
+by hash and checks that the archive contains the same number of rankings. It pairs them by
+position. The holdout was fixed before scoring the final rule. The tested display module SHA-256 was
+`de8e27640b7bafe7fff557e3beba2b27e281ab17a734e14e0b99da3c9bb0976a`.
 
 To reproduce the local ranking setup, use [llama.cpp b12892](https://github.com/ggml-org/llama.cpp/releases/tag/b12892)
 with the [Qwen3 Embedding 8B Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/tree/69d0e58a13e463cd99a9b83e3f5fee7c10265fab)

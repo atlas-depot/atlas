@@ -79,8 +79,6 @@ export async function replaySearchDisplay(
     throw new Error("Stored rankings do not match the frozen fixture and retrieval configuration.");
   }
 
-  // Reserve positions before calibration: every fourth factual query starting at 2,
-  // and the second query of each negative class. Positions are one-based within each class.
   function withText(ranking: (PassageIdentity & { score: number })[]) {
     return ranking.map(({ label, ordinal, score }) => {
       const passage = passages.find((item) => item.label === label && item.ordinal === ordinal);
@@ -88,6 +86,9 @@ export async function replaySearchDisplay(
       return { ...passage, score };
     });
   }
+
+  // Reserve positions before calibration: every fourth factual query starting at 2,
+  // and the second query of each negative class. Positions are one-based within each class.
   const cases = (["factual", "nearMiss", "unrelated"] as const).flatMap((kind) =>
     evidence[kind].map((entry, index) => {
       const query = queries.find(
