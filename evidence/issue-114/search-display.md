@@ -19,7 +19,7 @@ questions with the same workspace. The [local archive](local-rankings.json) reta
 candidates per query, the normal search request limit. The replay verifies each query fixture
 by hash and checks that the archive contains the same number of rankings. It pairs them by
 position. The holdout was fixed before scoring the final rule. The tested display module SHA-256 was
-`de8e27640b7bafe7fff557e3beba2b27e281ab17a734e14e0b99da3c9bb0976a`.
+`1a63c63b5a7c720324518176e0fcb9a873fa9cb0387550d56a81b7004064a0a5`.
 
 To reproduce the local ranking setup, use [llama.cpp b12892](https://github.com/ggml-org/llama.cpp/releases/tag/b12892)
 with the [Qwen3 Embedding 8B Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/tree/69d0e58a13e463cd99a9b83e3f5fee7c10265fab)
@@ -34,7 +34,9 @@ provider's stored scores.
 
 A false match is any displayed result for an unsupported question. Hit@3 counts questions with
 at least one labeled supporting passage among the first three displayed. The false-match counts
-below are query counts.
+below are query counts. For #109 they cover only the top three retrieved passages. A false
+match at rank four or five would be invisible in that archive. The local sets cover the top
+five, matching the default search limit.
 
 | Set                   | Rule                 |        Hit@3 | Unrelated false matches | Near-miss false matches |
 | --------------------- | -------------------- | -----------: | ----------------------: | ----------------------: |
@@ -64,8 +66,8 @@ used the original projector holdout to address a lower-ranked time for the wrong
 #109 measurement is regression evidence. The next development run exposed three remaining false
 matches (a geology question, a missing inspection room and a missing recorder voltage). The final
 rule uses 0.35, the next 0.05 step above the highest unrelated development score (0.336), and
-checks for explicit room and voltage details alongside the original evidence types. Lower-ranked
-passages must share a topic term for these constrained queries. The rule keeps the order of the
+checks for explicit room and voltage details alongside the original evidence types. For questions requesting an explicit detail, lower-ranked passages must share a topic term.
+Weekday-only searches rely on the weekday cue and semantic ranking. The rule keeps the order of the
 passages it shows. The separate local holdout supplied the final figures without further tuning.
 
 The final filter missed zero factual questions in either the #109 or local holdout. The one

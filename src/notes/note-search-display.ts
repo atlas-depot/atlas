@@ -70,6 +70,9 @@ const moneyAmount =
 const roomQuestion = /\b(?:(?:which|what) room|hangi (?:oda|salon)(?:da|da\s+ki)?)\b/;
 const roomLocation =
   /\b(?:room|oda|salon)\s+(?:[a-z]?\d+[a-z]?|[a-z])\b|\b(?:in|at) (?:the )?[\w -]+ (?:hall|auditorium)\b|\b(?:odasi|salonu)(?:nda)?\b/;
+// Common English location phrases and Turkish locative endings in weekday/where questions.
+const placeCue =
+  /\b(?:in|inside|outside|near|at)\s+(?!(?:noon|midnight|midday|\d|the (?:morning|afternoon|evening))\b)[a-z]|\b[a-z]+(?:nde|nda|['’][dt][ae])\b|\b(?:kutuphane|salon|oda|ofis|atolye|merkez|kampus|bina)(?:[dt][ae])\b|\b[a-z]\d+\b/;
 const voltageQuestion = /\b(?:(?:what|which)\b.*\bvoltage|kac volt|gerilimi (?:ne|kac))\b/;
 const voltageAmount = /\b\d+(?:[.,]\d+)?\s*(?:mv|kv|v|volts?)\b/;
 
@@ -124,12 +127,22 @@ export function selectSearchResults<T extends { score: number; text: string }>(
     if (evidencePatterns.some(([, evidence]) => !evidence.test(passage))) return false;
     if (priceSubjectPattern && !priceSubjectPattern.test(passage)) return false;
     if (asksTime && topicTerms.length) {
-      const clauses = passage.split(/[.!?;](?:\s+|$)|\n+/u);
-      const related = clauses.filter((clause) => {
+      const clauses = passage.split(
+        /[.!?;](?:\s+|$)|\n+|\b(?:but|whereas|however|ama|fakat|ancak)\b/u,
+      );
+      return clauses.some((clause) => {
+        if (!clockTime.test(clause)) return false;
         const words = new Set(clause.match(/[a-z]{3,}/g));
-        return topicTerms.some((term) => words.has(term));
+        return (
+          topicTerms.some((term) => words.has(term)) ||
+          requestedDays.some((day) => day.test(clause))
+        );
       });
-      if (related.length && !related.some((clause) => clockTime.test(clause))) return false;
+    }
+    if (requestedDays.length && !evidencePatterns.length && !asksDate) {
+      const asksPlace = /\b(?:where|nerede)\b/.test(normalizedQuery);
+      // Let the semantic ranking carry weekday paraphrases. A time alone cannot answer "where".
+      return !asksPlace || !clockTime.test(passage) || placeCue.test(passage);
     }
     if (index === 0 || !topicTerms.length) return true;
 

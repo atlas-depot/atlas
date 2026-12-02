@@ -2,6 +2,16 @@ import { expect, it } from "vite-plus/test";
 import { selectSearchResults } from "./note-search-display.ts";
 
 it.each([
+  [
+    "What time will the projector be picked up from the media lab?",
+    "The media lab closes at 17:00.",
+    false,
+  ],
+  [
+    "What time is the projector pickup?",
+    "Mina will pick up the projector on Wednesday, but the media lab closes at 17:00.",
+    false,
+  ],
   ["What was the roof cost?", "The roof estimate is 4000.", true],
   ["What was the roof cost?", "The roof needs 4000 tiles.", false],
   ["What day is the roof inspection?", "The roof inspection needs a ladder.", false],
@@ -39,3 +49,9 @@ it.each(["roof maintenance", "What time is the roof inspection?"])(
     expect(selectSearchResults(query, candidates)).toEqual([candidates[0]]);
   },
 );
+
+it("shows a weekday location paraphrase below a higher-scoring passage with no location", () => {
+  const lunch = { text: "Lunch is on Friday at noon.", score: 0.7 };
+  const review = { text: "The design review is on Friday at 09:30 in room B12.", score: 0.546 };
+  expect(selectSearchResults("Where is the Friday critique?", [lunch, review])).toEqual([review]);
+});
