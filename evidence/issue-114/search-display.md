@@ -19,7 +19,7 @@ questions with the same workspace. The [local archive](local-rankings.json) reta
 candidates per query, the normal search request limit. The query hashes in the archive bind the
 question order and passage labels to the rankings. The holdout was fixed before scoring the final
 rule. The tested display module SHA-256 was
-`0460cb60d4e0787f6f1c85258d2de08b16b1b0dbf15c88538cedcc77b530774e`.
+`5c4bc5c72ec6a076bd6eaa634da2d6ece77f37e709f3627263d14b56ccc201ea`.
 
 To reproduce the local ranking setup, use [llama.cpp b12892](https://github.com/ggml-org/llama.cpp/releases/tag/b12892)
 with the [Qwen3 Embedding 8B Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen3-Embedding-8B-GGUF/tree/69d0e58a13e463cd99a9b83e3f5fee7c10265fab)
