@@ -193,6 +193,21 @@ describe("conversation client and presentation helpers", () => {
     expect(completed.badge).toBe("Supported answer");
     expect(completed.warning).toBeNull();
 
+    const general = describeAssistantMessageState({
+      id: messageId,
+      sequence: 2,
+      text: "Canberra.",
+      createdAt: "2026-11-10T12:02:00.000Z",
+      role: "assistant",
+      turnId,
+      status: "completed",
+      reason: null,
+      inputIds: [operationKey],
+      citations: [],
+      claimCitations: [{ start: 0, end: 9, citationIndexes: [], basis: "general-knowledge" }],
+    });
+    expect(general).toMatchObject({ badge: "Answer", isComplete: true, warning: null });
+
     const noSupport = describeAssistantMessageState({
       id: messageId,
       sequence: 3,

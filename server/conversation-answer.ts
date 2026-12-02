@@ -42,21 +42,21 @@ const citationSchema = z.strictObject({
   excerpt: noteTextSchema.refine((text) => text.trim().length > 0 && text.length <= 1_000),
 });
 
-/**
- * All factual answer text is grouped with its own evidence. The only uncited field
- * is reserved for details that could not be established.
- */
+// Existing model replies omit basis for retrieved evidence.
+const answerClaimSchema = z
+  .strictObject({
+    text: conversationTextSchema.refine((text) => text.trim().length > 0),
+    basis: z.enum(["evidence", "general-knowledge"]).optional(),
+    citations: z.array(citationSchema).max(100),
+  })
+  .refine(({ basis, citations }) =>
+    basis === "general-knowledge" ? citations.length === 0 : citations.length > 0,
+  );
+
 export const answerResultSchema = z
   .strictObject({
     status: z.enum(["completed", "no-support"]),
-    claims: z
-      .array(
-        z.strictObject({
-          text: conversationTextSchema.refine((text) => text.trim().length > 0),
-          citations: z.array(citationSchema).min(1).max(100),
-        }),
-      )
-      .max(100),
+    claims: z.array(answerClaimSchema).max(100),
     missingEvidence: conversationTextSchema,
   })
   .refine(({ status, claims, missingEvidence }) =>
@@ -69,6 +69,16 @@ export const answerResultSchema = z
   );
 export type AnswerResult = z.infer<typeof answerResultSchema>;
 
+export function isGeneralKnowledgeOnly(result: unknown): boolean {
+  const parsed = answerResultSchema.safeParse(result);
+  return (
+    parsed.success &&
+    parsed.data.status === "completed" &&
+    !parsed.data.missingEvidence.trim() &&
+    parsed.data.claims.every((claim) => claim.basis === "general-knowledge")
+  );
+}
+
 /**
  * JSON Schema sent with the input so the runtime constrains the reply to this shape. It
  * mirrors the field limits. The rule tying citations to status stays in `answerResultSchema`:
@@ -77,32 +87,34 @@ export type AnswerResult = z.infer<typeof answerResultSchema>;
 export const answerOutputSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["status", "claims", "missingEvidence"],
+  required: ["missingEvidence", "claims", "status"],
   properties: {
-    status: {
-      type: "string",
-      enum: ["completed", "no-support"],
-      description:
-        "completed only when retrieved evidence answers at least one requested detail; otherwise no-support.",
-    },
     missingEvidence: {
       type: "string",
       maxLength: 100_000,
-      description: "What could not be established or searched. Empty when nothing is missing.",
+      description:
+        "Describe gaps using the question alone: name the missing details in the user's terms. Never qualify an unknown with a place, person, date or other detail introduced by a passage. Include any required search limitation.",
     },
     claims: {
       type: "array",
       maxItems: 100,
-      description: "One supported factual claim per item. Empty for no-support.",
+      description:
+        "Answer the requested details. Stable public facts can use general-knowledge. For personal or source-specific questions, if every requested detail is missing, emit []. Never cite background in place of an answer. In a decision summary, each agreed or deferred item is a requested detail; cite each one.",
       items: {
         type: "object",
         additionalProperties: false,
         required: ["text", "citations"],
         properties: {
+          basis: {
+            type: "string",
+            enum: ["evidence", "general-knowledge"],
+            description:
+              "Use general-knowledge only for a stable public fact supplied from model knowledge, with no citations. For claims from notes or web research, use evidence with exact citations.",
+          },
           text: { type: "string", minLength: 1, maxLength: 100_000 },
           citations: {
             type: "array",
-            minItems: 1,
+            minItems: 0,
             maxItems: 100,
             items: {
               type: "object",
@@ -125,6 +137,11 @@ export const answerOutputSchema = {
           },
         },
       },
+    },
+    status: {
+      type: "string",
+      enum: ["no-support", "completed"],
+      description: "After writing the claims array, use no-support if empty, otherwise completed.",
     },
   },
 } as const;
@@ -222,7 +239,12 @@ export function resolveAnswer(
     if (text) text += "\n\n";
     const start = text.length;
     text += claim.text;
-    claimCitations.push({ start, end: text.length, citationIndexes: [...indexes] });
+    claimCitations.push({
+      start,
+      end: text.length,
+      citationIndexes: [...indexes],
+      ...(claim.basis === "general-knowledge" && { basis: claim.basis }),
+    });
   }
   if (missingEvidence.trim()) text = text ? `${text}\n\n${missingEvidence}` : missingEvidence;
   if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";

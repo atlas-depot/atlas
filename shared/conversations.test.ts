@@ -4,6 +4,7 @@ import {
   activeConversationTurnSchema,
   conversationCitationSchema,
   conversationMessageSchema,
+  claimCitationsSchema,
   conversationTextSchema,
 } from "./conversations.ts";
 const id = "130c3220-dc86-4fb0-828d-0338cae029d3";
@@ -43,6 +44,18 @@ describe("conversation public contracts", () => {
         deleted: true,
         stale: false,
       }).success,
+    ).toBe(false);
+  });
+  it("reserves empty citation indexes for explicitly general facts", () => {
+    const range = { start: 0, end: 1, citationIndexes: [] };
+    expect(claimCitationsSchema.safeParse([range]).success).toBe(false);
+    expect(claimCitationsSchema.safeParse([{ ...range, basis: "general-knowledge" }]).success).toBe(
+      true,
+    );
+    expect(
+      claimCitationsSchema.safeParse([
+        { ...range, basis: "general-knowledge", citationIndexes: [0] },
+      ]).success,
     ).toBe(false);
   });
   it("requires incomplete reasons and forbids them on completed output", () => {

@@ -365,10 +365,20 @@ for (const [layout, width] of [
     const webUrl = "https://status.example.test/schedule";
     const excerpt = "Maintenance starts Friday at 14:00 UTC.";
     const claim = "The update starts Friday afternoon.";
+    const general = "UTC stands for Coordinated Universal Time.";
+    const standalone = "Canberra is the capital of Australia.";
     api.history = [
-      question(1, "When will maintenance start?"),
+      question(1, "What is the capital of Australia?"),
       {
-        ...answer(2, claim),
+        ...answer(2, standalone),
+        claimCitations: [
+          { start: 0, end: standalone.length, basis: "general-knowledge", citationIndexes: [] },
+        ],
+      },
+      question(3, "When will maintenance start and what is UTC?"),
+      {
+        ...answer(4, claim + "\n\n" + general),
+        inputIds: [question(3).id],
         citations: [
           {
             source: {
@@ -394,7 +404,15 @@ for (const [layout, width] of [
             stale: true,
           },
         ],
-        claimCitations: [{ start: 0, end: claim.length, citationIndexes: [0, 1] }],
+        claimCitations: [
+          { start: 0, end: claim.length, citationIndexes: [0, 1] },
+          {
+            start: claim.length + 2,
+            end: claim.length + 2 + general.length,
+            basis: "general-knowledge",
+            citationIndexes: [],
+          },
+        ],
       },
     ];
     await openChat(page);
@@ -402,6 +420,12 @@ for (const [layout, width] of [
       await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
     }
 
+    for (const text of [standalone, general]) {
+      const paragraph = chat(page).locator(".chat-claim").filter({ hasText: text });
+      await expect(paragraph).toBeVisible();
+      await expect(paragraph.getByRole("button")).toHaveCount(0);
+      await expect(paragraph.getByRole("link")).toHaveCount(0);
+    }
     await expect(chat(page).getByText(claim, { exact: true })).toBeVisible();
     const stale = chat(page).getByRole("button", { name: /Open source 2.*note changed/ });
     await expect(stale).toHaveAttribute("data-citation-stale", "true");

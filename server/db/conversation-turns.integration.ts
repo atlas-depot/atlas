@@ -270,6 +270,46 @@ it("requires claim citations for new completed publications and replays an exist
   expect(replay).not.toHaveProperty("value.claimCitations");
 });
 
+it.each([false, true])(
+  "publishes and replays a general fact with an accompanying note: %s",
+  async (withNote) => {
+    const f = await fixture();
+    const turn = await f.start([(await f.input()).id]);
+    const citation = await source(f.owner);
+    const generalText = "Canberra is Australia's capital.";
+    const general = {
+      start: 0,
+      end: generalText.length,
+      citationIndexes: [],
+      basis: "general-knowledge" as const,
+    };
+    const text = withNote ? generalText + "\n\n" + citation.excerpt : generalText;
+    const payload = {
+      status: "completed" as const,
+      text,
+      citations: withNote ? [citation] : [],
+      claimCitations: withNote
+        ? [general, { start: general.end + 2, end: text.length, citationIndexes: [0] }]
+        : [general],
+      expectedVersion: 0,
+    };
+    const saved = await f.first.finalize(f.owner, f.id, turn.id, payload);
+    expect(saved).toMatchObject({
+      status: "saved",
+      value: { text, claimCitations: payload.claimCitations, citations: payload.citations },
+    });
+    expect(await f.second.finalize(f.owner, f.id, turn.id, payload)).toEqual(saved);
+    const history = await createConversationStore(database.other).messages(f.owner, f.id, {
+      limit: 50,
+    });
+    expect(history?.messages.at(-1)).toMatchObject({
+      text,
+      claimCitations: payload.claimCitations,
+      citations: payload.citations,
+    });
+  },
+);
+
 it("publishes a used old revision as stale and replay returns redacted citations after source deletion", async () => {
   const f = await fixture();
   const citation = await source(f.owner);

@@ -334,6 +334,42 @@ await test("an unhandled steering delivery cannot be credited with the opening t
   assert.equal(observeAnswer(events, deliveries).status, "result");
 });
 
+await test("only a fully general-knowledge reply can skip retrieval", () => {
+  const publicFact = {
+    basis: "general-knowledge",
+    text: "A triangle has three sides.",
+    citations: [],
+  };
+  const general = { status: "completed", claims: [publicFact], missingEvidence: "" };
+  const read = (result: unknown, tools: SessionStreamEvent[] = []) =>
+    observeAnswer(
+      [
+        consumed("delivery-1", "turn-1"),
+        ...tools,
+        reply("turn-1", result),
+        turnSettled("turn-1"),
+        settled("delivery-1", "turn-1"),
+      ],
+      deliveries,
+    );
+  assert.deepEqual(read(general), { status: "result", result: general, evidence: [] });
+  const mixed = { ...general, claims: [publicFact, ...answer.claims] };
+  assert.deepEqual(read(mixed), { status: "failed", text: "" });
+  const notes = search("turn-1", "notes-1", "search_notes", { passages: [passage] });
+  assert.deepEqual(read(mixed, notes), { status: "result", result: mixed, evidence: [passage] });
+  assert.deepEqual(read({ ...general, missingEvidence: "Your appointment time is unknown." }), {
+    status: "failed",
+    text: "",
+  });
+  assert.deepEqual(read(general, [notes[0]!]), { status: "failed", text: "" });
+  const failedLookup = event({
+    type: "call.settled",
+    scope: { turnId: "turn-1" },
+    data: { callId: "notes-1", outcome: "failed" },
+  });
+  assert.deepEqual(read(general, [notes[0]!, failedLookup]), { status: "failed", text: "" });
+});
+
 await test("no-support requires a completed note search, including a successful empty search", () => {
   const noSupport = {
     status: "no-support",

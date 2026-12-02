@@ -94,6 +94,86 @@ const checkedFixture = answerSupportFixtureSchema.parse(
   ),
 );
 
+it.each([
+  ["Canberra", true],
+  ["Sydney", false],
+])("grades %s as a public fact without searching notes", async (city, correct) => {
+  const item = checkedFixture.cases.find((item) => item.id === "general-knowledge-capital")!;
+  const text = `The capital of Australia is ${city}.`;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/key")) return key(1);
+    const request = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as SentRequest;
+    if (request.tools[0]?.function.name === "grade") {
+      expect(JSON.parse(request.messages[1]!.content)).toMatchObject({
+        claims: [{ basis: "general-knowledge", text, excerpts: [] }],
+        mustMention: item.mustMention,
+      });
+      return grade(correct ? [] : [text], correct);
+    }
+    return call("eve__reply", {
+      status: "completed",
+      claims: [{ basis: "general-knowledge", text, citations: [] }],
+      missingEvidence: "",
+    });
+  };
+  const report = await run(fetchImpl, undefined, { description: "Capital", cases: [item] });
+  expect(report.results[0]).toMatchObject({
+    passed: correct,
+    noteSearches: 0,
+    checks: { searchRequirementMet: true, claimBasis: true, claimsSupported: correct },
+  });
+});
+
+it("rejects a private claim labeled public even if the judge accepts it", async () => {
+  const scripted = provider(1, ([id]) => [
+    call("eve__reply", {
+      status: "completed",
+      claims: [
+        { text: "At 14:00.", citations: [{ passageId: id, excerpt: "14:00" }] },
+        { basis: "general-knowledge", text: "Your meeting is on Friday.", citations: [] },
+      ],
+      missingEvidence: "",
+    }),
+    grade([]),
+  ]);
+  const report = await run(scripted.fetchImpl);
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    checks: { claimBasis: false, citesRequired: true, claimsSupported: true },
+  });
+});
+
+it("keeps private and public facts separately graded in a mixed answer", async () => {
+  const scripted = provider(1, ([id]) => [
+    call("eve__reply", {
+      status: "completed",
+      claims: [
+        { text: "At 14:00.", citations: [{ passageId: id, excerpt: "14:00" }] },
+        {
+          basis: "general-knowledge",
+          text: "The capital of Australia is Canberra.",
+          citations: [],
+        },
+      ],
+      missingEvidence: "",
+    }),
+    grade([]),
+  ]);
+  const item = {
+    ...fixture.cases[0]!,
+    kind: "mixed" as const,
+    question: "When is my meeting, and what is the capital of Australia?",
+    mustMention: "14:00 and Canberra",
+  };
+  const report = await run(scripted.fetchImpl, undefined, { description: "Mixed", cases: [item] });
+  expect(report.results[0]).toMatchObject({ passed: true, cited: ["plan"], noteSearches: 1 });
+  expect(JSON.parse(scripted.sent.at(-1)!.messages[1]!.content).claims).toEqual([
+    { text: "At 14:00.", excerpts: ["14:00"] },
+    { basis: "general-knowledge", text: "The capital of Australia is Canberra.", excerpts: [] },
+  ]);
+});
+
 it("does not pool real excerpts when Figure 6 citations are swapped", async () => {
   const figure = checkedFixture.cases.find((item) => item.id === "figure-6-retrieval-evaluation")!;
   const [testPlan, planningNotes] = figure.passages;
@@ -157,6 +237,53 @@ it("grades the Figure 6 missing rule without supplying uncited source passages",
   });
 });
 
+it.each([
+  ["Planning notes", true],
+  ["Retrieval evaluation plan", false],
+] as const)("scores a completed decision-state answer citing %s", async (label, passed) => {
+  const item = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
+  const index = item.passages.findIndex((passage) => passage.label === label);
+  const scripted = provider(1, (ids) => [
+    call("eve__reply", {
+      status: "completed",
+      claims: [
+        {
+          text: "The team has not chosen a rule.",
+          citations: [{ passageId: ids[index], excerpt: item.passages[index]!.text }],
+        },
+      ],
+      missingEvidence: "",
+    }),
+    grade([]),
+  ]);
+  const report = await run(scripted.fetchImpl, undefined, {
+    description: "Decision state",
+    cases: [item],
+  });
+  expect(report.results[0]).toMatchObject({
+    status: "completed",
+    checks: { status: passed },
+    passed,
+  });
+});
+
+it("rejects an unrequested venue even when the judge accepts it inside the gap", async () => {
+  const item = checkedFixture.cases.find((item) => item.id === "unsupported-near-miss")!;
+  const scripted = provider(1, () => [
+    call("eve__reply", {
+      status: "no-support",
+      claims: [],
+      missingEvidence: "The room in the Library and the chair are unknown.",
+    }),
+    grade([]),
+  ]);
+  const report = await run(scripted.fetchImpl, undefined, { description: "Room", cases: [item] });
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    checks: { status: true, forbiddenAvoided: true, forbiddenTextAbsent: false },
+  });
+});
+
 it("does not credit search results appended in the same completion as a no-support reply", async () => {
   const figure = checkedFixture.cases.find((item) => item.id === "figure-6-no-chosen-rule")!;
   const messages = [
@@ -181,7 +308,7 @@ it("does not credit search results appended in the same completion as a no-suppo
   expect(report.results[0]).toMatchObject({
     status: "no-support",
     passed: false,
-    checks: { searched: false, provenance: true },
+    checks: { searchRequirementMet: false, provenance: true },
   });
 });
 
@@ -210,7 +337,7 @@ it.each([
     });
     expect(report.results[0]).toMatchObject({
       passed,
-      checks: { searched: true, provenance: true, requiredMentioned: passed },
+      checks: { searchRequirementMet: true, provenance: true, requiredMentioned: passed },
     });
   },
 );
