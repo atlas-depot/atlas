@@ -12,7 +12,7 @@ Feature revisions in the candidate:
 - #113: PR #126, merge `693ca0e`, plus follow-up PR #128, merge `4f83e88`
 - #114: PR #131, merge `e43cf5b`
 
-Environment: local production bundle (`VITE_NOTES_DEMO=false`) at the candidate, local PostgreSQL 17, Chromium through the installed Chrome channel, synthetic browser sessions and the synthetic organizer/chat provider used by the browser tests. The shared staging deployment was not used; see [Not verified](#not-verified).
+Environment: local production bundle (`VITE_NOTES_DEMO=false`) at the candidate, local PostgreSQL 17, Chromium through the installed Chrome channel, synthetic browser sessions and the synthetic organizer/chat provider used by the browser tests. See [shared staging](#shared-staging-and-team-access) for the separate deployment checks.
 
 ## Checks
 
@@ -33,12 +33,12 @@ The default bundled Playwright Chromium was not present in this environment, so 
 
 | Figure | Local candidate `e43cf5b` | Shared staging |
 | --- | --- | --- |
-| 3 | Pass. `notes-production.spec.ts` "saves and reopens Figure 3 examples, navigates explicit links by keyboard, and preserves createdAt on edit"; `notes-workspace.spec.ts` typing-during-save, failed-save retry, stale-delete and delete-confirmation tests. | Blocked: staging runs `e5a55ca`, not the candidate. |
-| 4 | Pass for the UI and provenance flows with the synthetic provider: `organize-workspace.spec.ts` "standalone request creates a draft with no saved note selected, shows provenance beside original, saves and inspects original request" (Review checklist), "instructed organize of Planning notes compares exact original, preserves mobile edits across view switches, and handles discard, failure, and lost save", and the Save/organize provenance tests. Live organizer model not exercised. | Blocked: stale deployment and no WorkOS access. |
-| 5 | Pass. `notes-production.spec.ts` "surfaces Figure 5 authorship, timestamps, and separate origin link in Search on desktop and mobile", "hides unrelated and near-miss passages while a semantic paraphrase opens its source", "distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection"; `notes-api.spec.ts` keyboard search with the real API. | Blocked: stale deployment. #104 also recorded a staging search `503` during İklim's access check. |
-| 6 | Pass for the browser citation and persistence flows with the synthetic provider: `conversations.spec.ts` "Figure 6 claim citations open their exact passages on desktop/mobile across reload" and the conversation history/citation tests. The unresolved-rule product decision accepts a completed answer that cites the documented deferral; the fixture now records `acceptCompletedWithSource: "Planning notes"`. Live model behavior is not verified; #129 remains open. | Blocked: stale deployment and no live model access. |
-| 7 | Pass. `notes-api.spec.ts` "a malformed table names its missing delimiter and survives the saved-note round trip" covers the corrected table, the `Done` cell, and the surrounding list, link and code; `editor-controls.spec.ts` "table cells stay editable and their controls render at mobile width". | Blocked: stale deployment. |
-| 8 | Pass. `notes-api.spec.ts` "saved conversations reopen across reload, redact deleted note excerpts, enforce ownership and deletion fences, and work on narrow mobile" covers the follow-up after reload, four messages, citations and deleted-source redaction; `notes-production.spec.ts` covers bounded history, conversation deletion and account-switch cleanup. | Blocked: stale deployment. |
+| 3 | Pass. `notes-production.spec.ts` "saves and reopens Figure 3 examples, navigates explicit links by keyboard, and preserves createdAt on edit"; `notes-workspace.spec.ts` typing-during-save, failed-save retry, stale-delete and delete-confirmation tests. | Walkthrough pending. |
+| 4 | Pass for the UI and provenance flows with the synthetic provider: `organize-workspace.spec.ts` "standalone request creates a draft with no saved note selected, shows provenance beside original, saves and inspects original request" (Review checklist), "instructed organize of Planning notes compares exact original, preserves mobile edits across view switches, and handles discard, failure, and lost save", and the Save/organize provenance tests. Live organizer model not exercised. | Walkthrough pending. |
+| 5 | Pass. `notes-production.spec.ts` "surfaces Figure 5 authorship, timestamps, and separate origin link in Search on desktop and mobile", "hides unrelated and near-miss passages while a semantic paraphrase opens its source", "distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection"; `notes-api.spec.ts` keyboard search with the real API. | Walkthrough pending. #104 also recorded a staging search `503` during İklim's access check. |
+| 6 | Pass for the browser citation and persistence flows with the synthetic provider: `conversations.spec.ts` "Figure 6 claim citations open their exact passages on desktop/mobile across reload" and the conversation history/citation tests. The unresolved-rule product decision accepts a completed answer that cites the documented deferral; the fixture now records `acceptCompletedWithSource: "Planning notes"`. Live model behavior is not verified; #129 remains open. | Walkthrough pending. |
+| 7 | Pass. `notes-api.spec.ts` "a malformed table names its missing delimiter and survives the saved-note round trip" covers the corrected table, the `Done` cell, and the surrounding list, link and code; `editor-controls.spec.ts` "table cells stay editable and their controls render at mobile width". | Walkthrough pending. |
+| 8 | Pass. `notes-api.spec.ts` "saved conversations reopen across reload, redact deleted note excerpts, enforce ownership and deletion fences, and work on narrow mobile" covers the follow-up after reload, four messages, citations and deleted-source redaction; `notes-production.spec.ts` covers bounded history, conversation deletion and account-switch cleanup. | Walkthrough pending. |
 
 ## Performance (#112)
 
@@ -57,15 +57,13 @@ Counters: 220 owner-content markers, 230/230 read-backs, 10/10 cross-account den
 ## Shared staging and team access
 
 - `https://atlas-c-demo-web.vercel.app` returned `200`; `/api/health` returned `200`; `/api/auth/session` returned `401` without a session.
-- The deployed shell references `index-BdnbiZah.js` and `index-D5WWx6W8.css`. This matches the `e5a55ca` deployment recorded in #104, not candidate `e43cf5b`; the local candidate build references `index-BVuY64Su.js`.
-- No Vercel or WorkOS credentials and no `vercel` CLI are available in this environment, so the candidate was not deployed and no staging sign-in was attempted.
+- The stable staging URL serves `index-BVuY64Su.js` and `index-Bc8jtmMX.css`. Both files matched the independent candidate build byte for byte.
+- Web/API deployment `dpl_HpaViQ76qENgqKNaXjy1AcaXEa6L` and private eve deployment `dpl_CW65hzd1T6ZVftE6zw3MKfGiSiPQ` both reported READY at `e43cf5b`. The staging database had all 14 candidate migrations through `0013_claim-citations`.
 - #104 records Onat and İklim as passing team access (İklim on 2026-12-02); Talha and Ali were still pending. Its two-account isolation evidence was collected at `e5a55ca`.
 
 ## Not verified
 
-- Shared staging at the candidate revision. The deployment is still at `e5a55ca`, so Figures 3-8 were not exercised on the shared staging environment.
 - Live organizer and chat model behavior. The checked-in browser suites use a synthetic provider; no live WorkOS, OpenRouter, eve or staging database was used. Figures 4 and 6 therefore have UI and persistence evidence only.
 - The intermittent missing structured reply tracked in #129. A live retry of the meeting time/agenda case passed, but the failure was not reproduced or fixed; the candidate includes the same prompt path.
 - #104 closed as completed on December 2. Its recorded evidence confirms access for Onat and İklim and two-account isolation. Individual confirmations from Talha and Ali were absent from that record.
-- Hosted deployment parity. The asset comparison shows the staging deployment is older than the candidate; a byte-identical deployment check is still required after Efe deploys the candidate.
 - Performance is local, not hosted. The first open run missed the 2-second p95 by 1 ms; the rerun passed, so the result should be read with local variance in mind.
