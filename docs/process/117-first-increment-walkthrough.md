@@ -52,7 +52,7 @@ Run with 10 users and 1,000 notes per user, 20 measured iterations after two war
 | Initial cold view | 1,296 ms | 1,305 ms | 3,000 ms | Pass |
 | Initial warm view | 437 ms | 457 ms | 3,000 ms | Pass |
 
-Counters: 220 owner-content markers, 230/230 read-backs, 10/10 cross-account denials, 11,000 seeded notes, 0 unexpected requests and 0 failures. A first run measured open p95 at 2,001 ms, 1 ms over the target; the rerun above passed at 1,790 ms. This is local hardware variance, not a hosted measurement.
+Counters: 220 owner-content markers, 230/230 read-backs, 10/10 cross-account denials, 11,000 seeded notes, 0 unexpected requests and 0 failures. A first run measured open p95 at 2,001 ms, 1 ms over the target; the rerun above passed at 1,790 ms. Both measurements were local. The runs did not establish the cause of the difference.
 
 ## Shared staging and team access
 
@@ -66,6 +66,6 @@ Counters: 220 owner-content markers, 230/230 read-backs, 10/10 cross-account den
 - Shared staging at the candidate revision. The deployment is still at `e5a55ca`, so Figures 3-8 were not exercised on the shared staging environment.
 - Live organizer and chat model behavior. The checked-in browser suites use a synthetic provider; no live WorkOS, OpenRouter, eve or staging database was used. Figures 4 and 6 therefore have UI and persistence evidence only.
 - The intermittent missing structured reply tracked in #129. A live retry of the meeting time/agenda case passed, but the failure was not reproduced or fixed; the candidate includes the same prompt path.
-- Team access for Talha and Ali in #104.
+- #104 closed as completed on December 2. Its recorded evidence confirms access for Onat and İklim and two-account isolation. Individual confirmations from Talha and Ali were absent from that record.
 - Hosted deployment parity. The asset comparison shows the staging deployment is older than the candidate; a byte-identical deployment check is still required after Efe deploys the candidate.
 - Performance is local, not hosted. The first open run missed the 2-second p95 by 1 ms; the rerun passed, so the result should be read with local variance in mind.
