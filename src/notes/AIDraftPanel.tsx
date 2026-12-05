@@ -39,6 +39,7 @@ function draftFailure(cause: unknown): "conflict" | "missing" | "failed" {
 
 export function AIDraftPanel({
   initial,
+  hidden,
   client,
   enabled,
   onSaved,
@@ -47,6 +48,7 @@ export function AIDraftPanel({
   onCheckNotes,
 }: {
   initial: NoteDraft;
+  hidden?: boolean;
   client: OrganizeClient;
   enabled: boolean;
   onSaved: (note: NoteSnapshot) => void;
@@ -395,6 +397,7 @@ export function AIDraftPanel({
       ref={reviewRef}
       className="ai-draft-panel space-y-4"
       aria-label="AI draft"
+      hidden={hidden}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();

@@ -1418,6 +1418,55 @@ test("retrying a failed standalone run uses its original input and preserves the
   await expect(input).toHaveValue(unrelated);
 });
 
+test("a draft for another note stays reviewable without blocking generation", async ({ page }) => {
+  const state = await fixture(page);
+  state.resumeDraft();
+  const otherRunId = "00000000-0000-4000-8000-000000000303";
+  await page.route("**/api/notes", (route) =>
+    route.fulfill({ json: { notes: [state.source, planningNote].map(toListRow) } }),
+  );
+  await page.route(`**/api/notes/${planningNote.id}`, (route) =>
+    route.fulfill({ json: planningNote, headers: compressedHeaders('"plan-1"') }),
+  );
+  await page.route(`**/api/notes/${planningNote.id}/organize`, (route) =>
+    route.fulfill({ status: 202, json: { runId: otherRunId, status: "accepted" } }),
+  );
+  await page.route(`**/api/organize-runs/${otherRunId}`, (route) =>
+    route.fulfill({ json: { runId: otherRunId, status: "running", phase: "writing" } }),
+  );
+
+  await page.goto("/");
+  await openEnhanced(page);
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toHaveCount(0);
+
+  await showNotesList(page);
+  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
+  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+  await expect(panel(page)).toBeHidden();
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const request = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await request.fill("An unsent request for later.");
+
+  await page.getByRole("button", { name: "Review other drafts (1)", exact: true }).click();
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(request).toBeHidden();
+  await page.getByRole("button", { name: "Hide other drafts", exact: true }).click();
+  await expect(request).toHaveValue("An unsent request for later.");
+
+  const started = page.waitForRequest(`**/api/notes/${planningNote.id}/organize`);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
+  expect((await started).headers()["if-match"]).toBe('"plan-1"');
+  await expect(page.getByRole("region", { name: "Organize progress" })).toContainText(
+    "Writing your draft",
+  );
+  expect(state.starts).toHaveLength(0);
+
+  await notes.getByRole("button", { name: state.source.title, exact: true }).click();
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(request).toBeHidden();
+});
+
 test("note generation ignores a collapsed instruction and tucks away the request composer during review", async ({
   page,
 }) => {

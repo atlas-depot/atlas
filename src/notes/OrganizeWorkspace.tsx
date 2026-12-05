@@ -59,6 +59,8 @@ export function OrganizeWorkspace({
 }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [drafts, setDrafts] = useState<NoteDraft[]>([]);
+  const [requestDraftScopes, setRequestDraftScopes] = useState<Record<string, string>>({});
+  const [showOtherDraftsAt, setShowOtherDraftsAt] = useState<string | null | undefined>(undefined);
   const [recoverableRequests, setRecoverableRequests] = useState<RecoverableRequestSummary[]>([]);
   const [recoveryListFailed, setRecoveryListFailed] = useState(false);
   const [replaceRequestId, setReplaceRequestId] = useState<string | null>(null);
@@ -269,11 +271,15 @@ export function OrganizeWorkspace({
     setStartingInput("request");
     setFailure(null);
     setNotice(null);
+    const requestSourceId = source?.note.id;
     try {
       const input = { kind: "request" as const, text: submitted };
       const result = await client.startRun(input, startKey(scope, submitted));
       pendingStarts.current.delete(scope);
       if (alive.current) {
+        if (requestSourceId) {
+          setRequestDraftScopes((current) => ({ ...current, [result.runId]: requestSourceId }));
+        }
         acceptRun(result.runId, input, retryOf);
         if (requestTextRef.current === submitted) {
           setRequestText("");
@@ -375,7 +381,18 @@ export function OrganizeWorkspace({
   const requestSubmittable = requestText.trim().length > 0 && !requestTooLong;
   const generationUnavailable = !enabled || !loaded || starting;
   const noteGenerationUnavailable = generationUnavailable || !canStart || !!selectedPending;
-  const reviewingDraft = drafts.length > 0;
+  const currentNoteId = source?.note.id ?? null;
+  const visibleDraftIds = new Set(
+    drafts
+      .filter((draft) => {
+        const draftNoteId = draft.source?.noteId ?? requestDraftScopes[draft.id] ?? null;
+        return draftNoteId === currentNoteId || (currentNoteId === null && draft.source?.deleted);
+      })
+      .map((draft) => draft.id),
+  );
+  const otherDraftCount = drafts.length - visibleDraftIds.size;
+  const otherDraftsOpen = otherDraftCount > 0 && showOtherDraftsAt === currentNoteId;
+  const reviewingDraft = visibleDraftIds.size > 0 || otherDraftsOpen;
 
   return (
     <section
@@ -609,11 +626,24 @@ export function OrganizeWorkspace({
           />
         );
       })}
-      <div className="ai-draft-list">
+      {otherDraftCount > 0 && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-expanded={otherDraftsOpen}
+          aria-controls="organize-drafts"
+          onClick={() => setShowOtherDraftsAt(otherDraftsOpen ? undefined : currentNoteId)}
+        >
+          {otherDraftsOpen ? "Hide other drafts" : `Review other drafts (${otherDraftCount})`}
+        </Button>
+      )}
+      <div id="organize-drafts" className="ai-draft-list">
         {drafts.map((draft) => (
           <AIDraftPanel
             key={draft.id}
             initial={draft}
+            hidden={!otherDraftsOpen && !visibleDraftIds.has(draft.id)}
             client={client}
             enabled={enabled}
             onCheckNotes={onCheckNotes}
