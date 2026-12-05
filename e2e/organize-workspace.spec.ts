@@ -322,7 +322,7 @@ test("Generate draft binds the saved revision and preserves source while draft e
   );
   await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "My revised generated note");
-  await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+  await expect(panel(page).getByRole("status")).toBeEmpty();
   await expect(panel(page).getByRole("status")).toHaveClass(/\bsr-only\b/);
   await page.reload();
   await openEnhanced(page);
@@ -447,7 +447,7 @@ test("lost handoff, autosave and discard responses reconcile committed state", a
   expect(state.handoffs).toBe(1);
   state.loseDraftSave();
   await draftEditor(page).fill("Recovered draft edits");
-  await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+  await expect(panel(page).getByRole("status")).toBeEmpty();
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
   await page.reload();
   await openEnhanced(page);
@@ -577,7 +577,7 @@ test("session revalidation pauses draft autosave and account switching clears pr
   // Settle the initial Markdown import, then freeze the edit-to-focus interval.
   await page.clock.pauseAt(new Date("2026-11-05T12:01:00.000Z"));
   await expect.poll(() => typeof state.draft?.content).toBe("object");
-  await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+  await expect(panel(page).getByRole("status")).toBeEmpty();
   let finishSession: (() => void) | undefined;
   const sessionReady = new Promise<void>((resolve) => {
     finishSession = resolve;
@@ -700,7 +700,7 @@ test("remote draft refresh preserves visible oversized edits until explicit conf
   await expect(draftEditor(page)).toBeVisible();
   await page.clock.runFor(1_000);
   await expect.poll(() => typeof state.draft?.content).toBe("object");
-  await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+  await expect(panel(page).getByRole("status")).toBeEmpty();
   const oversized = "x".repeat(100_001);
   await draftEditor(page).fill(oversized);
   await expect(panel(page).getByRole("alert")).toContainText("This content cannot be saved yet.");
@@ -1468,7 +1468,7 @@ for (const overlay of ["actions", "original", "confirmation"] as const) {
     await page.goto("/");
     await openEnhanced(page);
     await expectEditorContent(draftEditor(page), "Generated note");
-    await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+    await expect(panel(page).getByRole("status")).toBeEmpty();
     state.conflictDraftSave();
     await draftEditor(page).fill("Keep these unsynced draft edits.");
     await expect(panel(page).getByRole("alert")).toContainText("This draft changed elsewhere.");

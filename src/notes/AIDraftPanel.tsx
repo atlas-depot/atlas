@@ -452,7 +452,7 @@ export function AIDraftPanel({
               ? "Saving draft..."
               : dirty
                 ? "Draft changes not saved"
-                : "Draft saved"}
+                : ""}
       </span>
 
       {remote.source?.deleted ? (
