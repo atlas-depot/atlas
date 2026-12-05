@@ -96,6 +96,7 @@ const BlockNoteEditor = lazy(() =>
 );
 
 const desktopQuery = "(min-width: 1024px)";
+const editedDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 function subscribeDesktop(onChange: () => void) {
   const query = window.matchMedia(desktopQuery);
@@ -219,6 +220,7 @@ export function NotesWorkspace({
   const [unavailableSourceTarget, setUnavailableSourceTarget] = useState<SourceTarget | null>(null);
   const [unavailableLinkNotice, setUnavailableLinkNotice] = useState<string | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState<CopyLinkNotice | null>(null);
+  const [noteInfoOpen, setNoteInfoOpen] = useState(false);
   const [originalInspectOpen, setOriginalInspectOpen] = useState(false);
   const [originalInspect, setOriginalInspect] = useState<{
     noteId: string;
@@ -367,6 +369,7 @@ export function NotesWorkspace({
     setUnavailableLinkNotice(null);
     setCopyLinkNotice(null);
     originalRequestId.current += 1;
+    setNoteInfoOpen(false);
     setOriginalInspectOpen(false);
     setOriginalInspect(null);
     setOriginalLoading(false);
@@ -388,6 +391,7 @@ export function NotesWorkspace({
       setUnavailableLinkNotice(null);
       setCopyLinkNotice(null);
       originalRequestId.current += 1;
+      setNoteInfoOpen(false);
       setOriginalInspectOpen(false);
       setOriginalInspect(null);
       setOriginalLoading(false);
@@ -1319,7 +1323,7 @@ export function NotesWorkspace({
         aria-pressed={noteMode === "plain"}
         onClick={() => setNoteMode("plain")}
       >
-        Plain
+        My notes
       </Button>
       <Button
         type="button"
@@ -1477,6 +1481,15 @@ export function NotesWorkspace({
               </div>
             )}
         </div>
+        {saved && !example && (
+          <time
+            className="atlas-edited"
+            dateTime={saved.note.updatedAt}
+            title={formatNoteTimestamp(saved.note.updatedAt)}
+          >
+            Edited {editedDate.format(new Date(saved.note.updatedAt))}
+          </time>
+        )}
         {account}
       </header>
       {example && (
@@ -1593,8 +1606,9 @@ export function NotesWorkspace({
               />
             )}
             <section aria-label="Original note" className="note-editor-plane space-y-3">
-              {draft ? (
-                <>
+              {(draft || loadState === "ready") && noteModeControls}
+              {draft && (
+                <div className="atlas-original-heading space-y-3">
                   <Label htmlFor="note-title" className="sr-only">
                     Title
                   </Label>
@@ -1632,6 +1646,14 @@ export function NotesWorkspace({
                               >
                                 Delete note
                               </Menu.Item>
+                              <Menu.Item
+                                onClick={() => {
+                                  setNoteInfoOpen(!noteInfoOpen);
+                                  if (noteInfoOpen) setOriginalInspectOpen(false);
+                                }}
+                              >
+                                {noteInfoOpen ? "Hide note info" : "Note info"}
+                              </Menu.Item>
                               <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
                                 Copy note link
                               </Menu.Item>
@@ -1641,146 +1663,129 @@ export function NotesWorkspace({
                       </Menu.Root>
                     )}
                   </div>
-                  <div className="atlas-note-tools">
-                    {saved && (
-                      <span className="atlas-edited">
-                        Edited{" "}
+                  {saved && noteInfoOpen && (
+                    <section aria-label="Note info" className="note-metadata-bar">
+                      <span
+                        className="note-authorship-badge"
+                        data-authorship={getNoteAuthorship(saved.note)}
+                      >
+                        {formatNoteAuthorship(saved.note)}
+                      </span>
+                      <span className="note-meta-item">
+                        <span className="note-meta-label">Created</span>{" "}
+                        <time dateTime={saved.note.createdAt}>
+                          {formatNoteTimestamp(saved.note.createdAt)}
+                        </time>
+                      </span>
+                      <span className="note-meta-item">
+                        <span className="note-meta-label">Last edited</span>{" "}
                         <time dateTime={saved.note.updatedAt}>
                           {formatNoteTimestamp(saved.note.updatedAt)}
                         </time>
                       </span>
-                    )}
-                    {noteModeControls}
-                  </div>
-                  {saved && (
-                    <details
-                      className="atlas-note-details"
-                      open={saved.note.origin ? true : undefined}
-                    >
-                      <summary>Note details</summary>
-                      <section aria-label="Note details" className="note-metadata-bar">
-                        <span
-                          className="note-authorship-badge"
-                          data-authorship={getNoteAuthorship(saved.note)}
-                        >
-                          {formatNoteAuthorship(saved.note)}
-                        </span>
+                      {saved.note.origin?.sourceNoteId === null && (
                         <span className="note-meta-item">
-                          <span className="note-meta-label">Created</span>{" "}
-                          <time dateTime={saved.note.createdAt}>
-                            {formatNoteTimestamp(saved.note.createdAt)}
-                          </time>
+                          <span className="note-meta-label">Source</span> Request
                         </span>
-                        <span className="note-meta-item">
-                          <span className="note-meta-label">Last edited</span>{" "}
-                          <time dateTime={saved.note.updatedAt}>
-                            {formatNoteTimestamp(saved.note.updatedAt)}
-                          </time>
-                        </span>
-                        {saved.note.origin?.sourceNoteId === null && (
-                          <span className="note-meta-item">
-                            <span className="note-meta-label">Source</span> Request
+                      )}
+                      {noteSources.length > 0 && (
+                        <div className="note-meta-sources">
+                          <span className="note-meta-label">
+                            {noteSources.length === 1 ? "Source" : "Sources"}
                           </span>
-                        )}
-                        {noteSources.length > 0 && (
-                          <div className="note-meta-sources">
-                            <span className="note-meta-label">
-                              {noteSources.length === 1 ? "Source" : "Sources"}
-                            </span>
-                            <ul className="note-meta-source-list">
-                              {noteSources.map((source) => (
-                                <li
-                                  key={`${source.kind}:${source.noteId}`}
-                                  data-source-kind={source.kind}
-                                  data-source-state={source.status}
+                          <ul className="note-meta-source-list">
+                            {noteSources.map((source) => (
+                              <li
+                                key={`${source.kind}:${source.noteId}`}
+                                data-source-kind={source.kind}
+                                data-source-state={source.status}
+                              >
+                                {source.status === "available" ? (
+                                  <>
+                                    <a
+                                      href={buildInternalNoteHref(source.noteId)}
+                                      className="note-source-link"
+                                      aria-disabled={busy || blocked || undefined}
+                                      tabIndex={busy || blocked ? -1 : undefined}
+                                      onClick={(event) => {
+                                        if (
+                                          event.metaKey ||
+                                          event.ctrlKey ||
+                                          event.shiftKey ||
+                                          event.altKey ||
+                                          event.button !== 0
+                                        ) {
+                                          return;
+                                        }
+                                        event.preventDefault();
+                                        requestOpenLinkedNote(source.noteId);
+                                      }}
+                                    >
+                                      {source.title}
+                                    </a>
+                                    {source.kind === "origin" ? (
+                                      <span className="note-meta-revision">
+                                        {" "}
+                                        (Revision {source.revision})
+                                      </span>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <span className="note-source-unavailable">
+                                    Source note unavailable
+                                    {source.kind === "origin"
+                                      ? ` (Revision ${source.revision})`
+                                      : ""}
+                                  </span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {sourceResolution.links === "unavailable" && (
+                        <p className="note-meta-item" role="note">
+                          Source links are unavailable for this note.
+                        </p>
+                      )}
+                      {saved.note.origin && saved.note.origin.sources.length > 0 && (
+                        <div className="note-meta-sources">
+                          <span className="note-meta-label">Web sources</span>
+                          <ul className="note-meta-source-list">
+                            {saved.note.origin.sources.map((source) => (
+                              <li key={source.id}>
+                                <a
+                                  href={source.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="note-source-link"
                                 >
-                                  {source.status === "available" ? (
-                                    <>
-                                      <a
-                                        href={buildInternalNoteHref(source.noteId)}
-                                        className="note-source-link"
-                                        aria-disabled={busy || blocked || undefined}
-                                        tabIndex={busy || blocked ? -1 : undefined}
-                                        onClick={(event) => {
-                                          if (
-                                            event.metaKey ||
-                                            event.ctrlKey ||
-                                            event.shiftKey ||
-                                            event.altKey ||
-                                            event.button !== 0
-                                          ) {
-                                            return;
-                                          }
-                                          event.preventDefault();
-                                          requestOpenLinkedNote(source.noteId);
-                                        }}
-                                      >
-                                        {source.title}
-                                      </a>
-                                      {source.kind === "origin" ? (
-                                        <span className="note-meta-revision">
-                                          {" "}
-                                          (Revision {source.revision})
-                                        </span>
-                                      ) : null}
-                                    </>
-                                  ) : (
-                                    <span className="note-source-unavailable">
-                                      Source note unavailable
-                                      {source.kind === "origin"
-                                        ? ` (Revision ${source.revision})`
-                                        : ""}
-                                    </span>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        {sourceResolution.links === "unavailable" && (
-                          <p className="note-meta-item" role="note">
-                            Source links are unavailable for this note.
-                          </p>
-                        )}
-                        {saved.note.origin && saved.note.origin.sources.length > 0 && (
-                          <div className="note-meta-sources">
-                            <span className="note-meta-label">Web sources</span>
-                            <ul className="note-meta-source-list">
-                              {saved.note.origin.sources.map((source) => (
-                                <li key={source.id}>
-                                  <a
-                                    href={source.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="note-source-link"
-                                  >
-                                    {source.title.trim() || source.url}
-                                  </a>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        {saved.note.origin && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="note-inspect-original-button"
-                            aria-expanded={originalInspectOpen}
-                            aria-controls="note-original-panel"
-                            disabled={busy || blocked || originalLoading}
-                            onClick={() => void toggleInspectOriginal()}
-                          >
-                            {originalLoading
-                              ? "Loading original..."
-                              : originalInspectOpen
-                                ? "Hide original"
-                                : "Inspect original"}
-                          </Button>
-                        )}
-                      </section>
-                    </details>
+                                  {source.title.trim() || source.url}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {saved.note.origin && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="note-inspect-original-button"
+                          aria-expanded={originalInspectOpen}
+                          aria-controls="note-original-panel"
+                          disabled={busy || blocked || originalLoading}
+                          onClick={() => void toggleInspectOriginal()}
+                        >
+                          {originalLoading
+                            ? "Loading original..."
+                            : originalInspectOpen
+                              ? "Hide original"
+                              : "Inspect original"}
+                        </Button>
+                      )}
+                    </section>
                   )}
                   {copyLinkNotice && copyLinkNotice.noteId === saved?.note.id && (
                     <span role="note" aria-live="polite" className="note-meta-item">
@@ -1868,9 +1873,7 @@ export function NotesWorkspace({
                       )}
                     </section>
                   )}
-                </>
-              ) : (
-                loadState === "ready" && <div className="atlas-note-tools">{noteModeControls}</div>
+                </div>
               )}
               {!example && organizer && (
                 <OrganizeWorkspace
@@ -1899,7 +1902,7 @@ export function NotesWorkspace({
                 />
               )}
               {draft && (
-                <>
+                <div className="atlas-original-editor">
                   <Suspense fallback={<p>Opening editor...</p>}>
                     <BlockNoteEditor
                       key={editorKey}
@@ -1930,11 +1933,11 @@ export function NotesWorkspace({
                       in this tab. Fix or copy it before leaving.
                     </p>
                   )}
-                </>
+                </div>
               )}
             </section>
             {editorMode === "source" && typeof draft?.content === "string" && (
-              <Card>
+              <Card className="atlas-original-preview">
                 <CardHeader>
                   <CardTitle>
                     <h2>Preview</h2>

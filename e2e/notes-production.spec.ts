@@ -66,9 +66,10 @@ async function openChat(page: Page) {
 }
 
 async function openNoteDetails(page: Page) {
-  const details = page.getByRole("region", { name: "Note details" });
+  const details = page.getByRole("region", { name: "Note info" });
   if (!(await details.isVisible())) {
-    await page.getByText("Note details", { exact: true }).click();
+    await page.getByRole("button", { name: "Note actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Note info", exact: true }).click();
   }
   return details;
 }
@@ -3479,6 +3480,11 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
       .getByRole("button", { name: "Meeting agenda", exact: true })
       .click();
     await page.getByRole("button", { name: "Open questions", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      "Open questions",
+    );
+    await expect(page.getByRole("region", { name: "Note info" })).toHaveCount(0);
+    await expect(page.locator(".workspace-header time")).toContainText("Edited");
     const details = await openNoteDetails(page);
     await expect(details).toContainText("User-authored");
     await expect(details).toContainText("Created");
@@ -3487,6 +3493,10 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
 
     // Reopen "Evaluation checklist": authorship stays User-authored and links to "Meeting agenda".
     await page.getByRole("button", { name: "Evaluation checklist", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      "Evaluation checklist",
+    );
+    await openNoteDetails(page);
     await expect(details).toContainText("User-authored");
     const createdTime = details.locator("time").nth(0);
     const updatedTime = details.locator("time").nth(1);
@@ -3507,6 +3517,10 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     // Reopen once more to confirm persisted timestamps and follow the source link via keyboard.
     await page.getByRole("button", { name: "Open questions", exact: true }).click();
     await page.getByRole("button", { name: "Evaluation checklist", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      "Evaluation checklist",
+    );
+    await openNoteDetails(page);
     await expect(createdTime).toHaveAttribute("datetime", originalCreatedAt);
     await expect(updatedTime).toHaveAttribute("datetime", "2026-11-25T16:45:00.000Z");
     await sourceLink.focus();
@@ -3514,7 +3528,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Meeting agenda",
     );
-    await expect(details).toContainText("User-authored");
+    await expect(await openNoteDetails(page)).toContainText("User-authored");
     await expect(details.getByRole("link")).toHaveCount(0);
   });
 
