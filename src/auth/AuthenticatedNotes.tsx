@@ -8,8 +8,7 @@ import { parseInternalNoteHref } from "@/notes/note-metadata";
 import type { NotesStore } from "@/notes/notes-store";
 import { createNoteSearchClient, type NoteSearchClient } from "@/notes/note-search-store";
 import { createConversationClient, type ConversationClient } from "@/notes/conversation-store";
-import { createSessionClient } from "./session";
-import { SignInLink } from "./SignInLink";
+import { createSessionClient, signInHref } from "./session";
 import { createOrganizeClient, type OrganizeClient } from "@/notes/organize-store";
 
 const sessionClient = createSessionClient();
@@ -17,11 +16,7 @@ const organizeClient = createOrganizeClient();
 const noteSearchClient = createNoteSearchClient();
 const conversationClient = createConversationClient();
 
-type SessionState =
-  | { kind: "loading" }
-  | { kind: "signed-out" }
-  | { kind: "ready"; user: SessionUser }
-  | { kind: "failed" };
+type SessionState = { kind: "loading" } | { kind: "ready"; user: SessionUser } | { kind: "failed" };
 
 /** Production shell. The demo editor stays independent of browser authentication. */
 export function AuthenticatedNotes({ store }: { store: NotesStore }) {
@@ -198,7 +193,9 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
 
   useEffect(() => {
     let active = true;
+    let redirecting = false;
     const refresh = () => {
+      if (redirecting) return;
       const id = ++requestId.current;
       verifiedUserId.current = null;
       setSessionCheck("checking");
@@ -206,28 +203,29 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         try {
           const user = await sessionClient.read();
           if (active && id === requestId.current) {
-            verifiedUserId.current = user?.id ?? null;
+            if (!user) {
+              redirecting = true;
+              setSession({ kind: "loading" });
+              window.location.replace(signInHref(window.location.pathname));
+              return;
+            }
+            verifiedUserId.current = user.id;
             setSessionCheck("verified");
             setSession((current) => {
               if (
                 current.kind === "ready" &&
-                user &&
                 current.user.id !== user.id &&
                 parseInternalNoteHref(window.location.pathname)
               ) {
                 window.history.replaceState(null, "", "/");
               }
-              return user ? { kind: "ready", user } : { kind: "signed-out" };
+              return { kind: "ready", user };
             });
           }
         } catch {
           if (active && id === requestId.current) {
             setSessionCheck("failed");
-            setSession((current) =>
-              current.kind === "ready" || current.kind === "signed-out"
-                ? current
-                : { kind: "failed" },
-            );
+            setSession((current) => (current.kind === "ready" ? current : { kind: "failed" }));
           }
         }
       })();
@@ -241,24 +239,7 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
     };
   }, [attempt]);
 
-  if (session.kind === "loading") {
-    return (
-      <main className="notes-workspace space-y-5 p-4 sm:p-6">
-        <h1 className="text-2xl font-semibold">Atlas notes</h1>
-        <p role="status">Checking your session...</p>
-      </main>
-    );
-  }
-
-  if (session.kind === "signed-out") {
-    return (
-      <main className="notes-workspace space-y-5 p-4 sm:p-6">
-        <h1 className="text-2xl font-semibold">Atlas notes</h1>
-        <p>Sign in to view and edit your notes.</p>
-        <SignInLink>Sign in</SignInLink>
-      </main>
-    );
-  }
+  if (session.kind === "loading") return null;
 
   if (session.kind === "failed") {
     return (
@@ -274,7 +255,6 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
           >
             Retry
           </Button>
-          <SignInLink>Sign in</SignInLink>
         </div>
       </main>
     );

@@ -828,6 +828,12 @@ test.describe("create and delete", () => {
 });
 
 test.describe("recovery and auth", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/auth/login**", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<h1>Hosted sign-in</h1>" }),
+    );
+  });
+
   test("normal production offers authentication recovery for 401", async ({ page }) => {
     await page.route("**/api/notes", (route) =>
       route.fulfill({
@@ -853,10 +859,7 @@ test.describe("recovery and auth", () => {
     );
     await page.goto(`/notes/${firstId}`);
     const returnTo = encodeURIComponent(`/notes/${firstId}`);
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute(
-      "href",
-      `/api/auth/login?returnTo=${returnTo}`,
-    );
+    await expect(page).toHaveURL(`/api/auth/login?returnTo=${returnTo}`);
   });
 
   test("production requires a browser session before requesting notes", async ({ page }) => {
@@ -872,12 +875,8 @@ test.describe("recovery and auth", () => {
       return route.fulfill({ json: { notes: [] } });
     });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Atlas notes", exact: true })).toBeVisible();
-    await expect(page.getByText("Sign in to view and edit your notes.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute(
-      "href",
-      "/api/auth/login",
-    );
+    await expect(page).toHaveURL("/api/auth/login");
+    await expect(page.getByRole("heading", { name: "Hosted sign-in" })).toBeVisible();
     expect(noteRequests).toBe(0);
   });
 
@@ -925,7 +924,7 @@ test.describe("recovery and auth", () => {
       true,
     );
     await signOut.click();
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(page).toHaveURL("/api/auth/login");
     await expect(page.getByText("Private note content")).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveCount(0);
   });

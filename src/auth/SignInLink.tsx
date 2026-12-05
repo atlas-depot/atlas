@@ -1,4 +1,5 @@
 import type { ComponentProps } from "react";
+import { signInHref } from "./session";
 
 /**
  * Full-page navigation to sign-in. This stays a plain anchor: Base UI Button gives
@@ -10,18 +11,11 @@ export function SignInLink({
 }: Omit<ComponentProps<"a">, "href" | "className"> & { returnTo?: string }) {
   const destination =
     returnTo ?? (typeof window === "undefined" ? undefined : window.location.pathname);
-  const href =
-    destination &&
-    destination !== "/" &&
-    destination.startsWith("/") &&
-    !destination.startsWith("//")
-      ? `/api/auth/login?returnTo=${encodeURIComponent(destination)}`
-      : "/api/auth/login";
   return (
     <a
       {...props}
       className="inline-flex min-h-11 items-center underline underline-offset-4"
-      href={href}
+      href={signInHref(destination ?? "/")}
     />
   );
 }

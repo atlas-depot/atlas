@@ -1,5 +1,11 @@
 import { sessionResponseSchema, type SessionUser } from "../../shared/auth";
 
+export function signInHref(pathname: string): string {
+  if (pathname === "/" || !pathname.startsWith("/") || pathname.startsWith("//"))
+    return "/api/auth/login";
+  return `/api/auth/login?returnTo=${encodeURIComponent(pathname)}`;
+}
+
 export class SessionRequestError extends Error {
   readonly status: number;
   constructor(status: number) {
