@@ -635,6 +635,14 @@
   background: var(--accent);
   color: var(--accent-foreground);
 }
+.note-actions-menu [data-destructive]:not([data-disabled]) {
+  color: var(--destructive);
+}
+
+.note-actions-menu [data-destructive]:not([data-disabled])[data-highlighted] {
+  background: color-mix(in srgb, var(--destructive) 10%, var(--popover));
+}
+
 .workspace-shell > [role="note"] {
   margin: 0;
   padding: 0.75rem 1.5rem;
