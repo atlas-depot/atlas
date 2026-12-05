@@ -1005,6 +1005,109 @@ test.describe("autosave and device recovery", () => {
     expect(updates).toBe(0);
   });
 
+  for (const changed of [false, true]) {
+    test(`checks an unlisted device draft against the existing note (${changed ? "newer" : "matching"} ETag)`, async ({
+      page,
+    }) => {
+      await page.addInitScript(`
+        Object.defineProperty(navigator, "onLine", {
+          get: () => sessionStorage.getItem("atlas-test-offline") !== "yes",
+        });
+      `);
+      const other = { ...serverNote, id: secondId, title: "Other note", content: "Other text" };
+      let staleList = false;
+      let listFailures = 0;
+      let listMissing = false;
+      let holdList = false;
+      let releaseList!: () => void;
+      const delayedList = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let note: Note = serverNote;
+      let etag = '"v1"';
+      let reads = 0;
+      const writes: string[] = [];
+      await page.route("**/api/notes", async (route) => {
+        if (listMissing) {
+          listFailures++;
+          return route.fulfill({
+            status: 404,
+            json: { error: { code: "NOT_FOUND", message: "List temporarily missing" } },
+          });
+        }
+        if (holdList) await delayedList;
+        return route.fulfill({
+          json: { notes: (staleList ? [other] : [note, other]).map(toListRow) },
+        });
+      });
+      await page.route(`**/api/notes/${firstId}`, (route) => {
+        if (route.request().method() === "PUT") {
+          writes.push(route.request().headers()["if-match"]);
+          note = { ...note, ...updateNoteSchema.parse(route.request().postDataJSON()) };
+        } else reads++;
+        return route.fulfill({ json: note, headers: { ETag: etag } });
+      });
+      await page.route(`**/api/notes/${secondId}`, (route) =>
+        route.fulfill({ json: other, headers: { ETag: '"other-v1"' } }),
+      );
+      await page.goto("/");
+      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      await expectEditorContent(editor, "Original text");
+      await setDeviceOffline(page, true);
+      await editor.fill("Unlisted local edit");
+
+      let notes = await openNotesList(page);
+      await notes.getByRole("button", { name: "Other note", exact: true }).click();
+      await expectEditorContent(editor, "Other text");
+      staleList = true;
+      await page.reload();
+      await expectEditorContent(editor, "Other text");
+      notes = await openNotesList(page);
+      await expect(notes.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
+      await notes.getByRole("button", { name: "Recover device draft", exact: true }).click();
+      await expectEditorContent(editor, "Unlisted local edit");
+      await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toHaveCount(
+        0,
+      );
+      expect(reads).toBe(1);
+      expect(writes).toHaveLength(0);
+
+      if (changed) {
+        etag = '"v2"';
+        note = { ...note, content: "A newer server edit" };
+      }
+      listMissing = !changed;
+      await setDeviceOffline(page, false);
+      if (!changed) {
+        await expect.poll(() => listFailures).toBe(1);
+        await expectEditorContent(editor, "Unlisted local edit");
+        await expect(
+          page.getByRole("button", { name: "Keep as new note", exact: true }),
+        ).toHaveCount(0);
+        listMissing = false;
+        holdList = true;
+        await page.getByRole("button", { name: "Retry loading", exact: true }).click();
+        await expect(notes.getByRole("button", { name: "Other note", exact: true })).toBeDisabled();
+        await editor.fill("Newer text while checking the list");
+        releaseList();
+      }
+      await expect.poll(() => reads).toBe(2);
+      if (changed) {
+        await expect(page.getByRole("alert")).toContainText("changed on the server");
+        await page.getByRole("button", { name: "Compare latest", exact: true }).click();
+        await expect(page.getByText("A newer server edit", { exact: true })).toBeVisible();
+        expect(writes).toHaveLength(0);
+      } else {
+        await expect.poll(() => writes).toEqual(['"v1"']);
+        expect(note.content).toEqual(paragraphDocument("Newer text while checking the list"));
+      }
+      await expectEditorContent(
+        editor,
+        changed ? "Unlisted local edit" : "Newer text while checking the list",
+      );
+    });
+  }
+
   for (const entry of [
     "direct reload",
     "stale list entry",
@@ -1074,6 +1177,8 @@ test.describe("autosave and device recovery", () => {
           await refreshed
             .getByRole("button", { name: "Recover device draft", exact: true })
             .click();
+          await expectEditorContent(editor, "Keep my local copy");
+          await setDeviceOffline(page, false);
         }
       } else {
         removed = true;
