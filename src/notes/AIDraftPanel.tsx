@@ -424,7 +424,7 @@ export function AIDraftPanel({
                 >
                   Save as new note
                 </Menu.Item>
-                <Menu.Item onClick={() => setOriginalOpen(true)}>View original</Menu.Item>
+                <Menu.Item onClick={() => setOriginalOpen(true)}>Original and provenance</Menu.Item>
                 {error === "save-conflict" ? (
                   <Menu.Item disabled={disabled} onClick={() => setConfirm("close")}>
                     Close panel

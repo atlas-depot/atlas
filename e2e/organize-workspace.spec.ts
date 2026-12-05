@@ -277,7 +277,7 @@ async function draftAction(draft: Locator, name: string) {
 }
 
 async function inspectDraftOriginal(draft: Locator) {
-  await (await draftAction(draft, "View original")).click();
+  await (await draftAction(draft, "Original and provenance")).click();
   return draft.page().getByRole("dialog", { name: "Submitted original", exact: true });
 }
 
@@ -323,6 +323,7 @@ test("Generate draft binds the saved revision and preserves source while draft e
   await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "My revised generated note");
   await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+  await expect(panel(page).getByRole("status")).toHaveClass(/\bsr-only\b/);
   await page.reload();
   await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "My revised generated note");
@@ -405,7 +406,10 @@ test("failed generation offers an explicit retry and a lost final save recovers 
   await page.clock.install();
   state.loseFinalSave();
   await (await draftAction(panel(page), "Save as new note")).click();
-  await expect(panel(page)).toContainText("Could not confirm the new note was saved.");
+  const saveError = panel(page).getByRole("alert").filter({
+    hasText: "Could not confirm the new note was saved.",
+  });
+  await expect(saveError).toBeVisible();
   await page.clock.fastForward(11_000);
   await panel(page).getByRole("button", { name: "Retry saving note", exact: true }).click();
   await expect(panel(page)).toHaveCount(0);
@@ -1474,7 +1478,7 @@ for (const overlay of ["actions", "original", "confirmation"] as const) {
     await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
     let popup: Locator;
     if (overlay === "actions") {
-      popup = await draftAction(panel(page), "View original");
+      popup = await draftAction(panel(page), "Original and provenance");
     } else if (overlay === "original") {
       popup = await inspectDraftOriginal(panel(page));
     } else {
@@ -1526,7 +1530,7 @@ test("multiple visible drafts each have a reachable action menu on mobile", asyn
   expect(Math.abs(secondPosition!.y - firstPosition!.y)).toBeGreaterThan(firstPosition!.height);
 
   for (const index of [0, 1]) {
-    const viewOriginal = await draftAction(panel(page).nth(index), "View original");
+    const viewOriginal = await draftAction(panel(page).nth(index), "Original and provenance");
     await expect(viewOriginal).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(viewOriginal).toBeHidden();
