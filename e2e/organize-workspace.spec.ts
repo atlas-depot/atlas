@@ -291,7 +291,15 @@ test("Generate draft binds the saved revision and preserves source while draft e
   const state = await fixture(page);
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toHaveCount(0);
-  await openEnhanced(page);
+  const modes = page.getByRole("group", { name: "Note mode" });
+  const myNotes = modes.getByRole("button", { name: "My notes", exact: true });
+  const enhanced = modes.getByRole("button", { name: "Enhanced", exact: true });
+  await expect(myNotes).toHaveText("My notes");
+  await expect(enhanced).toHaveText("");
+  await enhanced.focus();
+  await page.keyboard.press("Enter");
+  await expect(enhanced).toHaveText("Enhanced");
+  await expect(myNotes).toHaveText("");
   expect(state.starts).toEqual([]);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Saved source revision");
   await page.getByRole("button", { name: "Generate draft", exact: true }).click();
@@ -302,7 +310,10 @@ test("Generate draft binds the saved revision and preserves source while draft e
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
   await expectEditorContent(draftEditor(page), "Generated note");
   await draftEditor(page).fill("My revised generated note");
-  await page.getByRole("button", { name: "My notes", exact: true }).click();
+  await myNotes.focus();
+  await page.keyboard.press("Space");
+  await expect(myNotes).toHaveText("My notes");
+  await expect(enhanced).toHaveText("");
   await expect(panel(page)).toBeHidden();
   const original = page.getByRole("region", { name: "Original note", exact: true });
   await expectEditorContent(
