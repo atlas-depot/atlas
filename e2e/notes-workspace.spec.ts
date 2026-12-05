@@ -1,4 +1,8 @@
-import { openNoteDeleteDialog, expectEditorContent } from "./notes-editor.ts";
+import {
+  openNoteDeleteDialog,
+  expectEditorContent,
+  expectReadOnlyNoteActions,
+} from "./notes-editor.ts";
 import { expect, test } from "@playwright/test";
 
 test("edit, keyboard save, and switching notes preserve the literal Markdown", async ({ page }) => {
@@ -451,8 +455,8 @@ test("a stale delete keeps the note and requires comparison before a new confirm
       .getByRole("navigation", { name: "Notes" })
       .getByRole("button", { name: "Project review", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeFocused();
+  await expectReadOnlyNoteActions(page);
 
   await page.getByRole("button", { name: "Compare latest", exact: true }).click();
   await expect(
@@ -489,8 +493,8 @@ test("a failed delete keeps the note and can be retried", async ({ page }) => {
       .getByRole("navigation", { name: "Notes" })
       .getByRole("button", { name: "Project review", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Refresh notes", exact: true })).toBeFocused();
+  await expectReadOnlyNoteActions(page);
 
   await page.getByRole("button", { name: "Refresh notes", exact: true }).click();
   await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeEnabled();

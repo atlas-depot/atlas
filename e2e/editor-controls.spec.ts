@@ -58,7 +58,7 @@ async function openDocument(page: Page, blocks: unknown[]) {
 
 async function expectAutosaved(page: Page, state: { writes: () => number }) {
   await expect.poll(state.writes).toBeGreaterThan(0);
-  await expect(page.locator("main > header").getByRole("status")).toHaveText("Saved");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText("Saved");
 }
 
 test("the save shortcut persists an edit while the autosave clock is stopped", async ({ page }) => {
@@ -68,7 +68,9 @@ test("the save shortcut persists an edit while the autosave clock is stopped", a
   await page.clock.pauseAt(new Date(now.getTime() + 10_000));
   const editor = page.getByRole("textbox", { name: "Note content", exact: true });
   await editor.fill("Shortcut edit");
-  await expect(page.locator("main > header").getByRole("status")).toHaveText("Unsaved changes");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText(
+    "Unsaved changes",
+  );
   expect(state.writes()).toBe(0);
 
   await page.keyboard.press("ControlOrMeta+s");
@@ -436,7 +438,7 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   await page.mouse.up();
   await expect(input).toHaveValue("Before Studio Nami after");
   await expect(source).toHaveText("Studio Nami");
-  await expect(page.locator("main > header").getByRole("status")).toHaveText("Saved");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText("Saved");
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveValue("Before [place] after");
   await input.press("ControlOrMeta+Shift+z");

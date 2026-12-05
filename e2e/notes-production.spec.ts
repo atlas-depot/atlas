@@ -1,5 +1,6 @@
 import {
   openNoteDeleteDialog,
+  expectReadOnlyNoteActions,
   serveEmptyOrganizeWork,
   expectEditorContent,
   paragraphDocument,
@@ -1084,12 +1085,12 @@ test.describe("create and delete", () => {
     await expectEditorContent(source, "Local delete draft");
     await openNotesList(page);
     await expect(page.getByRole("button", { name: "A", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
+    await expectReadOnlyNoteActions(page);
     await page.keyboard.press("ControlOrMeta+s");
 
     await page.getByRole("button", { name: "Compare latest", exact: true }).click();
     await expect(page.getByText("A newer server version", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
+    await expectReadOnlyNoteActions(page);
     await page.getByRole("button", { name: "Use latest version", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await expectEditorContent(source, "A newer server version");
@@ -1122,7 +1123,7 @@ test.describe("create and delete", () => {
     await expect(page.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("A");
     await expectEditorContent(source, "Original text");
-    await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
+    await expectReadOnlyNoteActions(page);
     await expect(page.getByRole("button", { name: "Refresh notes", exact: true })).toBeVisible();
     const keepAsNew = page.getByRole("button", { name: "Keep as new note", exact: true });
     await expect(keepAsNew).toBeVisible();
@@ -1155,7 +1156,7 @@ test.describe("create and delete", () => {
     await page.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Could not confirm deletion.");
     await expectEditorContent(source, "Uncertain delete draft");
-    await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
+    await expectReadOnlyNoteActions(page);
     await page.keyboard.press("ControlOrMeta+s");
 
     await page.getByRole("button", { name: "Refresh notes", exact: true }).click();
@@ -1164,9 +1165,9 @@ test.describe("create and delete", () => {
       "This note is no longer available. Your unsaved text is preserved. Refresh the notes list or keep your text as a new note.",
     );
     await expectEditorContent(source, "Uncertain delete draft");
-    await expect(page.getByRole("button", { name: "Note actions", exact: true })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toBeVisible();
     await expect(title).toBeFocused();
+    await expectReadOnlyNoteActions(page);
+    await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toBeVisible();
   });
 
   for (const failFirstUpdate of [false, true]) {
