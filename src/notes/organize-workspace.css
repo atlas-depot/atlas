@@ -374,15 +374,6 @@
   padding-top: 1rem;
 }
 
-@media (min-width: 1024px) {
-  .ai-draft-panel .editor-history button {
-    width: 32px;
-    min-width: 32px;
-    height: 28px;
-    min-height: 28px;
-  }
-}
-
 .ai-draft-original-backdrop {
   position: fixed;
   z-index: 50;
@@ -623,12 +614,23 @@
 .note-actions-menu [role="menuitem"] {
   display: flex;
   align-items: center;
+  gap: 8px;
   min-height: 44px;
   padding-inline: 0.625rem;
   border-radius: 0.375rem;
   font-size: 0.875rem;
   outline: none;
 }
+.note-actions-menu [role="menuitem"] > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.note-actions-menu [role="menuitem"][data-disabled] {
+  color: var(--muted-foreground);
+}
+
 .note-actions-menu [role="menuitem"][data-highlighted] {
   background: var(--accent);
   color: var(--accent-foreground);

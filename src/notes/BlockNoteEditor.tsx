@@ -1,7 +1,4 @@
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUUpLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowUUpLeft";
-import { ArrowUUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUUpRight";
-import { Button } from "@/components/ui/button";
 import { canImportGeneratedMarkdown } from "./generated-markdown";
 import { findMarkdownTableDelimiterWarnings } from "./markdown-table-diagnostics";
 import { findMarkdownSourceBlock } from "./markdown-source-location";
@@ -11,8 +8,9 @@ import { createCodePasteHandler } from "./code-detection";
 import { AtlasEditorControls, atlasShadcnComponents } from "./editor-controls";
 import { parseInternalNoteHref } from "./note-metadata";
 import { BlockNoteEditor as CoreEditor } from "@blocknote/core";
-import { useCreateBlockNote } from "@blocknote/react";
+import { useCreateBlockNote, useEditorState } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/shadcn";
+import { redoDepth, redoNoScroll, undoDepth, undoNoScroll } from "@tiptap/pm/history";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -41,6 +39,12 @@ let markdownParser: ReturnType<typeof createMarkdownParser> | undefined;
 const getMarkdownParser = () => (markdownParser ??= createMarkdownParser());
 
 type EditorMode = "loading" | "rich" | "source";
+
+export type NoteEditorHistory = {
+  undo: (() => void) | null;
+  redo: (() => void) | null;
+};
+
 type EditorProps = {
   importGeneratedMarkdown?: boolean;
   initialContent: NoteContent;
@@ -50,6 +54,7 @@ type EditorProps = {
   onChange: (content: NoteContent) => void;
   onModeChange: (mode: EditorMode) => void;
   onValidityChange: (valid: boolean) => void;
+  onHistoryChange?: (history: NoteEditorHistory | null) => void;
   onOpenNoteLink?: (noteId: string) => void;
 };
 
@@ -91,10 +96,13 @@ function MarkdownNoteEditor(props: EditorProps & { source: string }) {
       return null;
     }
   });
-  const { onModeChange } = props;
+  const { onModeChange, onHistoryChange } = props;
   useEffect(() => {
-    if (!converted) onModeChange("source");
-  }, [converted, onModeChange]);
+    if (!converted) {
+      onModeChange("source");
+      onHistoryChange?.(null);
+    }
+  }, [converted, onModeChange, onHistoryChange]);
   const startOffset = props.highlightedRange?.startOffset;
   const endOffset = props.highlightedRange?.endOffset;
   useEffect(() => {
@@ -230,6 +238,7 @@ function RichDocumentEditor({
   onChange,
   onModeChange,
   onValidityChange,
+  onHistoryChange,
   onOpenNoteLink,
   importedFromMarkdown = false,
 }: EditorProps & { document: BlockNoteDocument; importedFromMarkdown?: boolean }) {
@@ -252,6 +261,27 @@ function RichDocumentEditor({
       },
     },
   });
+  const { canUndo, canRedo } = useEditorState({
+    editor,
+    selector: ({ editor: current }) => {
+      const state = current.prosemirrorState;
+      return { canUndo: undoDepth(state) > 0, canRedo: redoDepth(state) > 0 };
+    },
+  });
+
+  useEffect(() => {
+    if (!onHistoryChange) return;
+    const applyHistory = (command: typeof undoNoScroll) => {
+      const view = editor.prosemirrorView;
+      if (view && !view.isDestroyed && editor.isEditable) command(view.state, view.dispatch);
+    };
+    onHistoryChange({
+      undo: !disabled && canUndo ? () => applyHistory(undoNoScroll) : null,
+      redo: !disabled && canRedo ? () => applyHistory(redoNoScroll) : null,
+    });
+  }, [editor, disabled, canUndo, canRedo, onHistoryChange]);
+  useEffect(() => () => onHistoryChange?.(null), [onHistoryChange]);
+
   const lastDocument = useRef(JSON.stringify(editor.document));
   const initialDocument = useRef(canonicalNoteContent(document));
   useEffect(() => onModeChange("rich"), [onModeChange]);
@@ -359,28 +389,6 @@ function RichDocumentEditor({
       >
         <AtlasEditorControls onOpenNoteLink={onOpenNoteLink} />
       </BlockNoteView>
-      <div className="editor-history" aria-label="Editing history">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Undo"
-          title="Undo (Ctrl/Cmd+Z)"
-          disabled={disabled}
-          onClick={() => editor.undo()}
-        >
-          <ArrowUUpLeftIcon size={18} aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Redo"
-          title="Redo (Ctrl/Cmd+Shift+Z)"
-          disabled={disabled}
-          onClick={() => editor.redo()}
-        >
-          <ArrowUUpRightIcon size={18} aria-hidden="true" />
-        </Button>
-      </div>
     </section>
   );
 }

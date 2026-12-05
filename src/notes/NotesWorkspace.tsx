@@ -14,6 +14,9 @@ import {
 } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
+import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
+import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
+import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
 import { Button } from "@/components/ui/button";
@@ -40,6 +43,7 @@ import type { DraftGeneration } from "../../shared/organize";
 import { SignInLink } from "@/auth/SignInLink";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
+import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 import { markNoteSelection } from "./note-text-drag";
 import { ChatWorkspace } from "./ChatWorkspace";
 import type { ConversationClient } from "./conversation-store";
@@ -305,6 +309,8 @@ export function NotesWorkspace({
   const deleteRefreshRef = useRef<HTMLButtonElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const deleteConfirmedRef = useRef(false);
+  const [noteHistory, setNoteHistory] = useState<NoteEditorHistory | null>(null);
+  const noteInfoRef = useRef<HTMLElement>(null);
   const noteActionsRef = useRef<HTMLButtonElement>(null);
   const unavailableLinkRef = useRef<HTMLElement>(null);
   const pendingSummaryReads = useRef(new Map<string, Promise<NoteSummary | null>>());
@@ -1395,6 +1401,18 @@ export function NotesWorkspace({
     </div>
   );
 
+  const noteEditedTime = saved && !example && (
+    <time
+      className="atlas-edited"
+      dateTime={saved.note.updatedAt}
+      title={formatNoteTimestamp(saved.note.updatedAt)}
+      aria-label={`Edited ${formatNoteTimestamp(saved.note.updatedAt)}`}
+    >
+      <span>Edited </span>
+      {editedDate.format(new Date(saved.note.updatedAt))}
+    </time>
+  );
+
   return (
     <main
       ref={workspaceRef}
@@ -1408,17 +1426,7 @@ export function NotesWorkspace({
       data-chat-view={canShowChat && chatOpen ? presentation : undefined}
     >
       <header className="workspace-header">
-        {saved && !example && (
-          <time
-            className="atlas-edited"
-            dateTime={saved.note.updatedAt}
-            title={formatNoteTimestamp(saved.note.updatedAt)}
-            aria-label={`Edited ${formatNoteTimestamp(saved.note.updatedAt)}`}
-          >
-            <span>Edited </span>
-            {editedDate.format(new Date(saved.note.updatedAt))}
-          </time>
-        )}
+        {desktop && noteEditedTime}
         {account}
       </header>
       {example && (
@@ -1670,6 +1678,68 @@ export function NotesWorkspace({
               />
             )}
             <section aria-label="Original note" className="note-editor-plane space-y-3">
+              {draft && (
+                <div className="note-actions-anchor atlas-original-actions">
+                  <Menu.Root>
+                    <Menu.Trigger
+                      ref={noteActionsRef}
+                      render={<Button type="button" variant="ghost" size="icon" />}
+                      aria-label="Note actions"
+                      title="Note actions"
+                      disabled={busy || blocked}
+                    >
+                      <DotsThreeIcon weight="bold" aria-hidden="true" />
+                    </Menu.Trigger>
+                    <Menu.Portal>
+                      <Menu.Positioner align="end" sideOffset={4} className="z-50">
+                        <Menu.Popup
+                          className="note-actions-menu"
+                          finalFocus={deleteOpen ? false : undefined}
+                        >
+                          <NoteHistoryMenuItems
+                            history={noteHistory}
+                            disabled={busy || blocked}
+                            separator={!!saved}
+                          />
+                          {saved && (
+                            <>
+                              <Menu.Item
+                                disabled={busy || writeBlocked || deleteBlocked}
+                                onClick={() => {
+                                  deleteConfirmedRef.current = false;
+                                  setDeleteOpen(true);
+                                }}
+                              >
+                                <TrashIcon aria-hidden="true" />
+                                Delete note
+                              </Menu.Item>
+                              <Menu.Item
+                                onClick={() => {
+                                  setNoteInfoOpen(!noteInfoOpen);
+                                  if (noteInfoOpen) setOriginalInspectOpen(false);
+                                  else {
+                                    requestAnimationFrame(() =>
+                                      noteInfoRef.current?.scrollIntoView({ block: "nearest" }),
+                                    );
+                                  }
+                                }}
+                              >
+                                <InfoIcon aria-hidden="true" />
+                                {noteInfoOpen ? "Hide note info" : "Note info"}
+                              </Menu.Item>
+                              <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
+                                <LinkSimpleIcon aria-hidden="true" />
+                                Copy note link
+                              </Menu.Item>
+                            </>
+                          )}
+                        </Menu.Popup>
+                      </Menu.Positioner>
+                    </Menu.Portal>
+                  </Menu.Root>
+                </div>
+              )}
+              {!desktop && noteEditedTime}
               {(draft || loadState === "ready") && noteModeControls}
               {draft && (
                 <div className="atlas-original-heading space-y-3">
@@ -1687,51 +1757,9 @@ export function NotesWorkspace({
                       disabled={openingId !== null || deleting}
                       onChange={(event) => setDraft({ ...draft, title: event.target.value })}
                     />
-                    {saved && (
-                      <Menu.Root>
-                        <Menu.Trigger
-                          ref={noteActionsRef}
-                          render={<Button type="button" variant="ghost" size="icon" />}
-                          aria-label="Note actions"
-                          title="Note actions"
-                          disabled={busy || blocked}
-                        >
-                          <DotsThreeIcon weight="bold" aria-hidden="true" />
-                        </Menu.Trigger>
-                        <Menu.Portal>
-                          <Menu.Positioner align="end" sideOffset={4} className="z-50">
-                            <Menu.Popup
-                              className="note-actions-menu"
-                              finalFocus={deleteOpen ? false : undefined}
-                            >
-                              <Menu.Item
-                                disabled={busy || writeBlocked || deleteBlocked}
-                                onClick={() => {
-                                  deleteConfirmedRef.current = false;
-                                  setDeleteOpen(true);
-                                }}
-                              >
-                                Delete note
-                              </Menu.Item>
-                              <Menu.Item
-                                onClick={() => {
-                                  setNoteInfoOpen(!noteInfoOpen);
-                                  if (noteInfoOpen) setOriginalInspectOpen(false);
-                                }}
-                              >
-                                {noteInfoOpen ? "Hide note info" : "Note info"}
-                              </Menu.Item>
-                              <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
-                                Copy note link
-                              </Menu.Item>
-                            </Menu.Popup>
-                          </Menu.Positioner>
-                        </Menu.Portal>
-                      </Menu.Root>
-                    )}
                   </div>
                   {saved && noteInfoOpen && (
-                    <section aria-label="Note info" className="note-metadata-bar">
+                    <section ref={noteInfoRef} aria-label="Note info" className="note-metadata-bar">
                       <span
                         className="note-authorship-badge"
                         data-authorship={getNoteAuthorship(saved.note)}
@@ -1989,6 +2017,7 @@ export function NotesWorkspace({
                         setDraft((current) => (current ? { ...current, content } : current))
                       }
                       onModeChange={setEditorMode}
+                      onHistoryChange={setNoteHistory}
                       onValidityChange={setEditorValid}
                       onOpenNoteLink={requestOpenLinkedNote}
                     />
