@@ -1418,6 +1418,51 @@ test("retrying a failed standalone run uses its original input and preserves the
   await expect(input).toHaveValue(unrelated);
 });
 
+test("a retried request keeps its original note scope after switching notes", async ({ page }) => {
+  const { starts } = await serveReviewScenario(page, { source: planningNote, failFirst: true });
+  const otherNote: Note = { ...planningNote, id: sourceId, title: "Other notes" };
+  await page.route("**/api/notes", (route) =>
+    route.fulfill({ json: { notes: [planningNote, otherNote].map(toListRow) } }),
+  );
+  await page.route(`**/api/notes/${otherNote.id}`, (route) =>
+    route.fulfill({ json: otherNote, headers: compressedHeaders('"other-1"') }),
+  );
+
+  await page.goto("/");
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(planningNote.title);
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const text = "Create a release checklist.";
+  await page.getByRole("textbox", { name: "Request or rough text", exact: true }).fill(text);
+  await page.getByRole("button", { name: "Create draft", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
+  await expect(progress).toContainText("Generation failed.");
+
+  await showNotesList(page);
+  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
+  await notes.getByRole("button", { name: otherNote.title, exact: true }).click();
+  await expect(title).toHaveValue(otherNote.title);
+  await progress.getByRole("button", { name: "Retry generation", exact: true }).click();
+  const reviewOther = page.getByRole("button", { name: "Review other drafts (1)", exact: true });
+  await expect(reviewOther).toBeVisible();
+  await expect(panel(page)).toBeHidden();
+  expect(starts.map(({ body }) => body)).toEqual([
+    { kind: "request", text },
+    { kind: "request", text },
+  ]);
+
+  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+  await expect(draftEditor(page)).toBeVisible();
+  await expect(reviewOther).toBeHidden();
+
+  await page.reload();
+  await openEnhanced(page);
+  await expect(reviewOther).toBeVisible();
+  await reviewOther.click();
+  await expect(draftEditor(page)).toBeVisible();
+});
+
 test("a draft for another note stays reviewable without blocking generation", async ({ page }) => {
   const state = await fixture(page);
   state.resumeDraft();

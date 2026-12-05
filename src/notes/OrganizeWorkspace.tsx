@@ -271,7 +271,7 @@ export function OrganizeWorkspace({
     setStartingInput("request");
     setFailure(null);
     setNotice(null);
-    const requestSourceId = source?.note.id;
+    const requestSourceId = retryOf ? requestDraftScopes[retryOf.runId] : source?.note.id;
     try {
       const input = { kind: "request" as const, text: submitted };
       const result = await client.startRun(input, startKey(scope, submitted));
