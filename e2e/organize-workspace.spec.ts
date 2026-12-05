@@ -1532,7 +1532,9 @@ test("note generation ignores a collapsed instruction and tucks away the request
       /\/api\/(?:organize-runs|notes\/[^/]+\/organize)$/.test(new URL(candidate.url()).pathname),
   );
   await page.getByRole("button", { name: "Generate draft", exact: true }).click();
-  expect(new URL((await start).url()).pathname).toBe(`/api/notes/${sourceId}/organize`);
+  const generationRequest = await start;
+  expect(new URL(generationRequest.url()).pathname).toBe(`/api/notes/${sourceId}/organize`);
+  expect(generationRequest.postData()).toBeNull();
   await expect(panel(page)).toBeVisible();
   await expect(request).toBeHidden();
   expect(state.starts).toHaveLength(1);
