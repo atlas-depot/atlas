@@ -603,10 +603,8 @@ export function NotesWorkspace({
     return () => cancelAnimationFrame(frame);
   }, [deleteFailure, deleteNotice]);
 
-  useEffect(() => {
-    if (!unavailableLinkNotice) return;
-    const frame = requestAnimationFrame(() => unavailableLinkRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
+  useLayoutEffect(() => {
+    if (unavailableLinkNotice) unavailableLinkRef.current?.focus();
   }, [unavailableLinkNotice]);
 
   async function openNote(

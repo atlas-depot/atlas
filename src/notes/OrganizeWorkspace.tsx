@@ -29,6 +29,13 @@ type RunInput =
 
 const MAX_INPUT_LENGTH = 100_000;
 
+function focusWhenOpened(input: { current: HTMLElement | null }) {
+  const focused = document.activeElement;
+  requestAnimationFrame(() => {
+    if (document.activeElement === focused) input.current?.focus();
+  });
+}
+
 export function OrganizeWorkspace({
   source,
   selectionKey,
@@ -393,8 +400,7 @@ export function OrganizeWorkspace({
               aria-controls="organize-instruction-fields"
               onClick={() => {
                 setInstructionOpen(!instructionOpen);
-                if (!instructionOpen)
-                  requestAnimationFrame(() => instructionInputRef.current?.focus());
+                if (!instructionOpen) focusWhenOpened(instructionInputRef);
               }}
             >
               {instructionOpen ? "Hide instruction" : "Add instruction"}
@@ -408,8 +414,7 @@ export function OrganizeWorkspace({
               aria-controls="organize-request-composer"
               onClick={() => {
                 setRequestComposerOpen(!requestComposerOpen);
-                if (!requestComposerOpen)
-                  requestAnimationFrame(() => requestInputRef.current?.focus());
+                if (!requestComposerOpen) focusWhenOpened(requestInputRef);
               }}
             >
               {requestComposerOpen ? "Hide request" : "Draft from request"}
