@@ -11,4 +11,8 @@ At the 1440 × 1012 Paper viewport, the browser frame is 1392 × 964 with a 24 p
 
 Plain and Enhanced, the account control, navigation to real Notes and Search, and the controls for saved conversations and separate AI drafts extend the Paper reference for the working product. On mobile the editor reserves space for two 44 px block editing controls.
 
-The follow-up compares the original First Increment build at `d3162dd` with the single-column revision using the same synthetic note and draft. See [desktop light](simplified-desktop-light.png) and [mobile dark](simplified-mobile-dark.png).
+The follow-up compares the original First Increment build at `d3162dd` with the
+single-column revision at `4abea44` using the same synthetic note and draft.
+See [desktop light](simplified-desktop-light.png), [mobile dark](simplified-mobile-dark.png),
+and the [mode selector close-up](mode-selector.png). The after walkthrough also uses
+`4abea44` and shows a filled note, an empty note, Chat with sources, and Enhanced.
