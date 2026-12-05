@@ -361,17 +361,39 @@
   .atlas-edited,
 .atlas-notes-shell[data-note-mode="enhanced"]
   .note-detail:has(.ai-draft-panel:not([hidden]))
-  :is(.atlas-original-heading, .atlas-original-editor, .atlas-original-preview) {
+  :is(
+    .atlas-edited,
+    .atlas-original-actions,
+    .atlas-original-heading,
+    .atlas-original-editor,
+    .atlas-original-preview
+  ) {
   display: none;
 }
 
-.atlas-notes-shell[data-example="false"] .editor-history {
-  opacity: 0;
+.atlas-notes-shell .note-actions-anchor {
+  position: sticky;
+  /* Stay above BlockNote's floating formatting toolbar (40). */
+  z-index: 45;
+  inset-block-start: 8px;
+  height: 0;
+  margin-block: 0;
 }
 
-.atlas-notes-shell[data-example="false"] .rich-note-editor:focus-within .editor-history,
-.atlas-notes-shell[data-example="false"] .editor-history:hover {
-  opacity: 1;
+.atlas-notes-shell .note-actions-anchor > button {
+  position: absolute;
+  inset: 0 0 auto auto;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.atlas-notes-shell .note-actions-anchor > button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.atlas-notes-shell .note-actions-anchor > button:is(:hover, [aria-expanded="true"]) {
+  background: var(--accent);
 }
 
 .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
@@ -588,29 +610,14 @@
     right: 0;
   }
 
-  .atlas-notes-shell .atlas-edited {
-    position: absolute;
-    inset: 40px 60px auto auto;
-  }
-
-  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) {
+  .atlas-notes-shell .note-editor-plane {
     position: relative;
   }
 
-  .atlas-notes-shell
-    .note-editor-plane:has(.atlas-note-modes)
-    :is(.atlas-original-heading, .ai-draft-list[data-multiple="false"])
-    .note-title-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .atlas-notes-shell
-    .note-editor-plane:has(.atlas-note-modes)
-    :is(.atlas-original-heading, .ai-draft-list[data-multiple="false"])
-    .note-title-row
-    > button {
+  .atlas-notes-shell .note-editor-plane > .atlas-edited {
     position: absolute;
-    inset: 0 0 auto auto;
+    inset: 12px 52px auto auto;
+    margin: 0;
   }
 
   .atlas-notes-shell .workspace-content {
@@ -669,15 +676,6 @@
 
 .atlas-navigation[data-collapsed="true"] .atlas-capture kbd {
   display: none;
-}
-
-@media (min-width: 1024px) {
-  .atlas-notes-shell[data-example="false"] .atlas-original-editor .editor-history button {
-    width: 32px;
-    min-width: 32px;
-    min-height: 28px;
-    height: 28px;
-  }
 }
 
 @media (max-width: 1023px) {

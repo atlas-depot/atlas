@@ -1318,9 +1318,9 @@ test("legacy draft distinguishes unavailable metadata from a retryable read fail
   await expect(original).toContainText("Original input is unavailable for this legacy draft.");
   await original.getByRole("button", { name: "Close", exact: true }).click();
 
-  await page.getByRole("textbox", { name: "Draft title", exact: true }).focus();
+  await expect(original).toBeHidden();
   const actions = panel(page).getByRole("button", { name: "Draft actions", exact: true });
-  await tabTo(page, actions);
+  await expect(actions).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menuitem", { name: "Save as new note", exact: true })).toBeEnabled();
 });
@@ -1499,6 +1499,26 @@ for (const overlay of ["actions", "original", "confirmation"] as const) {
     await expect(popup).toBeHidden();
   });
 }
+
+test("Enhanced history actions only change the generated draft", async ({ page }) => {
+  const state = await fixture(page);
+  state.resumeDraft();
+  await page.goto("/");
+  await openEnhanced(page);
+  const editor = draftEditor(page);
+  await expectEditorContent(editor, "Generated note");
+  await editor.fill("Edited draft");
+  await (await draftAction(panel(page), "Undo")).click();
+  await expectEditorContent(editor, "Generated note");
+  await (await draftAction(panel(page), "Redo")).click();
+  await expectEditorContent(editor, "Edited draft");
+  await page.getByRole("button", { name: "My notes", exact: true }).click();
+  const original = page.getByRole("region", { name: "Original note", exact: true });
+  await expectEditorContent(
+    original.getByRole("textbox", { name: "Note content" }),
+    "Original note",
+  );
+});
 
 test("multiple visible drafts each have a reachable action menu on mobile", async ({ page }) => {
   const state = await fixture(page);

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
-import { DotsThreeIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, FloppyDiskIcon, InfoIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,6 +23,7 @@ import type { OrganizeClient } from "./organize-store";
 import { formatNoteTimestamp } from "./note-metadata";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
+import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 
 const Editor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
@@ -72,6 +73,7 @@ export function AIDraftPanel({
   });
   const [valid, setValid] = useState(true);
   const [mode, setMode] = useState<"loading" | "source" | "rich">("loading");
+  const [history, setHistory] = useState<NoteEditorHistory | null>(null);
   const [saving, setSaving] = useState(false);
   const [savePending, setSavePending] = useState(false);
   const [action, setAction] = useState<"save" | "discard" | null>(null);
@@ -390,19 +392,7 @@ export function AIDraftPanel({
         }
       }}
     >
-      <div className="note-title-row">
-        <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
-          Draft title
-        </Label>
-        <Input
-          id={`draft-title-${initial.id}`}
-          className="document-title"
-          placeholder="Untitled note"
-          value={content.title}
-          maxLength={256}
-          disabled={editingDisabled}
-          onChange={(event) => edit({ ...current.current, title: event.target.value })}
-        />
+      <div className="note-actions-anchor">
         <Menu.Root open={actionsOpen && !hidden} onOpenChange={setActionsOpen}>
           <Menu.Trigger
             ref={actionsRef}
@@ -418,15 +408,21 @@ export function AIDraftPanel({
                 className="note-actions-menu"
                 finalFocus={hidden || originalOpen || confirm ? false : undefined}
               >
+                <NoteHistoryMenuItems history={history} disabled={editingDisabled} />
                 <Menu.Item
                   disabled={disabled || !valid || error !== null}
                   onClick={() => void finish("save")}
                 >
+                  <FloppyDiskIcon aria-hidden="true" />
                   Save as new note
                 </Menu.Item>
-                <Menu.Item onClick={() => setOriginalOpen(true)}>Original and provenance</Menu.Item>
+                <Menu.Item onClick={() => setOriginalOpen(true)}>
+                  <InfoIcon aria-hidden="true" />
+                  Original and provenance
+                </Menu.Item>
                 {error === "save-conflict" ? (
                   <Menu.Item disabled={disabled} onClick={() => setConfirm("close")}>
+                    <XIcon aria-hidden="true" />
                     Close panel
                   </Menu.Item>
                 ) : (
@@ -434,6 +430,7 @@ export function AIDraftPanel({
                     disabled={disabled || savePending}
                     onClick={() => setConfirm("discard")}
                   >
+                    <TrashIcon aria-hidden="true" />
                     Discard draft
                   </Menu.Item>
                 )}
@@ -441,6 +438,20 @@ export function AIDraftPanel({
             </Menu.Positioner>
           </Menu.Portal>
         </Menu.Root>
+      </div>
+      <div className="note-title-row">
+        <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
+          Draft title
+        </Label>
+        <Input
+          id={`draft-title-${initial.id}`}
+          className="document-title"
+          placeholder="Untitled note"
+          value={content.title}
+          maxLength={256}
+          disabled={editingDisabled}
+          onChange={(event) => edit({ ...current.current, title: event.target.value })}
+        />
       </div>
 
       <span role="status" className={action === "save" ? "ai-draft-save-status" : "sr-only"}>
@@ -504,6 +515,7 @@ export function AIDraftPanel({
             disabled={editingDisabled}
             onChange={(value) => edit({ ...current.current, content: value })}
             onModeChange={setMode}
+            onHistoryChange={setHistory}
             onValidityChange={reportEditorValidity}
           />
         </Suspense>

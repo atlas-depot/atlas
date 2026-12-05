@@ -344,6 +344,55 @@ test("table cells stay editable and their controls render at mobile width", asyn
 
 test.describe("mobile block controls", () => {
   test.use({ hasTouch: true, isMobile: true });
+  test("long notes keep history actions in the top menu when scrolling", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openDocument(
+      page,
+      Array.from({ length: 32 }, (_, index) => ({
+        ...paragraph(
+          `Review section ${index + 1}. Compare the ranked results with the expected source.`,
+        ),
+        id: `section-${index + 1}`,
+      })),
+    );
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    const section = editor.locator(".bn-inline-content").nth(15);
+    const initial = await section.innerText();
+    await section.tap();
+    await section.press("End");
+    await page.keyboard.insertText(" Revised.");
+    await expect(section).toContainText("Revised.");
+    const revised = await section.innerText();
+
+    const scroll = page.locator(".workspace-content");
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(400);
+    const trigger = page.getByRole("button", { name: "Note actions", exact: true });
+    await expect(trigger).toBeInViewport();
+    const bounds = (await trigger.boundingBox())!;
+    const scrollBounds = (await scroll.boundingBox())!;
+    expect(bounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
+    expect(bounds.y).toBeLessThanOrEqual(scrollBounds.y + 48);
+    const previousScroll = await scroll.evaluate((element) => element.scrollTop);
+    await scroll.evaluate((element) => (element.scrollTop += 180));
+    await expect
+      .poll(() => scroll.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(previousScroll);
+    expect((await trigger.boundingBox())?.y).toBe(bounds.y);
+    expect(bounds.width).toBeGreaterThanOrEqual(44);
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+
+    await trigger.tap();
+    const editScroll = await scroll.evaluate((element) => element.scrollTop);
+    await page.getByRole("menuitem", { name: "Undo", exact: true }).tap();
+    await expect(section).toHaveText(initial);
+    expect(await scroll.evaluate((element) => element.scrollTop)).toBe(editScroll);
+    await expect(trigger).toBeInViewport();
+    await trigger.tap();
+    await page.getByRole("menuitem", { name: "Redo", exact: true }).tap();
+    await expect(section).toHaveText(revised);
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+  });
+
   for (const width of [375, 320])
     test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
       page,

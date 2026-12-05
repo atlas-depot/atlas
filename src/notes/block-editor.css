@@ -139,12 +139,6 @@
   }
 }
 
-.editor-history {
-  display: flex;
-  justify-content: flex-end;
-  gap: 2px;
-}
-
 @media (max-width: 600px) {
   .bn-editor [data-content-type="codeBlock"] pre {
     padding: 60px 14px 16px;
@@ -154,9 +148,6 @@
 .workspace-shell .note-editor-plane .rich-note-editor .bn-editor {
   min-height: max(24rem, calc(100dvh - 22rem));
   padding-block: 1.5rem 3rem;
-}
-.workspace-shell .note-editor-plane .editor-history {
-  padding-right: 0.5rem;
 }
 @media (max-width: 600px) {
   .workspace-shell .note-editor-plane .rich-note-editor .bn-editor {
