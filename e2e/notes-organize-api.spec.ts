@@ -167,7 +167,10 @@ test("Generate draft keeps its source and saves an edited derivative through rel
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toHaveValue(
     "My edited derivative",
   );
-  await expect(panel.getByRole("status")).toHaveText("Draft saved");
+  await expect
+    .poll(async () => noteContentPlainText((await work(page)).drafts[0].content))
+    .toContain("Keep this edit after reload.");
+  await expect(panel.getByRole("status")).toBeEmpty();
   const edited = (await work(page)).drafts[0];
   await page.reload();
   await openEnhanced(page);
