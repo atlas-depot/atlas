@@ -37,6 +37,10 @@ function parseDraft(content: string): RecordDraft | undefined {
   }
 }
 
+function hasExpectedRevision(target: Target, { etag, creation }: DraftInput) {
+  return target === null ? etag === null : etag !== null && creation === null;
+}
+
 /** One local slot per editor and note keeps two tabs' working copies independent. */
 export function createNoteDraftStorage(
   ownerId: string,
@@ -55,7 +59,7 @@ export function createNoteDraftStorage(
     const content = storage.getItem(key);
     if (content === null) return null;
     const record = parseDraft(content);
-    if (!record || (target ? !record.etag || record.creation : record.etag)) return null;
+    if (!record || !hasExpectedRevision(target, record)) return null;
     if (target === null && !record.captureKey) {
       // Legacy slots used a UUID per capture. Reuse it when no POST has started.
       const legacyKey = createNoteKeySchema.safeParse(key.slice(prefix(null).length));
@@ -114,6 +118,7 @@ export function createNoteDraftStorage(
       }
     },
     write(target: Target, draft: DraftInput) {
+      if (!hasExpectedRevision(target, draft)) return false;
       try {
         const storage = access();
         const key = keyFor(target);

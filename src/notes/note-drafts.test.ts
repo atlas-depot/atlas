@@ -128,6 +128,14 @@ describe("local note drafts", () => {
     expect(reopened.read(noteId)?.record).toMatchObject(record);
   });
 
+  it("rejects revisionless writes to an existing note without replacing a recoverable copy", () => {
+    const device = fakeStorage();
+    const drafts = createNoteDraftStorage("alice", "first", () => device);
+    expect(drafts.write(noteId, { input, etag: '"v1"', creation: null })).toBe(true);
+    expect(drafts.write(noteId, { input, etag: null, creation: null })).toBe(false);
+    expect(drafts.read(noteId)?.record.etag).toBe('"v1"');
+  });
+
   it("reports failed browser storage so navigation can retain its discard safeguard", () => {
     const denied = createNoteDraftStorage("alice", "first", () => {
       throw new Error("Storage denied");
