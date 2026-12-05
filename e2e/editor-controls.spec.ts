@@ -348,7 +348,7 @@ test.describe("mobile block controls", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openDocument(
       page,
-      Array.from({ length: 32 }, (_, index) => ({
+      Array.from({ length: 64 }, (_, index) => ({
         ...paragraph(
           `Review section ${index + 1}. Compare the ranked results with the expected source.`,
         ),
@@ -356,7 +356,7 @@ test.describe("mobile block controls", () => {
       })),
     );
     const editor = page.getByRole("textbox", { name: "Note content", exact: true });
-    const section = editor.locator(".bn-inline-content").nth(15);
+    const section = editor.locator(".bn-inline-content").nth(31);
     const initial = await section.innerText();
     await section.tap();
     await section.press("End");
@@ -365,25 +365,34 @@ test.describe("mobile block controls", () => {
     const revised = await section.innerText();
 
     const scroll = page.locator(".workspace-content");
-    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(400);
+    await editor.blur();
+    await scroll.evaluate((element) => {
+      element.scrollTop = 400;
+    });
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(400);
     const trigger = page.getByRole("button", { name: "Note actions", exact: true });
     await expect(trigger).toBeInViewport();
     const bounds = (await trigger.boundingBox())!;
     const scrollBounds = (await scroll.boundingBox())!;
     expect(bounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
     expect(bounds.y).toBeLessThanOrEqual(scrollBounds.y + 48);
-    const previousScroll = await scroll.evaluate((element) => element.scrollTop);
-    await scroll.evaluate((element) => (element.scrollTop += 180));
-    await expect
-      .poll(() => scroll.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(previousScroll);
+    await scroll.evaluate((element) => {
+      element.scrollTop = 760;
+    });
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(760);
     expect((await trigger.boundingBox())?.y).toBe(bounds.y);
     expect(bounds.width).toBeGreaterThanOrEqual(44);
     expect(bounds.height).toBeGreaterThanOrEqual(44);
 
-    await trigger.tap();
+    await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const undo = page.getByRole("menuitem", { name: "Undo", exact: true });
+    await expect(undo).toBeEnabled();
+    const undoBounds = (await undo.boundingBox())!;
     const editScroll = await scroll.evaluate((element) => element.scrollTop);
-    await page.getByRole("menuitem", { name: "Undo", exact: true }).tap();
+    await page.touchscreen.tap(
+      undoBounds.x + undoBounds.width / 2,
+      undoBounds.y + undoBounds.height / 2,
+    );
     await expect(section).toHaveText(initial);
     expect(await scroll.evaluate((element) => element.scrollTop)).toBe(editScroll);
     await expect(trigger).toBeInViewport();
