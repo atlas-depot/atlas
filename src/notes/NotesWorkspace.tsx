@@ -79,7 +79,7 @@ import {
 
 type Draft = CreateNote;
 type Selection =
-  | { kind: "new" }
+  | { kind: "new" | "recover-new" }
   | { kind: "read"; id: string; sourceTarget?: SourceTarget; linkedSource?: boolean }
   | { kind: "replace"; snapshot: NoteSnapshot };
 type ReadFailure = {
@@ -121,16 +121,23 @@ const NoteList = memo(function NoteList({
   disabled,
   blocked,
   onSelect,
+  onRecoverDraft,
 }: {
   notes: NoteSummary[];
   selectedId?: string;
   disabled: boolean;
   blocked: boolean;
   onSelect: (noteId: string) => void;
+  onRecoverDraft?: () => void;
 }) {
   return (
     <nav aria-label="Notes" className="workspace-note-list">
       <h2>Your notes</h2>
+      {onRecoverDraft && (
+        <Button variant="ghost" disabled={disabled} onClick={onRecoverDraft}>
+          Recover device draft
+        </Button>
+      )}
       {notes.length === 0 ? (
         <p>
           {blocked
@@ -197,7 +204,10 @@ export function NotesWorkspace({
   const [readFailure, setReadFailure] = useState<ReadFailure | null>(null);
   const [comparison, setComparison] = useState<NoteSnapshot | null>(null);
   const [pending, setPending] = useState<Selection | null>(null);
-  const [afterSave, setAfterSave] = useState<Selection | null>(null);
+  const [afterSave, setAfterSave] = useState<{ selection: Selection; request: number } | null>(
+    null,
+  );
+  const selectionRequest = useRef(0);
   const [savingSnapshot, setSavingSnapshot] = useState<Draft | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [writesForbidden, setWritesForbidden] = useState(false);
@@ -254,6 +264,7 @@ export function NotesWorkspace({
   const workspaceRef = useRef<HTMLElement>(null);
   const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine);
   const [draftOnDevice, setDraftOnDevice] = useState(false);
+  const [hasStashedDraft, setHasStashedDraft] = useState(false);
   const deviceDrafts = useMemo(
     () =>
       draftOwnerId && !example ? createNoteDraftStorage(draftOwnerId, crypto.randomUUID()) : null,
@@ -263,32 +274,22 @@ export function NotesWorkspace({
   const recoveredCopy = useRef<RecoveredNoteDraft | null>(null);
   const rehomedCreation = useRef(false);
   const mounted = useRef(false);
+  const verifiedForDeviceRecovery = useRef(requestsEnabled);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    verifiedForDeviceRecovery.current = requestsEnabled;
+  }, [requestsEnabled]);
+
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
 
-  const hasDraft = draft !== null;
-  useEffect(() => {
-    const reconnect = () => {
-      setOnline(true);
-      setSaveState((state) => (state === "failed" ? "idle" : state));
-      if (loadState === "failed" && !hasDraft) {
-        setLoadState("loading");
-        setLoadAttempt((attempt) => attempt + 1);
-      }
-    };
-    const disconnect = () => setOnline(false);
-    window.addEventListener("online", reconnect);
-    window.addEventListener("offline", disconnect);
-    return () => {
-      window.removeEventListener("online", reconnect);
-      window.removeEventListener("offline", disconnect);
-    };
-  }, [loadState, hasDraft]);
+  const bootstrapPending = useRef(true);
+  const displayedBootstrapDraft = useRef(false);
+  const draftCanReload = useRef(true);
 
   const busyRef = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -402,13 +403,11 @@ export function NotesWorkspace({
     [],
   );
 
-  const restoreNewDraft = useCallback(
-    (allowBlank: boolean) => {
-      const local = deviceDrafts?.read(null);
-      if (!local && !allowBlank) return false;
-      replaceNotePath();
-      deviceBase.current = { id: null, etag: null };
-      recoveredCopy.current = local ?? null;
+  const openDeviceDraft = useCallback(
+    (local: RecoveredNoteDraft | null, noteId: string | null) => {
+      replaceNotePath(noteId ?? undefined);
+      deviceBase.current = { id: noteId, etag: local?.record.etag ?? null };
+      recoveredCopy.current = local;
       setEditorKey((key) => key + 1);
       setEditorMode("loading");
       setEditorValid(true);
@@ -423,9 +422,19 @@ export function NotesWorkspace({
         },
       );
       setPendingCreation(local?.record.creation ?? null);
+    },
+    [resetSelectionState],
+  );
+
+  const recoverMissingNote = useCallback(
+    (id: string) => {
+      const local = deviceDrafts?.read(id);
+      if (!local) return false;
+      openDeviceDraft(local, id);
+      setSaveState("missing");
       return true;
     },
-    [deviceDrafts, resetSelectionState],
+    [deviceDrafts, openDeviceDraft],
   );
 
   const applySnapshot = useCallback(
@@ -463,6 +472,16 @@ export function NotesWorkspace({
 
   useEffect(() => {
     let active = true;
+    function recoverBootstrapDraft(id: string | null) {
+      if (!verifiedForDeviceRecovery.current) return false;
+      if (displayedBootstrapDraft.current) return true;
+      const local = deviceDrafts?.read(id);
+      if (!local) return false;
+      displayedBootstrapDraft.current = true;
+      openDeviceDraft(local, id);
+      return true;
+    }
+
     void (async () => {
       let list: NoteSummary[];
       try {
@@ -470,6 +489,8 @@ export function NotesWorkspace({
       } catch (error) {
         if (active) {
           const kind = classifyFailure(error);
+          if (kind === "failed")
+            recoverBootstrapDraft(parseInternalNoteHref(window.location.pathname));
           setLoadState(kind);
           if (kind === "unauthenticated") clearPrivateCache();
         }
@@ -478,23 +499,45 @@ export function NotesWorkspace({
       if (!active) return;
       setNotes(list);
       setLoadState("ready");
-      const requestedId =
-        typeof window === "undefined" ? null : parseInternalNoteHref(window.location.pathname);
-      if (!requestedId && restoreNewDraft(false)) return;
+      const requestedId = parseInternalNoteHref(window.location.pathname);
+      if (!requestedId) {
+        // A retry can keep the mounted new draft, including its undo history and creation key.
+        const local = deviceDrafts?.read(null);
+        if (displayedBootstrapDraft.current || local || (!list.length && deviceDrafts)) {
+          if (!displayedBootstrapDraft.current) openDeviceDraft(local ?? null, null);
+          displayedBootstrapDraft.current = false;
+          bootstrapPending.current = false;
+          return;
+        }
+      }
       const id = requestedId ?? list[0]?.id;
       if (!id) {
-        if (deviceDrafts) restoreNewDraft(true);
+        bootstrapPending.current = false;
         return;
       }
       busyRef.current = true;
       setOpeningId(id);
       try {
         const snapshot = await store.read(id);
-        if (active) applySnapshot(snapshot);
+        if (active) {
+          if (displayedBootstrapDraft.current && !draftCanReload.current) {
+            setLoadState("failed");
+            return;
+          }
+          bootstrapPending.current = false;
+          displayedBootstrapDraft.current = false;
+          applySnapshot(snapshot);
+        }
       } catch (error) {
         if (active) {
           const kind = classifyFailure(error);
           if (kind === "unauthenticated") clearPrivateCache();
+          if (kind === "failed" && requestedId && recoverBootstrapDraft(id)) {
+            setLoadState("failed");
+            return;
+          }
+          bootstrapPending.current = false;
+          displayedBootstrapDraft.current = false;
           if (kind === "missing") {
             setNotes((current) =>
               current.some((note) => note.id === id)
@@ -502,13 +545,7 @@ export function NotesWorkspace({
                 : current,
             );
             if (requestedId) {
-              const local = deviceDrafts?.read(id);
-              if (local) {
-                deviceBase.current = { id, etag: local.record.etag };
-                recoveredCopy.current = local;
-                setDraft(local.record.input);
-                setSaveState("missing");
-              } else {
+              if (!recoverMissingNote(id)) {
                 setUnavailableLinkNotice(
                   "This source note is unavailable. It may have been deleted or belongs to another account.",
                 );
@@ -528,7 +565,15 @@ export function NotesWorkspace({
     return () => {
       active = false;
     };
-  }, [store, loadAttempt, applySnapshot, clearPrivateCache, deviceDrafts, restoreNewDraft]);
+  }, [
+    store,
+    loadAttempt,
+    applySnapshot,
+    clearPrivateCache,
+    deviceDrafts,
+    openDeviceDraft,
+    recoverMissingNote,
+  ]);
 
   const rememberDraft = useCallback(
     (creation = pendingCreation) => {
@@ -553,13 +598,18 @@ export function NotesWorkspace({
     if (!deviceDrafts || !draft) return;
     const needsLocalCopy = dirty || pendingCreation !== null;
     const stored = needsLocalCopy && rememberDraft();
+    draftCanReload.current = !needsLocalCopy || stored;
     if (!needsLocalCopy) deviceDrafts.clear(deviceBase.current.id);
-    if (!needsLocalCopy || (stored && rehomedCreation.current)) {
+    if (!needsLocalCopy || stored) {
       if (rehomedCreation.current) {
         deviceDrafts.clear(null);
         rehomedCreation.current = false;
       }
-      if (recoveredCopy.current) deviceDrafts.retire(recoveredCopy.current);
+      if (recoveredCopy.current)
+        deviceDrafts.retire(
+          recoveredCopy.current,
+          needsLocalCopy ? { target: deviceBase.current.id } : undefined,
+        );
       recoveredCopy.current = null;
     }
     // Persist before a navigation or reload can run. Only the indicator can wait.
@@ -571,6 +621,47 @@ export function NotesWorkspace({
       active = false;
     };
   }, [deviceDrafts, draft, dirty, pendingCreation, rememberDraft, saved]);
+
+  const hasDraft = draft !== null;
+  const readStashedDraft = useCallback(
+    () => deviceDrafts?.read(null, { skipOwned: hasDraft && deviceBase.current.id === null }),
+    [deviceDrafts, hasDraft],
+  );
+
+  useEffect(() => {
+    if (!deviceDrafts) return;
+    let active = true;
+    const refreshStashedDraft = () => setHasStashedDraft(Boolean(readStashedDraft()));
+    queueMicrotask(() => {
+      if (active) refreshStashedDraft();
+    });
+    window.addEventListener("storage", refreshStashedDraft);
+    return () => {
+      active = false;
+      window.removeEventListener("storage", refreshStashedDraft);
+    };
+  }, [deviceDrafts, draftOnDevice, editorKey, readStashedDraft, saved?.note.id]);
+
+  const retryBootstrap = useCallback(() => {
+    if (!requestsEnabled || !draftCanReload.current) return;
+    setLoadState("loading");
+    setLoadAttempt((attempt) => attempt + 1);
+  }, [requestsEnabled]);
+
+  useEffect(() => {
+    const reconnect = () => {
+      setOnline(true);
+      setSaveState((state) => (state === "failed" ? "idle" : state));
+      if (loadState === "failed" && bootstrapPending.current) retryBootstrap();
+    };
+    const disconnect = () => setOnline(false);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("offline", disconnect);
+    return () => {
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("offline", disconnect);
+    };
+  }, [loadState, retryBootstrap]);
 
   useEffect(() => {
     if ((!dirty && saveState !== "saving" && pendingCreation === null) || draftOnDevice) return;
@@ -626,6 +717,7 @@ export function NotesWorkspace({
     }
     try {
       const snapshot = await store.read(id);
+      if (!mounted.current) return;
       if (compare) setComparison(snapshot);
       else {
         setUnavailableSourceTarget(null);
@@ -634,10 +726,12 @@ export function NotesWorkspace({
         if (!sourceTarget) requestAnimationFrame(() => titleRef.current?.focus());
       }
     } catch (error) {
+      if (!mounted.current) return;
       const kind = classifyFailure(error);
       if (kind === "unauthenticated") clearPrivateCache();
       if (kind === "missing") {
         setNotes((current) => current.filter((note) => note.id !== id));
+        if (!compare && id !== deviceBase.current.id && recoverMissingNote(id)) return;
         if (linkedSource) {
           setUnavailableLinkNotice(
             "This source note is unavailable. It may have been deleted or belongs to another account.",
@@ -663,6 +757,7 @@ export function NotesWorkspace({
       !draft ||
       !valid ||
       !online ||
+      (loadState !== "ready" && bootstrapPending.current) ||
       (deviceBase.current.id !== null && !saved) ||
       busyRef.current ||
       writeBlocked ||
@@ -742,6 +837,7 @@ export function NotesWorkspace({
   }, [
     draft,
     online,
+    loadState,
     rememberDraft,
     pendingCreation,
     dirty,
@@ -832,7 +928,12 @@ export function NotesWorkspace({
     setUnavailableSourceTarget(null);
     setUnavailableLinkNotice(null);
     if (selection.kind === "replace") applySnapshot(selection.snapshot, false);
-    else restoreNewDraft(true);
+    else {
+      const stashed = selection.kind === "recover-new" ? readStashedDraft() : null;
+      if (selection.kind === "recover-new" && !stashed) return;
+      deviceDrafts?.reserveNewSlot();
+      openDeviceDraft(stashed ?? null, null);
+    }
     requestAnimationFrame(() => titleRef.current?.focus());
   }
 
@@ -845,6 +946,8 @@ export function NotesWorkspace({
         selection.sourceTarget === undefined)
     )
       return;
+    const request = ++selectionRequest.current;
+    setAfterSave(null);
     if (dirty || pendingCreation !== null) {
       if (
         selection.kind !== "replace" &&
@@ -852,8 +955,9 @@ export function NotesWorkspace({
         rememberDraft()
       ) {
         if (dirty && online && saveState === "idle" && !writeBlocked && deleteFailure === null) {
-          void save().then((result) => {
-            if (result && mounted.current) setAfterSave(selection);
+          void save().then(() => {
+            if (mounted.current && request === selectionRequest.current)
+              setAfterSave({ selection, request });
           });
         } else select(selection);
       } else setPending(selection);
@@ -866,17 +970,28 @@ export function NotesWorkspace({
     selectNoteRef.current = (noteId) => requestSelection({ kind: "read", id: noteId });
   });
 
-  const completeSelection = useEffectEvent((selection: Selection) => {
-    setAfterSave(null);
-    if (dirty && !rememberDraft()) setPending(selection);
-    else select(selection);
-  });
+  const completeSelection = useEffectEvent(
+    ({ selection, request }: NonNullable<typeof afterSave>) => {
+      if (
+        request !== selectionRequest.current ||
+        busyRef.current ||
+        blocked ||
+        pending ||
+        deleteOpen
+      )
+        return;
+      setAfterSave(null);
+      if (saveState !== "idle" && saveState !== "failed") return;
+      if (dirty && !rememberDraft()) setPending(selection);
+      else select(selection);
+    },
+  );
 
   useEffect(() => {
-    if (!afterSave || busy || blocked) return;
+    if (!afterSave || busy || blocked || pending || deleteOpen) return;
     const frame = requestAnimationFrame(() => completeSelection(afterSave));
     return () => cancelAnimationFrame(frame);
-  }, [afterSave, busy, blocked]);
+  }, [afterSave, busy, blocked, pending, deleteOpen]);
 
   function requestOpenLinkedNote(targetId: string) {
     if (!requestsEnabled || busyRef.current || blocked) return;
@@ -891,11 +1006,7 @@ export function NotesWorkspace({
       requestSelection({ kind: "read", id: owned.id, linkedSource: true });
       return;
     }
-    if (dirty || pendingCreation !== null) {
-      requestSelection({ kind: "read", id: normalizedId, linkedSource: true });
-      return;
-    }
-    void openNote(normalizedId, false, undefined, true);
+    requestSelection({ kind: "read", id: normalizedId, linkedSource: true });
   }
 
   function requestOpenSource(target: SourceTarget) {
@@ -1232,11 +1343,19 @@ export function NotesWorkspace({
             <div>
               <p
                 role="status"
-                className={failed || (status && (!draft || example)) ? "text-sm" : "sr-only"}
+                className={
+                  (
+                    failed
+                      ? unsavedNotice
+                      : status && (!draft || example || recoveryKind === "unavailable")
+                  )
+                    ? "text-sm"
+                    : "sr-only"
+                }
               >
                 {failed ? unsavedNotice : status}
               </p>
-              <p role="alert" className="text-sm">
+              <p role="alert" className={failed ? "text-sm" : "sr-only"}>
                 {failed ? status : null}
               </p>
             </div>
@@ -1268,12 +1387,8 @@ export function NotesWorkspace({
               <Button
                 disabled={busy}
                 onClick={() => {
-                  if (draft) {
-                    void refreshNotes();
-                    return;
-                  }
-                  setLoadState("loading");
-                  setLoadAttempt((value) => value + 1);
+                  if (bootstrapPending.current) retryBootstrap();
+                  else void refreshNotes();
                 }}
               >
                 Retry loading
@@ -1413,6 +1528,14 @@ export function NotesWorkspace({
                   selectedId={saved?.note.id}
                   disabled={busy || blocked}
                   blocked={blocked}
+                  onRecoverDraft={
+                    hasStashedDraft
+                      ? () => {
+                          requestSelection({ kind: "recover-new" });
+                          if (!desktop || navCollapsed) setNavigatorView(null);
+                        }
+                      : undefined
+                  }
                   onSelect={(id) => {
                     selectNote(id);
                     if (!desktop || navCollapsed) setNavigatorView(null);

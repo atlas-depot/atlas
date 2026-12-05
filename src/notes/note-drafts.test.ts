@@ -76,6 +76,36 @@ describe("local note drafts", () => {
     expect(drafts.read(null)?.record.input).toEqual(input);
   });
 
+  it("replaces invalid JSON in its own slot with a valid working copy", () => {
+    const device = fakeStorage();
+    const drafts = createNoteDraftStorage("alice", "first", () => device);
+    const record = { input, etag: '"v1"', creation: null };
+    expect(drafts.write(noteId, record)).toBe(true);
+    const slot = device.key(0);
+    if (!slot) throw new Error("Expected a slot");
+    device.setItem(slot, "{");
+    expect(drafts.read(noteId)).toBeNull();
+    expect(drafts.write(noteId, record)).toBe(true);
+    expect(drafts.read(noteId)?.record).toMatchObject(record);
+  });
+
+  it("retires the old slot after transfer and preserves a copy rewritten in place", () => {
+    const device = fakeStorage();
+    const initial = createNoteDraftStorage("alice", "first", () => device);
+    const reopened = createNoteDraftStorage("alice", "second", () => device);
+    const record = { input, etag: '"v1"', creation: null };
+    initial.write(noteId, record);
+    const previous = reopened.read(noteId);
+    if (!previous) throw new Error("Expected a recovered copy");
+    reopened.write(noteId, record);
+    reopened.retire(previous, { target: noteId });
+    expect(device.length).toBe(1);
+    const active = reopened.read(noteId);
+    if (!active) throw new Error("Expected the current copy");
+    reopened.retire(active, { target: noteId });
+    expect(reopened.read(noteId)?.record).toMatchObject(record);
+  });
+
   it("reports failed browser storage so navigation can retain its discard safeguard", () => {
     const denied = createNoteDraftStorage("alice", "first", () => {
       throw new Error("Storage denied");

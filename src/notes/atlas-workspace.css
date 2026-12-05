@@ -75,7 +75,6 @@
   max-width: calc(100% - var(--atlas-chat-width) - var(--atlas-nav-width) - 32px);
 }
 
-.atlas-notes-shell > .workspace-header .workspace-save-status p:empty,
 .atlas-notes-shell .workspace-save-controls > div:empty {
   display: none;
 }

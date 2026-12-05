@@ -26,6 +26,16 @@ export type RecoveredNoteDraft = {
   record: RecordDraft;
 };
 
+function parseDraft(content: string): RecordDraft | undefined {
+  try {
+    const result = draftSchema.safeParse(JSON.parse(content));
+    return result.success ? result.data : undefined;
+  } catch {
+    // A corrupted slot cannot be recovered, but it can still be replaced.
+    return undefined;
+  }
+}
+
 /** One local slot per editor and note keeps two tabs' working copies independent. */
 export function createNoteDraftStorage(
   ownerId: string,
@@ -41,7 +51,7 @@ export function createNoteDraftStorage(
       // A recovered replacement can coexist with a different new note started offline.
       newSlot = crypto.randomUUID();
     },
-    read(target: Target): RecoveredNoteDraft | null {
+    read(target: Target, { skipOwned = false } = {}): RecoveredNoteDraft | null {
       try {
         const storage = access();
         let newest: RecoveredNoteDraft | null = null;
@@ -50,15 +60,12 @@ export function createNoteDraftStorage(
           if (!key?.startsWith(prefix(target))) continue;
           const content = storage.getItem(key);
           if (content === null) continue;
-          let record: RecordDraft | undefined;
-          try {
-            const result = draftSchema.safeParse(JSON.parse(content));
-            if (result.success) record = result.data;
-          } catch {
-            // A malformed entry must not prevent recovery of another copy.
-          }
+          const record = parseDraft(content);
           if (!record || (target ? !record.etag || record.creation : record.etag)) continue;
-          if (key === keyFor(target)) return { key, content, record };
+          if (key === keyFor(target)) {
+            if (!skipOwned) return { key, content, record };
+            continue;
+          }
           if (!newest || record.touched > newest.record.touched) newest = { key, content, record };
         }
         return newest;
@@ -73,13 +80,10 @@ export function createNoteDraftStorage(
         const key = keyFor(target);
         const prior = storage.getItem(key);
         const next: RecordDraft = { ...draft, touched: Date.now() };
-        if (prior) {
-          const existing = draftSchema.safeParse(JSON.parse(prior));
-          if (existing.success) {
-            // Effect re-runs for request status alone should not reorder drafts.
-            if (prior === JSON.stringify({ ...next, touched: existing.data.touched })) return true;
-          }
-        }
+        const existing = prior ? parseDraft(prior) : undefined;
+        // Effect re-runs for request status alone should not reorder drafts.
+        if (existing && prior === JSON.stringify({ ...next, touched: existing.touched }))
+          return true;
         storage.setItem(key, JSON.stringify(next));
         return true;
       } catch {
@@ -93,8 +97,9 @@ export function createNoteDraftStorage(
         // Writes remain usable when local persistence is unavailable.
       }
     },
-    retire(draft: RecoveredNoteDraft) {
-      if (!draft.key.startsWith(scope)) return;
+    retire(draft: RecoveredNoteDraft, replacement?: { target: Target }) {
+      if (!draft.key.startsWith(scope) || (replacement && draft.key === keyFor(replacement.target)))
+        return;
       try {
         const storage = access();
         // Recovered copies may still belong to another live tab.
