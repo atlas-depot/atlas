@@ -289,7 +289,6 @@ export function NotesWorkspace({
 
   const bootstrapPending = useRef(true);
   const displayedBootstrapDraft = useRef(false);
-  const draftCanReload = useRef(true);
 
   const busyRef = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -437,6 +436,17 @@ export function NotesWorkspace({
     [deviceDrafts, openDeviceDraft],
   );
 
+  const attachSnapshot = useCallback((snapshot: NoteSnapshot) => {
+    setNotes((current) => {
+      const summary = toSummary(snapshot.note);
+      return current.some((note) => note.id === summary.id)
+        ? current.map((note) => (note.id === summary.id ? summary : note))
+        : [summary, ...current];
+    });
+    setSaved(snapshot);
+    replaceNotePath(snapshot.note.id);
+  }, []);
+
   const applySnapshot = useCallback(
     (snapshot: NoteSnapshot, recover = true) => {
       const serverDraft = {
@@ -456,18 +466,11 @@ export function NotesWorkspace({
       setEditorMode("loading");
       setEditorValid(true);
       setDraft(restore ? local.record.input : serverDraft);
-      setNotes((current) => {
-        const summary = toSummary(snapshot.note);
-        return current.some((note) => note.id === summary.id)
-          ? current.map((note) => (note.id === summary.id ? summary : note))
-          : [summary, ...current];
-      });
-      setSaved(snapshot);
-      replaceNotePath(snapshot.note.id);
+      attachSnapshot(snapshot);
       resetSelectionState();
       if (restore && local.record.etag !== snapshot.etag) setSaveState("conflict");
     },
-    [deviceDrafts, resetSelectionState],
+    [deviceDrafts, resetSelectionState, attachSnapshot],
   );
 
   useEffect(() => {
@@ -520,13 +523,14 @@ export function NotesWorkspace({
       try {
         const snapshot = await store.read(id);
         if (active) {
-          if (displayedBootstrapDraft.current && !draftCanReload.current) {
-            setLoadState("failed");
-            return;
-          }
+          const keepMountedDraft = displayedBootstrapDraft.current && deviceBase.current.id === id;
           bootstrapPending.current = false;
           displayedBootstrapDraft.current = false;
-          applySnapshot(snapshot);
+          if (keepMountedDraft) {
+            // Reconcile the server revision without replacing edits held only in the editor.
+            attachSnapshot(snapshot);
+            setSaveState(deviceBase.current.etag === snapshot.etag ? "idle" : "conflict");
+          } else applySnapshot(snapshot);
         }
       } catch (error) {
         if (active) {
@@ -536,6 +540,7 @@ export function NotesWorkspace({
             setLoadState("failed");
             return;
           }
+          const keepMountedDraft = displayedBootstrapDraft.current && deviceBase.current.id === id;
           bootstrapPending.current = false;
           displayedBootstrapDraft.current = false;
           if (kind === "missing") {
@@ -545,7 +550,8 @@ export function NotesWorkspace({
                 : current,
             );
             if (requestedId) {
-              if (!recoverMissingNote(id)) {
+              if (keepMountedDraft) setSaveState("missing");
+              else if (!recoverMissingNote(id)) {
                 setUnavailableLinkNotice(
                   "This source note is unavailable. It may have been deleted or belongs to another account.",
                 );
@@ -569,6 +575,7 @@ export function NotesWorkspace({
     store,
     loadAttempt,
     applySnapshot,
+    attachSnapshot,
     clearPrivateCache,
     deviceDrafts,
     openDeviceDraft,
@@ -598,7 +605,6 @@ export function NotesWorkspace({
     if (!deviceDrafts || !draft) return;
     const needsLocalCopy = dirty || pendingCreation !== null;
     const stored = needsLocalCopy && rememberDraft();
-    draftCanReload.current = !needsLocalCopy || stored;
     if (!needsLocalCopy) deviceDrafts.clear(deviceBase.current.id);
     if (!needsLocalCopy || stored) {
       if (rehomedCreation.current) {
@@ -643,7 +649,7 @@ export function NotesWorkspace({
   }, [deviceDrafts, draftOnDevice, editorKey, readStashedDraft, saved?.note.id]);
 
   const retryBootstrap = useCallback(() => {
-    if (!requestsEnabled || !draftCanReload.current) return;
+    if (!requestsEnabled) return;
     setLoadState("loading");
     setLoadAttempt((attempt) => attempt + 1);
   }, [requestsEnabled]);

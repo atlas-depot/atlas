@@ -645,6 +645,95 @@ test.describe("autosave and device recovery", () => {
     await expect(page.getByRole("alert")).toBeEmpty();
   });
 
+  for (const revision of ["matching", "changed", "missing"]) {
+    test(`preserves edits held only in the editor after bootstrap retry (${revision} server revision)`, async ({
+      page,
+    }) => {
+      await page.addInitScript(`
+        Object.defineProperty(navigator, "onLine", {
+          get: () => sessionStorage.getItem("atlas-test-offline") !== "yes",
+        });
+        const originalSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+          if (key.startsWith("atlas.notes-draft.") &&
+            sessionStorage.getItem("atlas-test-block-draft-writes") === "yes") {
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+          }
+          originalSetItem.call(this, key, value);
+        };
+      `);
+      let listUnavailable = false;
+      let recoveredService = false;
+      let note: Note = serverNote;
+      const writes: string[] = [];
+      await page.route("**/api/notes", (route) =>
+        listUnavailable
+          ? route.fulfill({
+              status: 503,
+              json: { error: { code: "UNAVAILABLE", message: "Try later" } },
+            })
+          : route.fulfill({
+              json: { notes: recoveredService && revision === "missing" ? [] : [toListRow(note)] },
+            }),
+      );
+      await page.route(`**/api/notes/${firstId}`, (route) => {
+        if (route.request().method() === "PUT") {
+          writes.push(route.request().headers()["if-match"]);
+          note = { ...note, ...updateNoteSchema.parse(route.request().postDataJSON()) };
+        } else if (recoveredService && revision === "missing") {
+          return route.fulfill({
+            status: 404,
+            json: { error: { code: "NOT_FOUND", message: "Removed" } },
+          });
+        }
+        return route.fulfill({
+          json: note,
+          headers: { ETag: revision === "changed" && recoveredService ? '"v2"' : '"v1"' },
+        });
+      });
+      await page.goto("/");
+      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      await expectEditorContent(editor, "Original text");
+      await setDeviceOffline(page, true);
+      await editor.fill("Copy on the device");
+      listUnavailable = true;
+      await page.reload();
+      await expectEditorContent(editor, "Copy on the device");
+      await page.evaluate('sessionStorage.setItem("atlas-test-block-draft-writes", "yes")');
+      await editor.fill("Latest text held only in the editor");
+      await expect(page.getByText("Offline · Keep this tab open", { exact: true })).toBeVisible();
+
+      listUnavailable = false;
+      recoveredService = true;
+      if (revision === "changed") {
+        note = { ...note, content: "A newer server copy" };
+        await setDeviceOffline(page, false);
+        await expect(page.getByRole("alert")).toContainText("changed on the server");
+        await page.getByRole("button", { name: "Compare latest", exact: true }).click();
+        await expect(page.getByText("A newer server copy", { exact: true })).toBeVisible();
+        await page.keyboard.press("ControlOrMeta+s");
+        expect(writes).toHaveLength(0);
+      } else {
+        await page.getByRole("button", { name: "Retry loading", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Retry loading", exact: true })).toHaveCount(
+          0,
+        );
+        await setDeviceOffline(page, false);
+        if (revision === "missing") {
+          await expect(page.getByRole("alert")).toContainText("no longer available");
+          await expect(
+            page.getByRole("button", { name: "Keep as new note", exact: true }),
+          ).toBeVisible();
+          expect(writes).toHaveLength(0);
+        } else {
+          await expect.poll(() => writes).toEqual(['"v1"']);
+          expect(note.content).toEqual(paragraphDocument("Latest text held only in the editor"));
+        }
+      }
+      await expectEditorContent(editor, "Latest text held only in the editor");
+    });
+  }
+
   test("starts a fresh note offline and recovers each stashed draft once", async ({ page }) => {
     await page.addInitScript(`
       Object.defineProperty(navigator, "onLine", {
