@@ -188,7 +188,7 @@ export function OrganizeWorkspace({
     ]);
   }
 
-  async function start(activeInstruction = instruction, retryOf?: Run) {
+  async function start(activeInstruction: string, retryOf?: Run) {
     if (startingRef.current || !enabled || !loaded || !canStart) return;
     const scope = retryOf?.runId ?? "note";
     if (activeInstruction.length > MAX_INPUT_LENGTH) {
@@ -369,11 +369,13 @@ export function OrganizeWorkspace({
     source &&
     (runs.some((run) => run.noteId === source.note.id) ||
       drafts.some((draft) => draft.source?.noteId === source.note.id));
-  const instructionTooLong = instruction.length > MAX_INPUT_LENGTH;
+  const activeInstruction = instructionOpen ? instruction : "";
+  const instructionTooLong = activeInstruction.length > MAX_INPUT_LENGTH;
   const requestTooLong = requestText.length > MAX_INPUT_LENGTH;
   const requestSubmittable = requestText.trim().length > 0 && !requestTooLong;
   const generationUnavailable = !enabled || !loaded || starting;
   const noteGenerationUnavailable = generationUnavailable || !canStart || !!selectedPending;
+  const reviewingDraft = drafts.length > 0;
 
   return (
     <section
@@ -381,13 +383,13 @@ export function OrganizeWorkspace({
       aria-label="Organize notes"
       hidden={mode === "plain"}
     >
-      {drafts.length === 0 && (
+      {!reviewingDraft && (
         <div className="organize-toolbar">
           <div className="organize-generate-actions">
             <Button
               size="sm"
               disabled={noteGenerationUnavailable || instructionTooLong}
-              onClick={() => void start()}
+              onClick={() => void start(activeInstruction)}
             >
               {startingInput === "note" ? "Starting..." : "Generate draft"}
             </Button>
@@ -439,7 +441,7 @@ export function OrganizeWorkspace({
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !instructionTooLong) {
                   event.preventDefault();
-                  void start();
+                  void start(activeInstruction);
                 }
               }}
             />
@@ -454,7 +456,7 @@ export function OrganizeWorkspace({
         id="organize-request-composer"
         className="organize-request-form space-y-2"
         aria-label="Draft from request"
-        hidden={!requestComposerOpen}
+        hidden={!requestComposerOpen || reviewingDraft}
         onSubmit={(event) => {
           event.preventDefault();
           void startRequest();
@@ -493,7 +495,7 @@ export function OrganizeWorkspace({
         </div>
       </form>
 
-      {recoverableRequests.length > 0 && (
+      {!reviewingDraft && recoverableRequests.length > 0 && (
         <section
           aria-label="Recoverable failed requests"
           className="organize-recoverable-banner space-y-2"
@@ -531,7 +533,7 @@ export function OrganizeWorkspace({
         </section>
       )}
 
-      {recoveryListFailed && (
+      {!reviewingDraft && recoveryListFailed && (
         <div>
           <p role="alert">Could not load failed requests.</p>
           <Button

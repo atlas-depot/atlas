@@ -1418,6 +1418,39 @@ test("retrying a failed standalone run uses its original input and preserves the
   await expect(input).toHaveValue(unrelated);
 });
 
+test("note generation ignores a collapsed instruction and tucks away the request composer during review", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto("/");
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
+  const instruction = page.getByRole("textbox", { name: "Organize instruction (optional)" });
+  await instruction.fill("An instruction that must stay unused.");
+  await page.getByRole("button", { name: "Hide instruction", exact: true }).click();
+
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const request = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await request.fill("Unsubmitted request text");
+  const start = page.waitForRequest(
+    (candidate) =>
+      candidate.method() === "POST" &&
+      /\/api\/(?:organize-runs|notes\/[^/]+\/organize)$/.test(new URL(candidate.url()).pathname),
+  );
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
+  expect(new URL((await start).url()).pathname).toBe(`/api/notes/${sourceId}/organize`);
+  await expect(panel(page)).toBeVisible();
+  await expect(request).toBeHidden();
+  expect(state.starts).toHaveLength(1);
+
+  await panel(page).getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page.getByRole("button", { name: "Discard permanently", exact: true }).click();
+  await expect(request).toBeVisible();
+  await expect(request).toHaveValue("Unsubmitted request text");
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
+  await expect(instruction).toHaveValue("An instruction that must stay unused.");
+});
+
 test("a failed note run reopened without its instruction offers dismissal instead of retry", async ({
   page,
 }) => {
