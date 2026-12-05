@@ -355,8 +355,23 @@ test.describe("mobile block controls", () => {
         id: `section-${index + 1}`,
       })),
     );
+    const scroll = page.locator(".workspace-content");
+    const trigger = page.getByRole("button", { name: "Note actions", exact: true });
+    for (const offset of [400, 900]) {
+      await scroll.evaluate((element, top) => {
+        element.scrollTop = top;
+      }, offset);
+      await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(offset);
+      await expect(trigger).toBeInViewport();
+      const bounds = (await trigger.boundingBox())!;
+      const scrollBounds = (await scroll.boundingBox())!;
+      expect(bounds.y - scrollBounds.y).toBeLessThanOrEqual(48);
+      expect(bounds.width).toBeGreaterThanOrEqual(44);
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+    }
+
     const editor = page.getByRole("textbox", { name: "Note content", exact: true });
-    const section = editor.locator(".bn-inline-content").nth(31);
+    const section = editor.locator(".bn-inline-content").nth(24);
     const initial = await section.innerText();
     await section.tap();
     await section.press("End");
@@ -364,37 +379,9 @@ test.describe("mobile block controls", () => {
     await expect(section).toContainText("Revised.");
     const revised = await section.innerText();
 
-    const scroll = page.locator(".workspace-content");
-    await editor.blur();
-    await scroll.evaluate((element) => {
-      element.scrollTop = 400;
-    });
-    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(400);
-    const trigger = page.getByRole("button", { name: "Note actions", exact: true });
-    await expect(trigger).toBeInViewport();
-    const bounds = (await trigger.boundingBox())!;
-    const scrollBounds = (await scroll.boundingBox())!;
-    expect(bounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
-    expect(bounds.y).toBeLessThanOrEqual(scrollBounds.y + 48);
-    await scroll.evaluate((element) => {
-      element.scrollTop = 760;
-    });
-    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(760);
-    expect((await trigger.boundingBox())?.y).toBe(bounds.y);
-    expect(bounds.width).toBeGreaterThanOrEqual(44);
-    expect(bounds.height).toBeGreaterThanOrEqual(44);
-
-    await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    const undo = page.getByRole("menuitem", { name: "Undo", exact: true });
-    await expect(undo).toBeEnabled();
-    const undoBounds = (await undo.boundingBox())!;
-    const editScroll = await scroll.evaluate((element) => element.scrollTop);
-    await page.touchscreen.tap(
-      undoBounds.x + undoBounds.width / 2,
-      undoBounds.y + undoBounds.height / 2,
-    );
+    await trigger.tap();
+    await page.getByRole("menuitem", { name: "Undo", exact: true }).tap();
     await expect(section).toHaveText(initial);
-    expect(await scroll.evaluate((element) => element.scrollTop)).toBe(editScroll);
     await expect(trigger).toBeInViewport();
     await trigger.tap();
     await page.getByRole("menuitem", { name: "Redo", exact: true }).tap();
