@@ -14,6 +14,8 @@ import {
 } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
+import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -1320,18 +1322,24 @@ export function NotesWorkspace({
       <Button
         type="button"
         variant="ghost"
+        aria-label="My notes"
         aria-pressed={noteMode === "plain"}
+        title="My notes"
         onClick={() => setNoteMode("plain")}
       >
-        My notes
+        <TextAlignLeftIcon aria-hidden="true" />
+        {noteMode === "plain" && <span>My notes</span>}
       </Button>
       <Button
         type="button"
         variant="ghost"
+        aria-label="Enhanced"
         aria-pressed={noteMode === "enhanced"}
+        title="Enhanced"
         onClick={() => setNoteMode("enhanced")}
       >
-        Enhanced
+        <SparkleIcon aria-hidden="true" />
+        {noteMode === "enhanced" && <span>Enhanced</span>}
       </Button>
     </div>
   );

@@ -305,18 +305,26 @@
 
 .atlas-note-modes {
   display: flex;
-  width: fit-content;
+  width: 154px;
   gap: 3px;
 }
 
 .atlas-note-modes button {
+  flex: 0 0 44px;
+  justify-content: flex-start;
+  gap: 6px;
   border-radius: 6px;
   color: var(--muted-foreground);
   font-size: 12px;
-  padding-inline: 9px;
+  padding-inline: 13px;
+}
+
+.atlas-note-modes button:last-child {
+  flex-direction: row-reverse;
 }
 
 .atlas-note-modes [aria-pressed="true"] {
+  flex: 1;
   background: var(--atlas-selected);
   color: var(--foreground);
 }
