@@ -323,28 +323,6 @@ function RichDocumentEditor({
         onOpenNoteLink(linkedNoteId);
       }}
     >
-      <div className="editor-history" aria-label="Editing history">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Undo"
-          title="Undo (Ctrl/Cmd+Z)"
-          disabled={disabled}
-          onClick={() => editor.undo()}
-        >
-          <ArrowUUpLeftIcon size={18} aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Redo"
-          title="Redo (Ctrl/Cmd+Shift+Z)"
-          disabled={disabled}
-          onClick={() => editor.redo()}
-        >
-          <ArrowUUpRightIcon size={18} aria-hidden="true" />
-        </Button>
-      </div>
       <BlockNoteView
         editor={editor}
         shadCNComponents={atlasShadcnComponents}
@@ -381,6 +359,28 @@ function RichDocumentEditor({
       >
         <AtlasEditorControls onOpenNoteLink={onOpenNoteLink} />
       </BlockNoteView>
+      <div className="editor-history" aria-label="Editing history">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Undo"
+          title="Undo (Ctrl/Cmd+Z)"
+          disabled={disabled}
+          onClick={() => editor.undo()}
+        >
+          <ArrowUUpLeftIcon size={18} aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Redo"
+          title="Redo (Ctrl/Cmd+Shift+Z)"
+          disabled={disabled}
+          onClick={() => editor.redo()}
+        >
+          <ArrowUUpRightIcon size={18} aria-hidden="true" />
+        </Button>
+      </div>
     </section>
   );
 }

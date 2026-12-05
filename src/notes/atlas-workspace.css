@@ -383,6 +383,10 @@
   line-height: 25px;
 }
 
+.atlas-notes-shell[data-example="false"] .note-editor-plane .rich-note-editor .bn-editor {
+  padding-block-start: 2px;
+}
+
 .atlas-notes-shell
   .rich-note-editor
   .bn-block-content[data-is-only-empty-block="true"][data-is-empty-and-focused="true"]::after {
@@ -621,13 +625,6 @@
   .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
     padding-inline: 0 4px;
     font-size: 16px;
-  }
-
-  @media (max-width: 600px) {
-    .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
-      /* Keep the two 44px block controls on screen beside the active block. */
-      padding-inline-start: 88px;
-    }
   }
 }
 

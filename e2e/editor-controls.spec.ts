@@ -342,58 +342,81 @@ test("table cells stay editable and their controls render at mobile width", asyn
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
 });
 
-for (const width of [375, 320])
-  test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
-    page,
-  }, testInfo) => {
-    await page.setViewportSize({ width, height: 900 });
-    await openDocument(page, [
-      { ...paragraph("A quoted thought"), id: "quote", type: "quote" },
-      code("python", 'print("A small example")'),
-    ]);
-    const quote = page.locator('[data-content-type="quote"]');
-    await quote.hover();
-    const add = page.getByRole("button", { name: "Add block", exact: true });
-    const menu = page.getByRole("button", { name: "Open block menu", exact: true });
-    await expect(menu).toBeVisible();
-    const quoteRect = (await quote.boundingBox())!;
-    const addRect = (await add.boundingBox())!;
-    const menuRect = (await menu.boundingBox())!;
-    for (const rect of [addRect, menuRect]) {
-      expect(rect.width).toBeGreaterThanOrEqual(44);
-      expect(rect.height).toBeGreaterThanOrEqual(44);
-      expect(rect.x).toBeGreaterThanOrEqual(0);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(quoteRect.x);
-    }
-    expect(addRect.x + addRect.width).toBeLessThanOrEqual(menuRect.x);
-    await expect(add.locator("svg")).toHaveCSS("width", "14px");
-    await expect(menu.locator("svg")).toHaveCSS("height", "14px");
-    await page.screenshot({
-      path: testInfo.outputPath(`quote-targets-${width}.png`),
-      fullPage: true,
+test.describe("mobile block controls", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const width of [375, 320])
+    test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openDocument(page, [
+        paragraph("A paragraph aligned with the title"),
+        { ...paragraph("A quoted thought"), id: "quote", type: "quote" },
+        code("python", 'print("A small example")'),
+      ]);
+      const title = await page.getByRole("textbox", { name: "Title", exact: true }).boundingBox();
+      const paragraphText = await page
+        .locator('[data-content-type="paragraph"] .bn-inline-content')
+        .filter({ hasText: "A paragraph aligned with the title" })
+        .boundingBox();
+      expect(Math.abs(paragraphText!.x - title!.x)).toBeLessThanOrEqual(2);
+      const bodyGap = paragraphText!.y - (title!.y + title!.height);
+      expect(bodyGap).toBeGreaterThanOrEqual(0);
+      expect(bodyGap).toBeLessThanOrEqual(32);
+      const quote = page.locator('[data-content-type="quote"]');
+      await quote.tap();
+      const add = page.getByRole("button", { name: "Add block", exact: true });
+      const menu = page.getByRole("button", { name: "Open block menu", exact: true });
+      await expect(menu).toBeVisible();
+      const quoteRect = (await quote.boundingBox())!;
+      const addRect = (await add.boundingBox())!;
+      const menuRect = (await menu.boundingBox())!;
+      for (const rect of [addRect, menuRect]) {
+        expect(rect.width).toBeGreaterThanOrEqual(44);
+        expect(rect.height).toBeGreaterThanOrEqual(44);
+        expect(rect.x).toBeGreaterThanOrEqual(0);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(quoteRect.y + 1);
+      }
+      expect(addRect.x + addRect.width).toBeLessThanOrEqual(menuRect.x);
+      await expect(add.locator("svg")).toHaveCSS("width", "14px");
+      await expect(menu.locator("svg")).toHaveCSS("height", "14px");
+      await page.screenshot({
+        path: testInfo.outputPath(`quote-targets-${width}.png`),
+        fullPage: true,
+      });
+      await menu.tap();
+      await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      const picker = page.getByRole("combobox", { name: "Code language", exact: true });
+      const pickerRect = (await picker.boundingBox())!;
+      expect(pickerRect.height).toBeGreaterThanOrEqual(44);
+      expect(pickerRect.width).toBeGreaterThanOrEqual(44);
+      const codeRect = (await page.locator("code.bn-inline-content").boundingBox())!;
+      expect(codeRect.y).toBeGreaterThanOrEqual(pickerRect.y + pickerRect.height);
+      await picker.click();
+      const search = page.getByRole("combobox", { name: "Search code languages" });
+      await expect(search).toHaveCSS("font-size", "16px");
+      expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await search.fill("sql");
+      const option = page.getByRole("option", { name: "SQL", exact: true });
+      expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const popup = (await page
+        .getByRole("dialog", { name: "Choose code language" })
+        .boundingBox())!;
+      expect(popup.x).toBeGreaterThanOrEqual(0);
+      expect(popup.x + popup.width).toBeLessThanOrEqual(width);
+      expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+      await page.screenshot({
+        path: testInfo.outputPath(`code-picker-${width}.png`),
+        fullPage: true,
+      });
+      await page.keyboard.press("Escape");
+      await quote.tap();
+      await add.tap();
+      await expect(page.getByRole("option", { name: /^Heading 1\b/ })).toBeVisible();
     });
-    const picker = page.getByRole("combobox", { name: "Code language", exact: true });
-    const pickerRect = (await picker.boundingBox())!;
-    expect(pickerRect.height).toBeGreaterThanOrEqual(44);
-    expect(pickerRect.width).toBeGreaterThanOrEqual(44);
-    const codeRect = (await page.locator("code.bn-inline-content").boundingBox())!;
-    expect(codeRect.y).toBeGreaterThanOrEqual(pickerRect.y + pickerRect.height);
-    await picker.click();
-    const search = page.getByRole("combobox", { name: "Search code languages" });
-    await expect(search).toHaveCSS("font-size", "16px");
-    expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await search.fill("sql");
-    const option = page.getByRole("option", { name: "SQL", exact: true });
-    expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    const popup = (await page.getByRole("dialog", { name: "Choose code language" }).boundingBox())!;
-    expect(popup.x).toBeGreaterThanOrEqual(0);
-    expect(popup.x + popup.width).toBeLessThanOrEqual(width);
-    expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
-    await page.screenshot({
-      path: testInfo.outputPath(`code-picker-${width}.png`),
-      fullPage: true,
-    });
-  });
+});
 
 test("dragging selected note text into chat copies it as one undoable edit", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
