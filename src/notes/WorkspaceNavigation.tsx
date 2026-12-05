@@ -102,7 +102,6 @@ export function WorkspaceNavigation({
         type="button"
         variant="outline"
         className="atlas-capture"
-        aria-label="New note"
         aria-keyshortcuts="Meta+K Control+K"
         title="New note (Ctrl/Cmd+K)"
         disabled={newNoteDisabled}

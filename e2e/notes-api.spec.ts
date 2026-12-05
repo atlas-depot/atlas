@@ -32,7 +32,7 @@ function workspaceNav(page: Page) {
 
 async function startNote(page: Page) {
   await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: "New note", exact: true }).click();
+  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
 }
 
 async function createInEditor(page: Page, title: string, content: string) {
