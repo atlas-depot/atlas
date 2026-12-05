@@ -1,9 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { noteSchema, updateNoteSchema } from "../shared/notes.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
 import { serveEmptyOrganizeWork, toListRow } from "./notes-editor.ts";
 
-const noteId = "fa100002-1234-4000-8000-000000000053";
 const python = 'def greet(name):\n    return "Hello " + name\n\nprint(greet("Atlas"))';
 const text = (value: string) => [{ type: "text", text: value, styles: {} }];
 
@@ -11,6 +11,7 @@ async function openDocument(
   page: Page,
   blocks: unknown[] = [{ id: "target", type: "paragraph", props: {}, content: [], children: [] }],
 ) {
+  const noteId = randomUUID();
   let note = noteSchema.parse({
     id: noteId,
     title: "Code paste",
@@ -56,9 +57,9 @@ async function paste(page: Page, source: string) {
 }
 
 async function save(page: Page, state: { writes: () => number }) {
-  const before = state.writes();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.poll(state.writes).toBe(before + 1);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText("Saved");
+  expect(state.writes()).toBeGreaterThan(0);
 }
 
 test.beforeEach(async ({ context }) => {
@@ -211,7 +212,6 @@ test("VS Code clipboard preserves literal code, malformed metadata and selection
             JSON.stringify(block.content) === JSON.stringify(text(source)),
         ),
       ).toBe(true);
-    // Saving moves focus to the button; return to the document before undoing.
     await page.getByRole("textbox", { name: "Note content", exact: true }).focus();
     await page.keyboard.press("ControlOrMeta+z");
     await expect(page.locator(".bn-inline-content")).toHaveText(
@@ -256,7 +256,6 @@ test("invalid VS Code language metadata stays plain and saveable while unknown v
         source,
       );
     }
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
     await save(page, state);
     const saved = state.document().blocks;
     expect(saved).toHaveLength(1);

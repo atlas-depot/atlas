@@ -69,3 +69,11 @@ export async function openNoteDeleteDialog(page: Page) {
   await page.getByRole("button", { name: "Note actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Delete note", exact: true }).click();
 }
+
+/** Read-only note actions remain available when deletion is fenced. */
+export async function expectReadOnlyNoteActions(page: Page) {
+  await page.getByRole("button", { name: "Note actions", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Delete note", exact: true })).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: "Note info", exact: true })).toBeEnabled();
+  await page.keyboard.press("Escape");
+}

@@ -92,8 +92,11 @@ export async function serveReviewScenario(
     const standalone = new URL(route.request().url()).search === "?include=requests";
     return route.fulfill({
       json: {
-        runs: run && (source || standalone) ? [{ runId: run.id, noteId: source?.id ?? null }] : [],
-        drafts: draft && (source || standalone) ? [withoutOriginal(draft)] : [],
+        runs:
+          run && (run.input.kind === "note" || standalone)
+            ? [{ runId: run.id, noteId: run.input.kind === "note" ? run.input.noteId : null }]
+            : [],
+        drafts: draft && (draft.source || standalone) ? [withoutOriginal(draft)] : [],
       },
     });
   });
@@ -111,8 +114,9 @@ export async function serveReviewScenario(
   await page.route(/\/api\/organize-runs\/[a-f\d-]+(?:\/handoff)?$/, (route) => {
     const [, , , id, action] = new URL(route.request().url()).pathname.split("/");
     if (!run || run.id !== id) return notFound(route);
-    const sourceRef = source ? { noteId: source.id, revision: 1, stale: false } : null;
-    const proposal = source
+    const sourceRef =
+      run.input.kind === "note" ? { noteId: run.input.noteId, revision: 1, stale: false } : null;
+    const proposal = sourceRef
       ? {
           title: "Structured planning notes",
           markdown:
@@ -173,8 +177,12 @@ export async function serveReviewScenario(
             updatedAt: generatedAt,
             original: draft.original,
             generation,
-            origin: source
-              ? { sourceNoteId: source.id, sourceRevision: 1, sources: [] }
+            origin: draft.source
+              ? {
+                  sourceNoteId: draft.source.noteId,
+                  sourceRevision: draft.source.revision,
+                  sources: [],
+                }
               : { sourceNoteId: null, sourceRevision: null, sources: [] },
           },
         };

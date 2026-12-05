@@ -1256,7 +1256,11 @@ export function ChatWorkspace({
       <header className="chat-workspace-header">
         {!historyOpen && historyToggle}
         <h2 ref={chatHeadingRef} tabIndex={-1}>
-          {compact && historyOpen ? "Conversations" : activeTitle || "Chat"}
+          {compact && historyOpen
+            ? "Conversations"
+            : presentation === "sidebar"
+              ? "Ask Atlas"
+              : activeTitle || "Chat"}
         </h2>
         <div className="chat-workspace-actions">
           {activeRead && !hidden && !(compact && historyOpen) && (
@@ -1687,7 +1691,7 @@ export function ChatWorkspace({
               onDragOver={allowNoteCopy}
               rows={1}
               maxLength={100_000}
-              placeholder="Message"
+              placeholder={presentation === "sidebar" ? "Ask Atlas…" : "Message"}
               value={unsentMessage}
               disabled={!enabled || sending || creating || deletingId !== null}
               onChange={(event) => setUnsentMessage(event.target.value)}

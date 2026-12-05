@@ -1,0 +1,689 @@
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+#root:has(.atlas-notes-shell) {
+  display: flow-root;
+  min-height: 100dvh;
+  background: light-dark(#e7e7e8, #0a0a0b);
+}
+
+.workspace-shell.atlas-notes-shell {
+  --atlas-nav: light-dark(#fbfbfa, #121214);
+  --atlas-selected: light-dark(#ededed, #28282c);
+  --atlas-link: light-dark(#254ba7, #abbeff);
+  --atlas-paper: light-dark(#fff, #17171a);
+  --atlas-ink: light-dark(#1e1e20, #f1f1f2);
+  --atlas-muted: light-dark(#5d5d62, #ababb2);
+  --atlas-line: light-dark(#ececec, #2a2a2e);
+  --atlas-chat-bubble: light-dark(#eee, #28282c);
+  --atlas-chat-composer: light-dark(#f7f7f7, #1e1e21);
+  --background: var(--atlas-paper);
+  --foreground: var(--atlas-ink);
+  --muted-foreground: var(--atlas-muted);
+  --border: var(--atlas-line);
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --accent: var(--atlas-selected);
+  --accent-foreground: var(--foreground);
+  --atlas-nav-width: 252px;
+  --atlas-chat-width: 352px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  min-height: 0;
+  height: calc(100dvh - 48px);
+  margin: 24px;
+  overflow: clip;
+  border-radius: 22px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 12px 40px #0000001a;
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.atlas-notes-shell[data-nav-collapsed="true"] {
+  --atlas-nav-width: 60px;
+}
+
+.atlas-notes-shell > .workspace-header {
+  position: absolute;
+  z-index: 2;
+  inset: 12px 14px auto auto;
+  min-height: 0;
+  justify-content: flex-end;
+  max-width: calc(100% - var(--atlas-nav-width) - 32px);
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+.atlas-notes-shell > .workspace-header :is(button, a) {
+  pointer-events: auto;
+}
+
+.atlas-notes-shell .workspace-save-controls,
+.atlas-notes-shell .workspace-save-status {
+  justify-content: flex-start;
+  margin-inline-start: 0;
+  text-align: start;
+}
+
+.atlas-notes-shell
+  .workspace-save-controls:not(
+    :has(button, a, :is([role="alert"], [role="status"]):not(.sr-only):not(:empty))
+  ) {
+  position: absolute;
+}
+
+.atlas-notes-shell
+  .workspace-save-controls:has(
+    [role="alert"]:not(:empty),
+    .note-offline-status,
+    [data-save-unavailable]
+  ) {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  padding-block: 8px;
+  background: var(--background);
+}
+
+.atlas-notes-shell[data-chat-view="sidebar"] > .workspace-header {
+  inset-inline-end: calc(var(--atlas-chat-width) + 14px);
+  max-width: calc(100% - var(--atlas-chat-width) - var(--atlas-nav-width) - 32px);
+}
+
+.atlas-notes-shell .workspace-save-controls > div:empty {
+  display: none;
+}
+
+.workspace-shell.atlas-notes-shell .notes-body {
+  flex: 1;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / var(--atlas-nav-width) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.workspace-shell.atlas-notes-shell[data-chat-view="sidebar"] .notes-body {
+  grid-template-columns: var(--atlas-nav-width) minmax(0, 1fr) var(--atlas-chat-width);
+}
+
+.workspace-shell.atlas-notes-shell[data-chat-view="fullscreen"] .notes-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.atlas-navigation {
+  position: relative;
+  z-index: 3;
+  grid-area: 1 / 1;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 12px;
+  border-inline-end: 1px solid var(--border);
+  background: var(--atlas-nav);
+}
+
+.atlas-nav-header,
+.atlas-brand,
+.atlas-nav-item,
+.atlas-capture {
+  display: flex;
+  align-items: center;
+}
+
+.atlas-nav-header {
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 34px;
+}
+
+.atlas-brand {
+  gap: 8px;
+  padding-inline-start: 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.atlas-brand img {
+  flex: none;
+  border-radius: 6px;
+  outline: 1px solid light-dark(transparent, #777575);
+  outline-offset: -1px;
+}
+
+.atlas-brand small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 450;
+}
+
+.atlas-navigation .atlas-capture {
+  justify-content: flex-start;
+  gap: 10px;
+  height: 39px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  box-shadow: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 450;
+}
+
+.atlas-nav-content {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.atlas-navigation .atlas-nav-item {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.atlas-nav-item svg,
+.atlas-capture svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.atlas-navigation .atlas-nav-locked {
+  min-height: 34px;
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+.atlas-nav-item[data-current="true"],
+.atlas-nav-item[aria-expanded="true"]:not([title="Chat"]) {
+  background: var(--atlas-selected);
+  color: var(--foreground);
+}
+
+.atlas-nav-group {
+  padding: 12px 10px 4px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.atlas-navigation[data-collapsed="true"] .atlas-nav-header {
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.atlas-navigation[data-collapsed="true"] .atlas-brand {
+  padding: 0;
+}
+
+.atlas-navigation[data-collapsed="true"]
+  :is(.atlas-brand span, .atlas-brand small, .atlas-nav-item > span, .atlas-capture > span) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.atlas-navigation[data-collapsed="true"]
+  :is(.atlas-nav-group, .atlas-nav-locked, .atlas-nav-footer) {
+  display: none;
+}
+
+.atlas-navigation[data-collapsed="true"] :is(.atlas-nav-item, .atlas-capture) {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.atlas-navigation .atlas-navigator {
+  position: absolute;
+  z-index: 1;
+  inset: 12px auto 12px calc(100% + 8px);
+  width: min(324px, calc(100vw - var(--atlas-nav-width) - 70px));
+  max-height: max-content;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  box-shadow: 0 8px 24px #00000020;
+}
+
+.atlas-navigation .atlas-navigator[hidden],
+.atlas-notes-shell[data-chat-view="fullscreen"] .atlas-navigation {
+  display: none;
+}
+
+.atlas-notes-shell .workspace-content {
+  grid-area: 1 / 2;
+  align-content: start;
+  min-height: 0;
+  overflow: auto;
+  padding: 92px clamp(32px, 7vw, 96px) 48px;
+}
+
+.atlas-notes-shell[data-chat-view="sidebar"] .workspace-content {
+  padding-inline: max(32px, calc((100% - 640px) / 2));
+}
+
+.atlas-notes-shell .workspace-content > * {
+  grid-row: auto;
+  width: 100%;
+  max-width: 724px;
+}
+
+.atlas-notes-shell[data-chat-view="sidebar"] .workspace-content > * {
+  max-width: 640px;
+}
+
+.atlas-notes-shell[data-nav-collapsed="true"][data-chat-view="sidebar"] .workspace-content {
+  padding-inline: max(32px, calc((100% - 708px) / 2));
+}
+
+.atlas-notes-shell[data-nav-collapsed="true"][data-chat-view="sidebar"] .workspace-content > * {
+  max-width: 708px;
+}
+
+.atlas-notes-shell .note-editor-plane .document-title {
+  min-height: 44px;
+  padding-block: 0;
+  color: var(--foreground);
+  font-size: clamp(28px, 3vw, 40px);
+  font-weight: 600;
+  line-height: 1.225;
+  letter-spacing: -0.045em;
+}
+
+.atlas-notes-shell .note-editor-plane .document-title::placeholder {
+  color: var(--muted-foreground);
+}
+
+.atlas-edited {
+  align-self: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.atlas-note-modes {
+  --mode-outline: color-mix(in srgb, var(--muted-foreground) 20%, var(--border));
+  display: flex;
+  width: 154px;
+  border-radius: 999px;
+  background: var(--atlas-nav);
+  box-shadow: inset 0 0 0 1px var(--mode-outline);
+}
+
+.atlas-note-modes button {
+  flex: 0 0 44px;
+  justify-content: flex-start;
+  gap: 6px;
+  border-radius: inherit;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  padding-inline: 13px;
+}
+
+.atlas-note-modes button:last-child {
+  flex-direction: row-reverse;
+}
+
+.atlas-note-modes [aria-pressed="true"] {
+  flex: 1;
+  background: light-dark(var(--background), var(--atlas-selected));
+  box-shadow: inset 0 0 0 1px var(--mode-outline);
+  color: var(--foreground);
+}
+
+.atlas-notes-shell[data-note-mode="enhanced"]:has(.ai-draft-panel:not([hidden]))
+  > .workspace-header
+  .atlas-edited,
+.atlas-notes-shell[data-note-mode="enhanced"]
+  .note-detail:has(.ai-draft-panel:not([hidden]))
+  :is(
+    .atlas-edited,
+    .atlas-original-actions,
+    .atlas-original-heading,
+    .atlas-original-editor,
+    .atlas-original-preview
+  ) {
+  display: none;
+}
+
+.atlas-notes-shell .note-actions-anchor {
+  position: sticky;
+  /* Stay above BlockNote's floating formatting toolbar (40). */
+  z-index: 45;
+  inset-block-start: 8px;
+  height: 0;
+  margin-block: 0;
+}
+
+.atlas-notes-shell .note-actions-anchor > button {
+  position: absolute;
+  inset: 0 0 auto auto;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.atlas-notes-shell .note-actions-anchor > button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.atlas-notes-shell .note-actions-anchor > button:is(:hover, [aria-expanded="true"]) {
+  background: var(--accent);
+}
+
+.atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
+  min-height: 26rem;
+  padding-block: 2px 32px;
+  padding-inline: 0;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 25px;
+}
+
+.atlas-notes-shell[data-example="false"] .note-editor-plane .rich-note-editor .bn-editor {
+  padding-block-start: 2px;
+}
+
+.atlas-notes-shell
+  .rich-note-editor
+  .bn-block-content[data-is-only-empty-block="true"][data-is-empty-and-focused="true"]::after {
+  color: var(--muted-foreground);
+}
+
+.atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor h2 {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.028em;
+}
+
+.atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor blockquote {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-style: italic;
+  line-height: 23px;
+}
+
+.atlas-notes-shell .chat-workspace {
+  --chat-bg: var(--background);
+  --chat-rail: var(--atlas-nav);
+  --chat-surface: var(--atlas-chat-bubble);
+  --chat-ink: var(--atlas-ink);
+  --chat-muted: var(--atlas-muted);
+  --chat-line: var(--atlas-line);
+  --chat-hover: var(--atlas-selected);
+  --chat-button: light-dark(#242220, #f2f2f3);
+  --chat-on-button: light-dark(#fff, #17171a);
+  --background: var(--atlas-paper);
+}
+
+.atlas-notes-shell .chat-workspace-header {
+  min-height: 66px;
+  padding-inline: 17px;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-transcript-body {
+  gap: 18px;
+  padding-block: 20px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-message-list {
+  gap: 18px;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-message-item.is-user {
+  max-width: min(260px, 92%);
+  padding: 10px 12px;
+  border-radius: 10px 10px 3px 10px;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form {
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--atlas-chat-composer);
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-input {
+  font-size: 13px;
+}
+
+.atlas-notes-shell .chat-workspace .chat-send {
+  border-radius: 7px;
+  background: var(--chat-button);
+  color: var(--chat-on-button);
+}
+
+.atlas-notes-shell .chat-workspace .chat-citation-marker {
+  color: var(--atlas-link);
+}
+
+@media (min-width: 1024px) {
+  .atlas-notes-shell:not([data-example="true"]) .atlas-navigation button {
+    min-height: 34px;
+  }
+
+  .atlas-notes-shell:not([data-example="true"]) .atlas-navigation button[aria-label$="navigation"] {
+    min-width: 32px;
+    height: 32px;
+  }
+
+  .atlas-notes-shell .atlas-note-modes button {
+    min-height: 28px;
+    height: 28px;
+  }
+
+  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form {
+    --chat-action-size: 39px;
+    margin-bottom: 17px;
+  }
+
+  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form button {
+    min-height: var(--chat-action-size);
+    min-width: var(--chat-action-size);
+  }
+
+  .atlas-notes-shell
+    .chat-workspace[data-chat-presentation="sidebar"]
+    .chat-send:not(:has(.chat-send-label)) {
+    position: relative;
+    background: transparent;
+  }
+
+  .atlas-notes-shell
+    .chat-workspace[data-chat-presentation="sidebar"]
+    .chat-send:not(:has(.chat-send-label))::before {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--chat-button);
+    transform: translate(-50%, -50%);
+  }
+
+  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-send > svg {
+    position: relative;
+  }
+}
+
+@media (max-width: 1023px) {
+  .workspace-shell.atlas-notes-shell {
+    --atlas-nav-width: 0px;
+    height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .workspace-shell.atlas-notes-shell .notes-body {
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  .workspace-shell.atlas-notes-shell[data-chat-view="fullscreen"] .notes-body {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  .atlas-notes-shell .atlas-navigation {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    min-height: 58px;
+    padding: 7px 62px 7px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .atlas-notes-shell .atlas-navigation .atlas-nav-header {
+    flex-direction: row;
+  }
+
+  .atlas-notes-shell .atlas-nav-content {
+    display: flex;
+    flex: initial;
+    overflow: visible;
+  }
+
+  .atlas-notes-shell .atlas-navigation :is(.atlas-nav-group, .atlas-nav-locked, .atlas-nav-footer) {
+    display: none;
+  }
+
+  .atlas-notes-shell .atlas-navigation :is(.atlas-nav-item, .atlas-capture) {
+    width: 44px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .atlas-notes-shell
+    .atlas-navigation
+    :is(.atlas-brand small, .atlas-nav-item > span, .atlas-capture > span) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .atlas-notes-shell .atlas-navigation .atlas-navigator {
+    inset: calc(100% + 7px) 10px auto;
+    width: auto;
+    max-height: 65dvh;
+  }
+
+  .atlas-notes-shell > .workspace-header {
+    z-index: 4;
+    inset: 62px 12px auto;
+    max-width: none;
+  }
+
+  .atlas-notes-shell > .workspace-header > button:last-child {
+    position: absolute;
+    top: -55px;
+    right: 0;
+  }
+
+  .atlas-notes-shell .note-editor-plane {
+    position: relative;
+  }
+
+  .atlas-notes-shell .note-editor-plane > .atlas-edited {
+    position: absolute;
+    inset: 12px 52px auto auto;
+    margin: 0;
+  }
+
+  .atlas-notes-shell .workspace-content {
+    grid-area: 2 / 1;
+    padding: 31px 20px 24px;
+  }
+
+  .atlas-notes-shell .workspace-content > * {
+    margin-inline: auto;
+  }
+
+  .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
+    padding-inline: 0 4px;
+    font-size: 16px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .atlas-notes-shell .atlas-navigation[data-collapsed="false"] .atlas-navigator:not([hidden]) {
+    position: static;
+    width: auto;
+    min-height: 110px;
+    max-height: 47%;
+    flex: 0 1 auto;
+    box-shadow: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .atlas-edited span {
+    display: none;
+  }
+}
+
+@media (max-width: 399px) {
+  .atlas-notes-shell .atlas-navigation .atlas-brand span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.atlas-capture kbd {
+  margin-inline-start: auto;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--atlas-selected);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.atlas-navigation[data-collapsed="true"] .atlas-capture kbd {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .atlas-notes-shell .atlas-capture kbd {
+    display: none;
+  }
+}
+
+.atlas-notes-shell[data-example="true"] .note-editor-plane .rich-note-editor .bn-editor {
+  font-size: 16px;
+}
