@@ -15,10 +15,16 @@
   --atlas-nav: light-dark(#fbfbfa, #121214);
   --atlas-selected: light-dark(#ededed, #28282c);
   --atlas-link: light-dark(#254ba7, #abbeff);
-  --background: light-dark(#fff, #17171a);
-  --foreground: light-dark(#1e1e20, #f1f1f2);
-  --muted-foreground: light-dark(#5d5d62, #ababb2);
-  --border: light-dark(#ececec, #2a2a2e);
+  --atlas-paper: light-dark(#fff, #17171a);
+  --atlas-ink: light-dark(#1e1e20, #f1f1f2);
+  --atlas-muted: light-dark(#5d5d62, #ababb2);
+  --atlas-line: light-dark(#ececec, #2a2a2e);
+  --atlas-chat-bubble: light-dark(#eee, #28282c);
+  --atlas-chat-composer: light-dark(#f7f7f7, #1e1e21);
+  --background: var(--atlas-paper);
+  --foreground: var(--atlas-ink);
+  --muted-foreground: var(--atlas-muted);
+  --border: var(--atlas-line);
   --card: var(--background);
   --card-foreground: var(--foreground);
   --accent: var(--atlas-selected);
@@ -72,6 +78,19 @@
     :has(button, a, :is([role="alert"], [role="status"]):not(.sr-only):not(:empty))
   ) {
   position: absolute;
+}
+
+.atlas-notes-shell
+  .workspace-save-controls:has(
+    [role="alert"]:not(:empty),
+    .note-offline-status,
+    [data-save-unavailable]
+  ) {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  padding-block: 8px;
+  background: var(--background);
 }
 
 .atlas-notes-shell[data-chat-view="sidebar"] > .workspace-header {
@@ -391,15 +410,6 @@
   --chat-button: light-dark(#242220, #f2f2f3);
   --chat-on-button: light-dark(#fff, #17171a);
   --background: var(--atlas-paper);
-}
-
-.atlas-notes-shell {
-  --atlas-paper: light-dark(#fff, #17171a);
-  --atlas-ink: light-dark(#1e1e20, #f1f1f2);
-  --atlas-muted: light-dark(#5d5d62, #ababb2);
-  --atlas-line: light-dark(#ececec, #2a2a2e);
-  --atlas-chat-bubble: light-dark(#eee, #28282c);
-  --atlas-chat-composer: light-dark(#f7f7f7, #1e1e21);
 }
 
 .atlas-notes-shell .chat-workspace-header {

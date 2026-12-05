@@ -443,6 +443,27 @@ test.describe("saving and conflicts", () => {
     await expect(page.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
   });
 
+  test("an autosave failure stays visible near the end of a long note", async ({ page }) => {
+    const paragraphs = Array.from({ length: 44 }, (_, i) => `Paragraph ${i + 1}`);
+    await serveNotes(page, [[{ ...serverNote, content: paragraphs.join("\n\n") }, '"v1"']]);
+    await page.route(`**/api/notes/${firstId}`, (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 503,
+            json: { error: { code: "UNAVAILABLE", message: "Try again" } },
+          })
+        : route.fallback(),
+    );
+    await page.goto("/");
+    const scroll = page.locator(".workspace-content");
+    await page.getByText("Paragraph 44", { exact: true }).click();
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" edited");
+    await expect(page.getByRole("alert").filter({ hasText: "Save failed" })).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Retry save", exact: true })).toBeInViewport();
+  });
+
   test("unsupported text stays recoverable on mobile while normal Unicode can be saved", async ({
     page,
   }, testInfo) => {
@@ -572,8 +593,14 @@ test.describe("autosave and device recovery", () => {
       const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
       await expectEditorContent(editor, "Original text");
       const notes = await openNotesList(page);
+      const time = new Date();
+      await page.clock.install({ time });
+      await page.clock.pauseAt(new Date(time.getTime() + 1_000));
       await page.getByRole("textbox", { name: "Title", exact: true }).fill("Edit before switching");
+      expect(writes).toBe(0);
       await notes.getByRole("button", { name: "Other note", exact: true }).click();
+      await expect.poll(() => writes).toBe(1);
+      await page.clock.resume();
       await expectEditorContent(editor, "Other text");
       expect(writes).toBe(1);
       if (rejectsWrite) {
@@ -750,6 +777,133 @@ test.describe("autosave and device recovery", () => {
     });
   }
 
+  test("uses one capture key when a second tab recovers and edits the same offline capture", async ({
+    page,
+    context,
+  }) => {
+    await context.addInitScript(`
+      Object.defineProperty(navigator, "onLine", {
+        get: () => sessionStorage.getItem("atlas-test-capture-online") === "yes",
+      });
+    `);
+    const keys: string[] = [];
+    let created: { note: Note; input: CreateNote; key: string } | undefined;
+    await context.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: browserUser } }),
+    );
+    await context.route("**/api/notes", (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { notes: created ? [toListRow(created.note)] : [] } });
+      const key = route.request().headers()["idempotency-key"];
+      const input = createNoteSchema.parse(route.request().postDataJSON());
+      keys.push(key);
+      if (!created) created = { note: { ...serverNote, ...input }, input, key };
+      if (created.key !== key)
+        return route.fulfill({
+          status: 201,
+          json: { ...serverNote, ...input, id: secondId },
+          headers: { ETag: '"duplicate"' },
+        });
+      if (JSON.stringify(created.input) !== JSON.stringify(input))
+        return route.fulfill({
+          status: 409,
+          json: { error: { code: "CONFLICT", message: "Different payload" } },
+        });
+      return route.fulfill({ status: 201, json: created.note, headers: { ETag: '"created"' } });
+    });
+    await page.goto("/");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("One offline capture");
+    await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
+
+    const other = await context.newPage();
+    await serveEmptyOrganizeWork(other);
+    await other.route("**/api/conversations*", (route) =>
+      route.fulfill({ json: { conversations: [], nextCursor: null } }),
+    );
+    await other.goto("/");
+    const otherTitle = other.getByRole("textbox", { name: "Title", exact: true });
+    await expect(otherTitle).toHaveValue("One offline capture");
+    await otherTitle.fill("Edits in a second tab");
+    const goOnline = (tab: Page) =>
+      tab.evaluate(
+        `sessionStorage.setItem("atlas-test-capture-online", "yes"); window.dispatchEvent(new Event("online"));`,
+      );
+    await goOnline(page);
+    await expect(page).toHaveURL(new RegExp(`/notes/${firstId}$`));
+    await goOnline(other);
+    await expect(other.getByRole("alert")).toContainText("Could not reconcile this creation");
+    await expect(otherTitle).toHaveValue("Edits in a second tab");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(created?.note.title).toBe("One offline capture");
+  });
+
+  test("refreshes a retired working copy at unload while the current tab is still dirty", async ({
+    page,
+  }) => {
+    await page.addInitScript(`
+      Object.defineProperty(navigator, "onLine", { get: () => false });
+    `);
+    await serveNotes(page, []);
+    await page.goto("/");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("Restore this live draft before unload");
+    await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
+    await page.evaluate(`
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith("atlas.notes-draft.")) localStorage.removeItem(key);
+      }
+    `);
+    await page.reload();
+    await expect(title).toHaveValue("Restore this live draft before unload");
+  });
+
+  test("adopts the newer ETag when bootstrap recovers identical editor text", async ({ page }) => {
+    await page.addInitScript(`
+      Object.defineProperty(navigator, "onLine", {
+        get: () => sessionStorage.getItem("atlas-test-offline") !== "yes",
+      });
+    `);
+    let listUnavailable = false;
+    let note: Note = serverNote;
+    let etag = '"v1"';
+    const writes: string[] = [];
+    await page.route("**/api/notes", (route) =>
+      listUnavailable
+        ? route.fulfill({
+            status: 503,
+            json: { error: { code: "UNAVAILABLE", message: "Try later" } },
+          })
+        : route.fulfill({ json: { notes: [toListRow(note)] } }),
+    );
+    await page.route(`**/api/notes/${firstId}`, (route) => {
+      if (route.request().method() === "PUT") {
+        writes.push(route.request().headers()["if-match"]);
+        note = { ...note, ...updateNoteSchema.parse(route.request().postDataJSON()) };
+      }
+      return route.fulfill({ json: note, headers: { ETag: etag } });
+    });
+    await page.goto("/");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect(title).toHaveValue("A");
+    await setDeviceOffline(page, true);
+    await title.fill("Same text in both copies");
+    listUnavailable = true;
+    await page.reload();
+    await expect(title).toHaveValue("Same text in both copies");
+    note = { ...note, title: "Same text in both copies" };
+    etag = '"v2"';
+    listUnavailable = false;
+    await setDeviceOffline(page, false);
+    await expect(page.getByRole("status")).toHaveText("Saved");
+    await expect(page.getByRole("alert")).toBeEmpty();
+    expect(writes).toHaveLength(0);
+    await title.fill("Edit after reconciliation");
+    await expect.poll(() => writes).toEqual(['"v2"']);
+    expect(note.title).toBe("Edit after reconciliation");
+  });
+
   test("starts a fresh note offline and recovers each stashed draft once", async ({ page }) => {
     await page.addInitScript(`
       Object.defineProperty(navigator, "onLine", {
@@ -851,14 +1005,25 @@ test.describe("autosave and device recovery", () => {
     expect(updates).toBe(0);
   });
 
-  for (const throughList of [false, true]) {
-    test(`recovers a deleted server note's device draft via ${throughList ? "the stale list entry" : "reload"}`, async ({
-      page,
-    }) => {
+  for (const entry of [
+    "direct reload",
+    "stale list entry",
+    "refreshed notes list",
+    "device quota failure",
+  ]) {
+    test(`recovers a deleted server note's device draft via ${entry}`, async ({ page }) => {
       await page.addInitScript(`
       Object.defineProperty(navigator, "onLine", {
         get: () => sessionStorage.getItem("atlas-test-offline") !== "yes",
       });
+        const originalSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+          if (key.startsWith("atlas.notes-draft.") &&
+            sessionStorage.getItem("atlas-test-block-draft-writes") === "yes") {
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+          }
+          originalSetItem.call(this, key, value);
+        };
     `);
       const other = { ...serverNote, id: secondId, title: "Other note", content: "Other text" };
       const recoveredId = "fa100001-1234-4000-8000-000000000003";
@@ -893,25 +1058,44 @@ test.describe("autosave and device recovery", () => {
       await expectEditorContent(editor, "Original text");
       await setDeviceOffline(page, true);
       await editor.fill("Keep my local copy");
-      if (throughList) {
+      if (entry === "stale list entry" || entry === "refreshed notes list") {
         const notes = await openNotesList(page);
         await notes.getByRole("button", { name: "Other note", exact: true }).click();
         await expectEditorContent(editor, "Other text");
         await editor.fill("Other note's local edit");
         removed = true;
-        await notes.getByRole("button", { name: "A", exact: true }).click();
+        if (entry === "stale list entry") {
+          await notes.getByRole("button", { name: "A", exact: true }).click();
+        } else {
+          await page.reload();
+          await expectEditorContent(editor, "Other note's local edit");
+          const refreshed = await openNotesList(page);
+          await expect(refreshed.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
+          await refreshed
+            .getByRole("button", { name: "Recover device draft", exact: true })
+            .click();
+        }
       } else {
         removed = true;
         await page.reload();
       }
       await expectEditorContent(editor, "Keep my local copy");
       await expect(page.getByRole("alert")).toContainText("no longer available");
-      await setDeviceOffline(page, false);
       expect(recovered).toBeUndefined();
+      if (entry === "device quota failure")
+        await page.evaluate('sessionStorage.setItem("atlas-test-block-draft-writes", "yes")');
       await page.getByRole("button", { name: "Keep as new note", exact: true }).click();
+      if (entry === "device quota failure")
+        await expect(page.getByText("Offline · Keep this tab open", { exact: true })).toBeVisible();
+      await setDeviceOffline(page, false);
       await expect(page).toHaveURL(new RegExp(`/notes/${recoveredId}$`));
       expect(recovered?.content).toEqual(paragraphDocument("Keep my local copy"));
-      if (throughList) {
+      if (entry === "device quota failure") {
+        await page.goto(`/notes/${firstId}`);
+        await expect(page.getByRole("region", { name: "Unavailable source" })).toBeVisible();
+        await expect(editor).toHaveCount(0);
+      }
+      if (entry === "stale list entry" || entry === "refreshed notes list") {
         await setDeviceOffline(page, true);
         const notes = await openNotesList(page);
         await notes.getByRole("button", { name: "Other note", exact: true }).click();

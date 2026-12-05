@@ -276,6 +276,8 @@ export function NotesWorkspace({
   );
   const deviceBase = useRef<{ id: string | null; etag: string | null }>({ id: null, etag: null });
   const recoveredCopy = useRef<RecoveredNoteDraft | null>(null);
+  const captureKey = useRef<string | null>(null);
+  const replacementSource = useRef<RecoveredNoteDraft | null>(null);
   const rehomedCreation = useRef(false);
   const mounted = useRef(false);
   const verifiedForDeviceRecovery = useRef(requestsEnabled);
@@ -302,6 +304,7 @@ export function NotesWorkspace({
   const compareRef = useRef<HTMLButtonElement>(null);
   const deleteRefreshRef = useRef<HTMLButtonElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteConfirmedRef = useRef(false);
   const noteActionsRef = useRef<HTMLButtonElement>(null);
   const unavailableLinkRef = useRef<HTMLElement>(null);
   const pendingSummaryReads = useRef(new Map<string, Promise<NoteSummary | null>>());
@@ -412,6 +415,11 @@ export function NotesWorkspace({
     (local: RecoveredNoteDraft | null, noteId: string | null) => {
       replaceNotePath(noteId ?? undefined);
       deviceBase.current = { id: noteId, etag: local?.record.etag ?? null };
+      captureKey.current =
+        noteId === null
+          ? (local?.record.creation?.key ?? local?.record.captureKey ?? crypto.randomUUID())
+          : null;
+      replacementSource.current = null;
       recoveredCopy.current = local;
       setEditorKey((key) => key + 1);
       setEditorMode("loading");
@@ -468,6 +476,8 @@ export function NotesWorkspace({
         etag: restore ? local.record.etag : snapshot.etag,
       };
       recoveredCopy.current = restore ? local : null;
+      captureKey.current = null;
+      replacementSource.current = null;
       setEditorKey((key) => key + 1);
       setEditorMode("loading");
       setEditorValid(true);
@@ -478,6 +488,15 @@ export function NotesWorkspace({
     },
     [deviceDrafts, resetSelectionState, attachSnapshot],
   );
+
+  const reconcileMountedDraft = useEffectEvent((snapshot: NoteSnapshot) => {
+    const matchesServer = valid && draft && sameContent(draft, snapshot.note);
+    const currentBase = deviceBase.current;
+    const sameRevision = currentBase.etag === snapshot.etag;
+    if (matchesServer) currentBase.etag = snapshot.etag;
+    attachSnapshot(snapshot);
+    setSaveState(sameRevision || matchesServer ? "idle" : "conflict");
+  });
 
   useEffect(() => {
     let active = true;
@@ -534,8 +553,7 @@ export function NotesWorkspace({
           displayedBootstrapDraft.current = false;
           if (keepMountedDraft) {
             // Reconcile the server revision without replacing edits held only in the editor.
-            attachSnapshot(snapshot);
-            setSaveState(deviceBase.current.etag === snapshot.etag ? "idle" : "conflict");
+            reconcileMountedDraft(snapshot);
           } else applySnapshot(snapshot);
         }
       } catch (error) {
@@ -581,24 +599,31 @@ export function NotesWorkspace({
     store,
     loadAttempt,
     applySnapshot,
-    attachSnapshot,
     clearPrivateCache,
     deviceDrafts,
     openDeviceDraft,
     recoverMissingNote,
   ]);
 
+  const retireReplacementSource = useCallback(() => {
+    if (replacementSource.current) deviceDrafts?.retire(replacementSource.current);
+    replacementSource.current = null;
+  }, [deviceDrafts]);
+
   const rememberDraft = useCallback(
     (creation = pendingCreation) => {
       if (!deviceDrafts || !draft || !valid) return false;
       const base = deviceBase.current;
-      return deviceDrafts.write(base.id, {
+      const stored = deviceDrafts.write(base.id, {
         input: draft,
         etag: base.etag,
         creation: base.id ? null : creation,
+        captureKey: base.id ? undefined : (captureKey.current ??= crypto.randomUUID()),
       });
+      if (stored && base.id === null) retireReplacementSource();
+      return stored;
     },
-    [deviceDrafts, draft, pendingCreation, valid],
+    [deviceDrafts, draft, pendingCreation, retireReplacementSource, valid],
   );
 
   function discardDeviceDraft() {
@@ -635,10 +660,14 @@ export function NotesWorkspace({
   }, [deviceDrafts, draft, dirty, pendingCreation, rememberDraft, saved]);
 
   const hasDraft = draft !== null;
-  const readStashedDraft = useCallback(
-    () => deviceDrafts?.read(null, { skipOwned: hasDraft && deviceBase.current.id === null }),
-    [deviceDrafts, hasDraft],
-  );
+  const readStashedDraft = useCallback(() => {
+    if (!deviceDrafts) return null;
+    const activeId = deviceBase.current.id;
+    const local = deviceDrafts.read(null, { skipOwned: hasDraft && activeId === null });
+    if (local) return { id: null, draft: local };
+    if (loadState !== "ready" || bootstrapPending.current) return null;
+    return deviceDrafts.readUnlisted(new Set(notes.map(({ id }) => id)), activeId);
+  }, [deviceDrafts, hasDraft, loadState, notes]);
 
   useEffect(() => {
     if (!deviceDrafts) return;
@@ -676,8 +705,7 @@ export function NotesWorkspace({
   }, [loadState, retryBootstrap]);
 
   useEffect(() => {
-    if ((!dirty && saveState !== "saving" && pendingCreation === null) || (valid && draftOnDevice))
-      return;
+    if (!dirty && saveState !== "saving" && pendingCreation === null) return;
     const warn = (event: BeforeUnloadEvent) => {
       if (rememberDraft()) return;
       event.preventDefault();
@@ -685,27 +713,30 @@ export function NotesWorkspace({
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, saveState, pendingCreation, draftOnDevice, rememberDraft, valid]);
+  }, [dirty, saveState, pendingCreation, rememberDraft]);
+
+  const deleteRecoveryFocus = useCallback(() => {
+    return deleteNotice !== null
+      ? newNoteRef.current
+      : deleteFailure === "conflict"
+        ? compareRef.current
+        : deleteFailure === "missing"
+          ? titleRef.current
+          : deleteFailure === "unauthenticated"
+            ? signInRef.current
+            : deleteFailure === "failed"
+              ? deleteRefreshRef.current
+              : deleteFailure === "forbidden" || deleteFailure === "unavailable"
+                ? titleRef.current
+                : null;
+  }, [deleteFailure, deleteNotice]);
 
   useEffect(() => {
-    const target =
-      deleteNotice !== null
-        ? newNoteRef.current
-        : deleteFailure === "conflict"
-          ? compareRef.current
-          : deleteFailure === "missing"
-            ? titleRef.current
-            : deleteFailure === "unauthenticated"
-              ? signInRef.current
-              : deleteFailure === "failed"
-                ? deleteRefreshRef.current
-                : deleteFailure === "forbidden" || deleteFailure === "unavailable"
-                  ? titleRef.current
-                  : null;
+    const target = deleteRecoveryFocus();
     if (!target) return;
     const frame = requestAnimationFrame(() => target.focus());
     return () => cancelAnimationFrame(frame);
-  }, [deleteFailure, deleteNotice]);
+  }, [deleteRecoveryFocus]);
 
   useLayoutEffect(() => {
     if (unavailableLinkNotice) unavailableLinkRef.current?.focus();
@@ -797,11 +828,15 @@ export function NotesWorkspace({
           saved.etag,
         );
       } else {
-        const creation = pendingCreation ?? { key: crypto.randomUUID(), input: snapshot };
+        const creation = pendingCreation ?? {
+          key: (captureKey.current ??= crypto.randomUUID()),
+          input: snapshot,
+        };
         rememberDraft(creation);
         setPendingCreation(creation);
         result = await store.create(creation.input, creation.key);
         if (!mounted.current) return;
+        retireReplacementSource();
         // Keep the recovered identity even if saving the newer edits subsequently fails.
         savedId = result.note.id;
         deviceBase.current = { id: result.note.id, etag: result.etag };
@@ -853,6 +888,7 @@ export function NotesWorkspace({
     example,
     loadState,
     rememberDraft,
+    retireReplacementSource,
     pendingCreation,
     dirty,
     valid,
@@ -945,8 +981,9 @@ export function NotesWorkspace({
     else {
       const stashed = selection.kind === "recover-new" ? readStashedDraft() : null;
       if (selection.kind === "recover-new" && !stashed) return;
-      deviceDrafts?.reserveNewSlot();
-      openDeviceDraft(stashed ?? null, null);
+      if (!stashed?.id) deviceDrafts?.reserveNewSlot();
+      openDeviceDraft(stashed?.draft ?? null, stashed?.id ?? null);
+      if (stashed?.id) setSaveState("missing");
     }
     requestAnimationFrame(() => titleRef.current?.focus());
   }
@@ -1112,10 +1149,11 @@ export function NotesWorkspace({
     if (!draft) return;
     const copy = { ...draft, createdAt: new Date().toISOString() };
     if (deviceBase.current.id !== null && deviceDrafts) {
+      replacementSource.current =
+        deviceDrafts.readOwned(deviceBase.current.id) ?? recoveredCopy.current;
       deviceDrafts.reserveNewSlot();
-      if (deviceDrafts.write(null, { input: copy, etag: null, creation: null }))
-        discardDeviceDraft();
     }
+    captureKey.current = crypto.randomUUID();
     recoveredCopy.current = null;
     deviceBase.current = { id: null, etag: null };
     setSaved(null);
@@ -1451,6 +1489,7 @@ export function NotesWorkspace({
               <div>
                 <p
                   role="status"
+                  data-save-unavailable={recoveryKind === "unavailable" || undefined}
                   className={
                     (
                       failed
@@ -1654,7 +1693,10 @@ export function NotesWorkspace({
                             >
                               <Menu.Item
                                 disabled={busy || writeBlocked || deleteBlocked}
-                                onClick={() => setDeleteOpen(true)}
+                                onClick={() => {
+                                  deleteConfirmedRef.current = false;
+                                  setDeleteOpen(true);
+                                }}
                               >
                                 Delete note
                               </Menu.Item>
@@ -2051,7 +2093,11 @@ export function NotesWorkspace({
         <AlertDialogContent
           className="notes-dialog"
           initialFocus={deleteCancelRef}
-          finalFocus={saved ? noteActionsRef : newNoteRef}
+          finalFocus={() =>
+            deleteConfirmedRef.current
+              ? (deleteRecoveryFocus() ?? false)
+              : (noteActionsRef.current ?? newNoteRef.current)
+          }
         >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete note?</AlertDialogTitle>
@@ -2063,7 +2109,13 @@ export function NotesWorkspace({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel ref={deleteCancelRef}>Keep note</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void deleteNote()}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                deleteConfirmedRef.current = true;
+                void deleteNote();
+              }}
+            >
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

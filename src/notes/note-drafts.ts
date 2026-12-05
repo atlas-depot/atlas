@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ifMatchSchema } from "../../shared/http";
-import { createNoteKeySchema, createNoteSchema } from "../../shared/notes";
+import { createNoteKeySchema, createNoteSchema, noteIdSchema } from "../../shared/notes";
 
 const creationSchema = z.strictObject({
   key: createNoteKeySchema,
@@ -11,6 +11,7 @@ const draftSchema = z.strictObject({
   input: createNoteSchema,
   etag: ifMatchSchema.nullable(),
   creation: creationSchema.nullable(),
+  captureKey: createNoteKeySchema.optional(),
   touched: z.number().nonnegative(),
 });
 
@@ -46,10 +47,34 @@ export function createNoteDraftStorage(
   const prefix = (target: Target) => `${scope}${encodeURIComponent(target ?? "new")}:`;
   let newSlot = writerId;
   const keyFor = (target: Target) => `${prefix(target)}${target === null ? newSlot : writerId}`;
+  function readSlot(
+    storage: StorageAccess,
+    key: string,
+    target: Target,
+  ): RecoveredNoteDraft | null {
+    const content = storage.getItem(key);
+    if (content === null) return null;
+    const record = parseDraft(content);
+    if (!record || (target ? !record.etag || record.creation : record.etag)) return null;
+    if (target === null && !record.captureKey) {
+      // Legacy slots used a UUID per capture. Reuse it when no POST has started.
+      const legacyKey = createNoteKeySchema.safeParse(key.slice(prefix(null).length));
+      record.captureKey = record.creation?.key ?? (legacyKey.success ? legacyKey.data : undefined);
+    }
+    return { key, content, record };
+  }
+
   return {
     reserveNewSlot() {
       // A recovered replacement can coexist with a different new note started offline.
       newSlot = crypto.randomUUID();
+    },
+    readOwned(target: Target) {
+      try {
+        return readSlot(access(), keyFor(target), target);
+      } catch {
+        return null;
+      }
     },
     read(target: Target, { skipOwned = false } = {}): RecoveredNoteDraft | null {
       try {
@@ -57,20 +82,34 @@ export function createNoteDraftStorage(
         let newest: RecoveredNoteDraft | null = null;
         for (let index = 0; index < storage.length; index++) {
           const key = storage.key(index);
-          if (!key?.startsWith(prefix(target))) continue;
-          const content = storage.getItem(key);
-          if (content === null) continue;
-          const record = parseDraft(content);
-          if (!record || (target ? !record.etag || record.creation : record.etag)) continue;
-          if (key === keyFor(target)) {
-            if (!skipOwned) return { key, content, record };
-            continue;
-          }
-          if (!newest || record.touched > newest.record.touched) newest = { key, content, record };
+          if (!key?.startsWith(prefix(target)) || (skipOwned && key === keyFor(target))) continue;
+          const local = readSlot(storage, key, target);
+          if (!local) continue;
+          if (key === keyFor(target)) return local;
+          if (!newest || local.record.touched > newest.record.touched) newest = local;
         }
         return newest;
       } catch {
         // Browser policy can disable storage, including reads.
+        return null;
+      }
+    },
+    readUnlisted(knownIds: ReadonlySet<string>, activeId: Target) {
+      try {
+        const storage = access();
+        let newest: { id: string; draft: RecoveredNoteDraft } | null = null;
+        for (let index = 0; index < storage.length; index++) {
+          const key = storage.key(index);
+          if (!key?.startsWith(scope)) continue;
+          const target = noteIdSchema.safeParse(key.slice(scope.length).split(":", 1)[0]);
+          if (!target.success || target.data === activeId || knownIds.has(target.data)) continue;
+          const local = readSlot(storage, key, target.data);
+          if (local && (!newest || local.record.touched > newest.draft.record.touched)) {
+            newest = { id: target.data, draft: local };
+          }
+        }
+        return newest;
+      } catch {
         return null;
       }
     },
