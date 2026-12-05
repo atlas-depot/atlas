@@ -1704,16 +1704,6 @@ export function NotesWorkspace({
                           {saved && (
                             <>
                               <Menu.Item
-                                disabled={busy || writeBlocked || deleteBlocked}
-                                onClick={() => {
-                                  deleteConfirmedRef.current = false;
-                                  setDeleteOpen(true);
-                                }}
-                              >
-                                <TrashIcon aria-hidden="true" />
-                                Delete note
-                              </Menu.Item>
-                              <Menu.Item
                                 onClick={() => {
                                   setNoteInfoOpen(!noteInfoOpen);
                                   if (noteInfoOpen) setOriginalInspectOpen(false);
@@ -1730,6 +1720,18 @@ export function NotesWorkspace({
                               <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
                                 <LinkSimpleIcon aria-hidden="true" />
                                 Copy note link
+                              </Menu.Item>
+                              <Menu.Separator className="my-1 border-t border-border" />
+                              <Menu.Item
+                                data-destructive=""
+                                disabled={busy || writeBlocked || deleteBlocked}
+                                onClick={() => {
+                                  deleteConfirmedRef.current = false;
+                                  setDeleteOpen(true);
+                                }}
+                              >
+                                <TrashIcon aria-hidden="true" />
+                                Delete note
                               </Menu.Item>
                             </>
                           )}
