@@ -508,6 +508,7 @@ test.describe("saving and conflicts", () => {
     expect(creates).toBe(0);
     const valid = "İstanbul, café, 中文 👩🏽‍💻";
     await source.fill(valid);
+    await expect(validationWarning).toHaveCount(0);
     await expect(page.getByRole("alert")).toBeEmpty();
     await setDeviceOffline(page, false);
     await page.keyboard.press("ControlOrMeta+s");
