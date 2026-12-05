@@ -332,7 +332,9 @@ test("Generate draft binds the saved revision and preserves source while draft e
     "https://example.com/reference",
   );
   await submitted.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(page.locator("main > header").getByRole("status")).toHaveClass(/\bsr-only\b/);
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveClass(
+    /\bsr-only\b/,
+  );
   await expect(panel(page).getByRole("heading", { name: "AI draft", exact: true })).toHaveCount(0);
   await expect(
     panel(page).getByRole("button", { name: "Save as new note", exact: true }),
@@ -1441,6 +1443,94 @@ test("a retried request keeps its original note scope after switching notes", as
   await expect(reviewOther).toBeVisible();
   await reviewOther.click();
   await expect(draftEditor(page)).toBeVisible();
+});
+
+for (const overlay of ["actions", "original", "confirmation"] as const) {
+  test(`switching notes closes the draft ${overlay} without losing edits`, async ({ page }) => {
+    const state = await fixture(page);
+    state.resumeDraft();
+    let releaseSelection!: () => void;
+    const nextNoteReady = new Promise<void>((resolve) => {
+      releaseSelection = resolve;
+    });
+    await page.route("**/api/notes", (route) =>
+      route.fulfill({ json: { notes: [state.source, planningNote].map(toListRow) } }),
+    );
+    await page.route(`**/api/notes/${planningNote.id}`, async (route) => {
+      await nextNoteReady;
+      await route.fulfill({ json: planningNote, headers: compressedHeaders('"plan-1"') });
+    });
+
+    await page.goto("/");
+    await openEnhanced(page);
+    await expectEditorContent(draftEditor(page), "Generated note");
+    await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
+    state.conflictDraftSave();
+    await draftEditor(page).fill("Keep these unsynced draft edits.");
+    await expect(panel(page).getByRole("alert")).toContainText("This draft changed elsewhere.");
+
+    await showNotesList(page);
+    const notes = page.getByRole("navigation", { name: "Notes", exact: true });
+    await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+    let popup: Locator;
+    if (overlay === "actions") {
+      popup = await draftAction(panel(page), "View original");
+    } else if (overlay === "original") {
+      popup = await inspectDraftOriginal(panel(page));
+    } else {
+      await (await draftAction(panel(page), "Discard draft")).click();
+      popup = page.getByRole("alertdialog", { name: "Discard AI draft?", exact: true });
+    }
+    await expect(popup).toBeVisible();
+
+    releaseSelection();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      planningNote.title,
+    );
+    await expect(panel(page)).toBeHidden();
+    await expect(popup).toBeHidden();
+
+    await notes.getByRole("button", { name: state.source.title, exact: true }).click();
+    await expectEditorContent(draftEditor(page), "Keep these unsynced draft edits.");
+    await expect(popup).toBeHidden();
+  });
+}
+
+test("multiple visible drafts each have a reachable action menu on mobile", async ({ page }) => {
+  const state = await fixture(page);
+  state.resumeDraft();
+  const initial = state.draft!;
+  const second = {
+    ...initial,
+    id: "00000000-0000-4000-8000-000000000304",
+    title: "Other draft",
+    content: "<div>Other draft content.</div>",
+    source: { ...initial.source, noteId: planningNote.id },
+  };
+  await page.route(organizeWorkUrl, (route) =>
+    route.fulfill({ json: { runs: [], drafts: [initial, second] } }),
+  );
+  await page.route(`**/api/note-drafts/${second.id}*`, (route) =>
+    route.fulfill({ json: second, headers: compressedHeaders(second.etag) }),
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Review other drafts (1)", exact: true }).click();
+  await expect(panel(page)).toHaveCount(2);
+  await expect(page.locator("#organize-drafts")).toHaveAttribute("data-multiple", "true");
+  const actionButtons = panel(page).getByRole("button", { name: "Draft actions", exact: true });
+  const firstPosition = await actionButtons.nth(0).boundingBox();
+  const secondPosition = await actionButtons.nth(1).boundingBox();
+  expect(Math.abs(secondPosition!.y - firstPosition!.y)).toBeGreaterThan(firstPosition!.height);
+
+  for (const index of [0, 1]) {
+    const viewOriginal = await draftAction(panel(page).nth(index), "View original");
+    await expect(viewOriginal).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewOriginal).toBeHidden();
+  }
 });
 
 test("a draft for another note stays reviewable without blocking generation", async ({ page }) => {

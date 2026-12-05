@@ -1357,145 +1357,15 @@ export function NotesWorkspace({
       data-chat-view={canShowChat && chatOpen ? presentation : undefined}
     >
       <header className="workspace-header">
-        <div className="workspace-save-controls">
-          <div className="workspace-save-status">
-            {/* Both live regions stay mounted so a status-to-failure switch is announced. */}
-            <div>
-              <p
-                role="status"
-                className={
-                  (
-                    failed
-                      ? unsavedNotice
-                      : status && (!draft || example || recoveryKind === "unavailable")
-                  )
-                    ? "text-sm"
-                    : "sr-only"
-                }
-              >
-                {failed ? unsavedNotice : status}
-              </p>
-              <p role="alert" className={failed ? "text-sm" : "sr-only"}>
-                {failed ? status : null}
-              </p>
-            </div>
-            {draftOwnerId && dirty && !online && (
-              <p role="status" className="note-offline-status">
-                {draftOnDevice ? "Offline · Draft on this device" : "Offline · Keep this tab open"}
-              </p>
-            )}
-            {!failed && unsavedNotice && (
-              <p role="status" className="text-sm">
-                {unsavedNotice}
-              </p>
-            )}
-            {deleteFailure === "failed" && saved && (
-              <Button ref={deleteRefreshRef} disabled={busy} onClick={() => void refreshNotes()}>
-                Refresh notes
-              </Button>
-            )}
-            {(saveState === "failed" || saveState === "creation-conflict") &&
-              saved === null &&
-              !readFailure &&
-              !blocked &&
-              loadState !== "forbidden" && (
-                <Button disabled={busy} onClick={() => void refreshNotes()}>
-                  Refresh notes
-                </Button>
-              )}
-            {loadState === "failed" && (
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  if (bootstrapPending.current) retryBootstrap();
-                  else void refreshNotes();
-                }}
-              >
-                Retry loading
-              </Button>
-            )}
-            {recoveryKind === "unauthenticated" && (
-              <SignInLink ref={signInRef}>Sign in again</SignInLink>
-            )}
-            {recoveryKind === "missing" && (
-              <div className="flex flex-wrap gap-3">
-                <Button disabled={busy} onClick={() => void refreshNotes()}>
-                  Refresh notes
-                </Button>
-                {draft &&
-                  (saveState === "missing" ||
-                    deleteFailure === "missing" ||
-                    readFailure?.id === saved?.note.id) && (
-                    <Button variant="outline" disabled={busy} onClick={keepAsNew}>
-                      Keep as new note
-                    </Button>
-                  )}
-              </div>
-            )}
-            {readFailure && recoveryKind === "failed" && (
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  if (readFailure.compare) void openNote(readFailure.id, true);
-                  else
-                    requestSelection({
-                      kind: "read",
-                      id: readFailure.id,
-                      sourceTarget: readFailure.sourceTarget,
-                      linkedSource: readFailure.linkedSource,
-                    });
-                }}
-              >
-                Retry opening
-              </Button>
-            )}
-          </div>
-          {draft &&
-            (!saved ||
-              dirty ||
-              failed ||
-              writeBlocked ||
-              saveState !== "idle" ||
-              deleteFailure !== null) && (
-              <div className="flex flex-wrap items-center gap-2">
-                {(example || (saveState === "failed" && !readFailure)) && (
-                  <Button
-                    disabled={
-                      (saved !== null && !dirty) ||
-                      busy ||
-                      writeBlocked ||
-                      deleteFailure !== null ||
-                      !valid ||
-                      saveState === "creation-conflict" ||
-                      saveState === "conflict" ||
-                      saveState === "missing"
-                    }
-                    title="Save (Ctrl/Cmd+S)"
-                    onClick={() => void save()}
-                  >
-                    {example ? "Save" : "Retry save"}
-                  </Button>
-                )}
-                {(saveState === "conflict" || deleteFailure === "conflict") && saved && (
-                  <Button
-                    ref={compareRef}
-                    variant="outline"
-                    disabled={busy || blocked}
-                    onClick={() => void openNote(saved.note.id, true)}
-                  >
-                    Compare latest
-                  </Button>
-                )}
-              </div>
-            )}
-        </div>
         {saved && !example && (
           <time
             className="atlas-edited"
             dateTime={saved.note.updatedAt}
             title={formatNoteTimestamp(saved.note.updatedAt)}
+            aria-label={`Edited ${formatNoteTimestamp(saved.note.updatedAt)}`}
           >
-            Edited {editedDate.format(new Date(saved.note.updatedAt))}
+            <span>Edited </span>
+            {editedDate.format(new Date(saved.note.updatedAt))}
           </time>
         )}
         {account}
@@ -1575,6 +1445,140 @@ export function NotesWorkspace({
           )}
         </WorkspaceNavigation>
         <div className="workspace-content">
+          <div className="workspace-save-controls">
+            <div className="workspace-save-status">
+              {/* Both live regions stay mounted so a status-to-failure switch is announced. */}
+              <div>
+                <p
+                  role="status"
+                  className={
+                    (
+                      failed
+                        ? unsavedNotice
+                        : status && (!draft || example || recoveryKind === "unavailable")
+                    )
+                      ? "text-sm"
+                      : "sr-only"
+                  }
+                >
+                  {failed ? unsavedNotice : status}
+                </p>
+                <p role="alert" className={failed ? "text-sm" : "sr-only"}>
+                  {failed ? status : null}
+                </p>
+              </div>
+              {draftOwnerId && dirty && !online && (
+                <p role="status" className="note-offline-status">
+                  {draftOnDevice
+                    ? "Offline · Draft on this device"
+                    : "Offline · Keep this tab open"}
+                </p>
+              )}
+              {!failed && unsavedNotice && (
+                <p role="status" className="text-sm">
+                  {unsavedNotice}
+                </p>
+              )}
+              {deleteFailure === "failed" && saved && (
+                <Button ref={deleteRefreshRef} disabled={busy} onClick={() => void refreshNotes()}>
+                  Refresh notes
+                </Button>
+              )}
+              {(saveState === "failed" || saveState === "creation-conflict") &&
+                saved === null &&
+                !readFailure &&
+                !blocked &&
+                loadState !== "forbidden" && (
+                  <Button disabled={busy} onClick={() => void refreshNotes()}>
+                    Refresh notes
+                  </Button>
+                )}
+              {loadState === "failed" && (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    if (bootstrapPending.current) retryBootstrap();
+                    else void refreshNotes();
+                  }}
+                >
+                  Retry loading
+                </Button>
+              )}
+              {recoveryKind === "unauthenticated" && (
+                <SignInLink ref={signInRef}>Sign in again</SignInLink>
+              )}
+              {recoveryKind === "missing" && (
+                <div className="flex flex-wrap gap-3">
+                  <Button disabled={busy} onClick={() => void refreshNotes()}>
+                    Refresh notes
+                  </Button>
+                  {draft &&
+                    (saveState === "missing" ||
+                      deleteFailure === "missing" ||
+                      readFailure?.id === saved?.note.id) && (
+                      <Button variant="outline" disabled={busy} onClick={keepAsNew}>
+                        Keep as new note
+                      </Button>
+                    )}
+                </div>
+              )}
+              {readFailure && recoveryKind === "failed" && (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    if (readFailure.compare) void openNote(readFailure.id, true);
+                    else
+                      requestSelection({
+                        kind: "read",
+                        id: readFailure.id,
+                        sourceTarget: readFailure.sourceTarget,
+                        linkedSource: readFailure.linkedSource,
+                      });
+                  }}
+                >
+                  Retry opening
+                </Button>
+              )}
+            </div>
+            {draft &&
+              (!saved ||
+                dirty ||
+                failed ||
+                writeBlocked ||
+                saveState !== "idle" ||
+                deleteFailure !== null) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {(example || (saveState === "failed" && !readFailure)) && (
+                    <Button
+                      disabled={
+                        (saved !== null && !dirty) ||
+                        busy ||
+                        writeBlocked ||
+                        deleteFailure !== null ||
+                        !valid ||
+                        saveState === "creation-conflict" ||
+                        saveState === "conflict" ||
+                        saveState === "missing"
+                      }
+                      title="Save (Ctrl/Cmd+S)"
+                      onClick={() => void save()}
+                    >
+                      {example ? "Save" : "Retry save"}
+                    </Button>
+                  )}
+                  {(saveState === "conflict" || deleteFailure === "conflict") && saved && (
+                    <Button
+                      ref={compareRef}
+                      variant="outline"
+                      disabled={busy || blocked}
+                      onClick={() => void openNote(saved.note.id, true)}
+                    >
+                      Compare latest
+                    </Button>
+                  )}
+                </div>
+              )}
+          </div>
           {(loadState === "ready" || draft !== null) && (
             <>
               {!draft && resolvedSource && (
@@ -1638,7 +1642,7 @@ export function NotesWorkspace({
                           render={<Button type="button" variant="ghost" size="icon" />}
                           aria-label="Note actions"
                           title="Note actions"
-                          disabled={busy || writeBlocked || deleteBlocked}
+                          disabled={busy || blocked}
                         >
                           <DotsThreeIcon weight="bold" aria-hidden="true" />
                         </Menu.Trigger>

@@ -56,18 +56,22 @@
   pointer-events: none;
 }
 
-.atlas-notes-shell
-  > .workspace-header
-  :is(button, a, .note-offline-status, [role="alert"]:not(:empty)) {
+.atlas-notes-shell > .workspace-header :is(button, a) {
   pointer-events: auto;
 }
 
+.atlas-notes-shell .workspace-save-controls,
+.atlas-notes-shell .workspace-save-status {
+  justify-content: flex-start;
+  margin-inline-start: 0;
+  text-align: start;
+}
+
 .atlas-notes-shell
-  > .workspace-header
-  .workspace-save-controls:has([role="alert"]:not(:empty), .note-offline-status, a, button) {
-  background: var(--background);
-  padding: 4px 8px;
-  border-radius: 8px;
+  .workspace-save-controls:not(
+    :has(button, a, :is([role="alert"], [role="status"]):not(.sr-only):not(:empty))
+  ) {
+  position: absolute;
 }
 
 .atlas-notes-shell[data-chat-view="sidebar"] > .workspace-header {
@@ -575,11 +579,18 @@
     position: relative;
   }
 
-  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) .note-title-row {
+  .atlas-notes-shell
+    .note-editor-plane:has(.atlas-note-modes)
+    :is(.atlas-original-heading, .ai-draft-list[data-multiple="false"])
+    .note-title-row {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) .note-title-row > button {
+  .atlas-notes-shell
+    .note-editor-plane:has(.atlas-note-modes)
+    :is(.atlas-original-heading, .ai-draft-list[data-multiple="false"])
+    .note-title-row
+    > button {
     position: absolute;
     inset: 0 0 auto auto;
   }
@@ -614,6 +625,12 @@
     max-height: 47%;
     flex: 0 1 auto;
     box-shadow: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .atlas-edited span {
+    display: none;
   }
 }
 

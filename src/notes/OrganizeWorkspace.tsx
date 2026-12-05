@@ -638,7 +638,11 @@ export function OrganizeWorkspace({
           {otherDraftsOpen ? "Hide other drafts" : `Review other drafts (${otherDraftCount})`}
         </Button>
       )}
-      <div id="organize-drafts" className="ai-draft-list">
+      <div
+        id="organize-drafts"
+        className="ai-draft-list"
+        data-multiple={otherDraftsOpen ? drafts.length > 1 : visibleDraftIds.size > 1}
+      >
         {drafts.map((draft) => (
           <AIDraftPanel
             key={draft.id}

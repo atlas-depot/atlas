@@ -64,6 +64,7 @@ export function AIDraftPanel({
     initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
   );
   const [metadataAttempt, setMetadataAttempt] = useState(0);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [originalOpen, setOriginalOpen] = useState(false);
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
@@ -91,6 +92,11 @@ export function AIDraftPanel({
   const flight = useRef<Promise<NoteDraft | undefined> | null>(null);
   const actionLock = useRef(false);
   const pendingSave = useRef<{ id: string; input: UpdateNote; etag: string } | null>(null);
+  if (hidden && (actionsOpen || originalOpen || confirm !== null)) {
+    setActionsOpen(false);
+    setOriginalOpen(false);
+    setConfirm(null);
+  }
   useEffect(() => {
     enabledRef.current = enabled;
   }, [enabled]);
@@ -397,7 +403,7 @@ export function AIDraftPanel({
           disabled={editingDisabled}
           onChange={(event) => edit({ ...current.current, title: event.target.value })}
         />
-        <Menu.Root>
+        <Menu.Root open={actionsOpen && !hidden} onOpenChange={setActionsOpen}>
           <Menu.Trigger
             ref={actionsRef}
             render={<Button type="button" variant="ghost" size="icon" />}
@@ -410,7 +416,7 @@ export function AIDraftPanel({
             <Menu.Positioner align="end" sideOffset={4} className="z-50">
               <Menu.Popup
                 className="note-actions-menu"
-                finalFocus={originalOpen || confirm ? false : undefined}
+                finalFocus={hidden || originalOpen || confirm ? false : undefined}
               >
                 <Menu.Item
                   disabled={disabled || !valid || error !== null}
@@ -510,7 +516,10 @@ export function AIDraftPanel({
       <Dialog.Root open={originalOpen && !hidden} onOpenChange={setOriginalOpen}>
         <Dialog.Portal>
           <Dialog.Backdrop className="ai-draft-original-backdrop" />
-          <Dialog.Popup className="ai-draft-original-dialog" finalFocus={actionsRef}>
+          <Dialog.Popup
+            className="ai-draft-original-dialog"
+            finalFocus={hidden ? false : actionsRef}
+          >
             <div className="ai-draft-original-header">
               <Dialog.Title>Submitted original</Dialog.Title>
               <Dialog.Close render={<Button type="button" size="sm" variant="ghost" />}>
@@ -622,7 +631,7 @@ export function AIDraftPanel({
           if (!open) setConfirm(null);
         }}
       >
-        <AlertDialogContent className="notes-dialog" finalFocus={actionsRef}>
+        <AlertDialogContent className="notes-dialog" finalFocus={hidden ? false : actionsRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirm === "close"
