@@ -387,7 +387,7 @@ function AtlasSuggestionItem(props: ComponentProps["SuggestionMenu"]["Item"]) {
         return;
       }
       event.preventDefault();
-      event.stopPropagation();
+      event.stopImmediatePropagation();
       onClick();
     }
 
