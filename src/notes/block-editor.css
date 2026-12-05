@@ -54,8 +54,7 @@
 }
 @media (max-width: 600px) {
   .rich-note-editor .bn-editor {
-    /* Reserve two separate 44px targets, plus space before the text. */
-    padding-inline: 96px 8px;
+    padding-inline: 0 4px;
     min-height: 8rem;
   }
   .bn-shadcn .bn-side-menu .bn-button {
@@ -126,6 +125,18 @@
 
 .bn-shadcn .bn-side-menu[data-block-type="quote"] {
   transform: translateX(-8px);
+}
+
+@media (max-width: 600px) {
+  .bn-shadcn .bn-side-menu {
+    border-radius: var(--radius-md);
+    background: var(--popover);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+
+  .bn-shadcn .bn-side-menu[data-block-type="quote"] {
+    transform: none;
+  }
 }
 
 .editor-history {
