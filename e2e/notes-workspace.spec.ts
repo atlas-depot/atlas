@@ -23,6 +23,20 @@ test("edit, keyboard save, and switching notes preserve the literal Markdown", a
   await expectEditorContent(source, markdown);
 });
 
+test("saves to the local preview store while the browser is offline", async ({ page, context }) => {
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+  await expectEditorContent(editor, /Prepare the/);
+  await context.setOffline(true);
+  await expect.poll(() => page.evaluate("navigator.onLine")).toBe(false);
+  await editor.fill("Saved within this offline preview session");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
+  await page.getByRole("button", { name: "Reading notes", exact: true }).click();
+  await page.getByRole("button", { name: "Project review", exact: true }).click();
+  await expectEditorContent(editor, "Saved within this offline preview session");
+});
+
 test("failed save retains edits and can be retried with Cmd+S", async ({ page }) => {
   await page.goto("/?notesExample=save-failure");
   const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });

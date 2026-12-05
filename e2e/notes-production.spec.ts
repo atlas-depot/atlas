@@ -458,12 +458,25 @@ test.describe("saving and conflicts", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
     const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    await setDeviceOffline(page, true);
+    await source.fill("Previous device draft");
+    await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
     const unsupported = "Keep this\u0000draft";
     await source.fill(unsupported);
     await expectEditorContent(source, unsupported);
-    await expect(
-      page.getByRole("alert").filter({ hasText: "unsupported characters" }),
-    ).toBeVisible();
+    const validationWarning = page.getByRole("alert").filter({ hasText: "unsupported characters" });
+    await expect(validationWarning).toContainText("The current text is only in this tab.");
+    await expect(page.getByText("Offline · Keep this tab open", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expectEditorContent(source, unsupported);
+    const warning = page.waitForEvent("dialog");
+    const reload = page.evaluate("window.location.reload()");
+    const dialog = await warning;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    await reload;
+    await expectEditorContent(source, unsupported);
     await page.screenshot({
       path: testInfo.outputPath("unsupported-text-mobile.png"),
       fullPage: true,
@@ -473,6 +486,7 @@ test.describe("saving and conflicts", () => {
     const valid = "İstanbul, café, 中文 👩🏽‍💻";
     await source.fill(valid);
     await expect(page.getByRole("alert")).toBeEmpty();
+    await setDeviceOffline(page, false);
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("status")).toHaveText("Saved");
     await expectEditorContent(source, valid);

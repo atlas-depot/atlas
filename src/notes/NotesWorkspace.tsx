@@ -670,7 +670,8 @@ export function NotesWorkspace({
   }, [loadState, retryBootstrap]);
 
   useEffect(() => {
-    if ((!dirty && saveState !== "saving" && pendingCreation === null) || draftOnDevice) return;
+    if ((!dirty && saveState !== "saving" && pendingCreation === null) || (valid && draftOnDevice))
+      return;
     const warn = (event: BeforeUnloadEvent) => {
       if (rememberDraft()) return;
       event.preventDefault();
@@ -678,7 +679,7 @@ export function NotesWorkspace({
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, saveState, pendingCreation, draftOnDevice, rememberDraft]);
+  }, [dirty, saveState, pendingCreation, draftOnDevice, rememberDraft, valid]);
 
   useEffect(() => {
     const target =
@@ -762,7 +763,7 @@ export function NotesWorkspace({
     if (
       !draft ||
       !valid ||
-      !online ||
+      (!online && !example) ||
       (loadState !== "ready" && bootstrapPending.current) ||
       (deviceBase.current.id !== null && !saved) ||
       busyRef.current ||
@@ -843,6 +844,7 @@ export function NotesWorkspace({
   }, [
     draft,
     online,
+    example,
     loadState,
     rememberDraft,
     pendingCreation,
@@ -1924,7 +1926,8 @@ export function NotesWorkspace({
                   {!valid && (
                     <p role="alert">
                       The text contains unsupported characters or is too long. Use up to 256
-                      characters for the title and 100,000 for the content. Your text is preserved.
+                      characters for the title and 100,000 for the content. The current text is only
+                      in this tab. Fix or copy it before leaving.
                     </p>
                   )}
                 </>
