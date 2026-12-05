@@ -77,6 +77,8 @@ test("mobile keyboard CRUD persists through reload and deletion", async ({ page 
   const actions = page.getByRole("button", { name: "Note actions", exact: true });
   await actions.focus();
   await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("d");
   const remove = page.getByRole("menuitem", { name: "Delete note", exact: true });
   await expect(remove).toBeFocused();
   await page.keyboard.press("Enter");
