@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useMemo, type ReactNode } from "react";
+import { createContext, forwardRef, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { getDefaultBlockTypeItems } from "@blocknote/core";
 import {
@@ -39,6 +39,7 @@ import {
   useBlockNoteEditor,
   useComponentsContext,
   useDictionary,
+  useEditorDOMElement,
   useExtension,
   useExtensionState,
   usePortalElement,
@@ -366,6 +367,34 @@ function ShortcutBadge(props: React.ComponentProps<typeof ShadCNDefaultComponent
 function AtlasSuggestionItem(props: ComponentProps["SuggestionMenu"]["Item"]) {
   const skin = useShadCNComponentsContext()!;
   const components = useMemo(() => ({ ...skin, Badge: { Badge: ShortcutBadge } }), [skin]);
+  const editorElement = useEditorDOMElement();
+  const { isSelected, onClick } = props;
+
+  useEffect(() => {
+    if (!isSelected || !editorElement) return;
+
+    // BlockNote's selected item already uses the same action for Enter and click.
+    function acceptWithTab(event: KeyboardEvent) {
+      if (
+        event.key !== "Tab" ||
+        event.shiftKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.isComposing ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onClick();
+    }
+
+    editorElement.addEventListener("keydown", acceptWithTab, true);
+    return () => editorElement.removeEventListener("keydown", acceptWithTab, true);
+  }, [editorElement, isSelected, onClick]);
+
   return (
     <ShadCNComponentsContext.Provider value={components}>
       <shadcnComponents.SuggestionMenu.Item {...props} />
