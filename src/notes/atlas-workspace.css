@@ -327,16 +327,19 @@
 }
 
 .atlas-note-modes {
+  --mode-outline: color-mix(in srgb, var(--muted-foreground) 20%, var(--border));
   display: flex;
   width: 154px;
-  gap: 3px;
+  border-radius: 999px;
+  background: var(--atlas-nav);
+  box-shadow: inset 0 0 0 1px var(--mode-outline);
 }
 
 .atlas-note-modes button {
   flex: 0 0 44px;
   justify-content: flex-start;
   gap: 6px;
-  border-radius: 6px;
+  border-radius: inherit;
   color: var(--muted-foreground);
   font-size: 12px;
   padding-inline: 13px;
@@ -348,7 +351,8 @@
 
 .atlas-note-modes [aria-pressed="true"] {
   flex: 1;
-  background: var(--atlas-selected);
+  background: light-dark(var(--background), var(--atlas-selected));
+  box-shadow: inset 0 0 0 1px var(--mode-outline);
   color: var(--foreground);
 }
 
