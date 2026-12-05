@@ -328,7 +328,12 @@ export function NotesWorkspace({
     return noteContentSchema.safeParse({ title: draft.title, content: draft.content }).success;
   }, [draft, editorValid]);
   const busy =
-    !requestsEnabled || saveState === "saving" || openingId !== null || refreshing || deleting;
+    !requestsEnabled ||
+    loadState === "loading" ||
+    saveState === "saving" ||
+    openingId !== null ||
+    refreshing ||
+    deleting;
   const loadFailureKind =
     loadState === "unauthenticated" || loadState === "unavailable" ? loadState : null;
   const recoveryKind =
@@ -519,7 +524,8 @@ export function NotesWorkspace({
           const kind = classifyFailure(error);
           if (kind === "failed")
             recoverBootstrapDraft(parseInternalNoteHref(window.location.pathname));
-          setLoadState(kind);
+          // A failure of the list endpoint cannot establish that the selected note was deleted.
+          setLoadState(kind === "missing" && displayedBootstrapDraft.current ? "failed" : kind);
           if (kind === "unauthenticated") clearPrivateCache();
         }
         return;
@@ -748,7 +754,7 @@ export function NotesWorkspace({
     sourceTarget?: SourceTarget,
     linkedSource = false,
   ) {
-    if (!requestsEnabled || busyRef.current) return;
+    if (!requestsEnabled || busyRef.current || loadState === "loading") return;
     busyRef.current = true;
     setOpeningId(id);
     setReadFailure(null);
@@ -983,7 +989,13 @@ export function NotesWorkspace({
       if (selection.kind === "recover-new" && !stashed) return;
       if (!stashed?.id) deviceDrafts?.reserveNewSlot();
       openDeviceDraft(stashed?.draft ?? null, stashed?.id ?? null);
-      if (stashed?.id) setSaveState("missing");
+      if (stashed?.id) {
+        // The list can lag another tab. Reconcile the selected copy with its own endpoint.
+        displayedBootstrapDraft.current = true;
+        bootstrapPending.current = true;
+        if (online) retryBootstrap();
+        else setLoadState("failed");
+      }
     }
     requestAnimationFrame(() => titleRef.current?.focus());
   }
@@ -991,6 +1003,7 @@ export function NotesWorkspace({
   function requestSelection(selection: Selection) {
     if (
       busyRef.current ||
+      loadState === "loading" ||
       blocked ||
       (selection.kind === "read" &&
         selection.id === saved?.note.id &&
