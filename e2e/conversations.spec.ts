@@ -808,8 +808,9 @@ test("forbidden note writes also disable chat writes while preserving its draft"
     if (route.request().method() === "PUT") return route.fulfill({ status: 403, json: {} });
     return route.fallback();
   });
-  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Changed title");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const noteTitle = page.getByRole("textbox", { name: "Title", exact: true });
+  await noteTitle.fill("Changed title");
+  await noteTitle.press("ControlOrMeta+s");
   await expect(input).toBeDisabled();
   await expect(input).toHaveValue("Keep when writes are forbidden");
   await expect(
@@ -990,7 +991,10 @@ for (const width of [1280, 375]) {
     await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
     await expect(page.locator(".workspace-content")).toBeHidden();
     await expect(page.locator(".workspace-sidebar")).toBeHidden();
-    expect((await chat(page).boundingBox())!.width).toBeGreaterThan(width - 50);
+    const workspaceWidth = await page
+      .locator(".workspace-shell")
+      .evaluate((shell) => shell.clientWidth);
+    expect((await chat(page).boundingBox())!.width).toBeCloseTo(workspaceWidth, 0);
     await expect(input).toHaveValue("Draft kept across layouts");
     expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
       true,
