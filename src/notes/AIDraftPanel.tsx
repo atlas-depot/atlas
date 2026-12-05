@@ -39,6 +39,7 @@ function draftFailure(cause: unknown): "conflict" | "missing" | "failed" {
 
 export function AIDraftPanel({
   initial,
+  hidden,
   client,
   enabled,
   onSaved,
@@ -47,6 +48,7 @@ export function AIDraftPanel({
   onCheckNotes,
 }: {
   initial: NoteDraft;
+  hidden?: boolean;
   client: OrganizeClient;
   enabled: boolean;
   onSaved: (note: NoteSnapshot) => void;
@@ -59,7 +61,7 @@ export function AIDraftPanel({
     initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
   );
   const [metadataAttempt, setMetadataAttempt] = useState(0);
-  const [mobileView, setMobileView] = useState<"draft" | "original">("draft");
+  const [reviewView, setReviewView] = useState<"draft" | "original">("draft");
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
     content: initial.content,
@@ -82,7 +84,8 @@ export function AIDraftPanel({
   const metadataFetched = useRef(
     initial.original !== undefined && initial.generation !== undefined,
   );
-  const mobileScroll = useRef<{ draft: number | null; original: number | null }>({
+  const reviewRef = useRef<HTMLElement>(null);
+  const reviewScroll = useRef<{ draft: number | null; original: number | null }>({
     draft: null,
     original: null,
   });
@@ -359,14 +362,16 @@ export function AIDraftPanel({
     }
   }
 
-  function switchMobileView(next: "draft" | "original") {
-    if (next === mobileView) return;
-    mobileScroll.current[mobileView] = window.scrollY;
-    setMobileView(next);
-    const savedScroll = mobileScroll.current[next];
+  function switchReviewView(next: "draft" | "original") {
+    if (next === reviewView) return;
+    const scrollArea =
+      reviewRef.current?.closest(".workspace-content") ?? document.scrollingElement;
+    if (scrollArea) reviewScroll.current[reviewView] = scrollArea.scrollTop;
+    setReviewView(next);
+    const savedScroll = reviewScroll.current[next];
     if (savedScroll !== null) {
       requestAnimationFrame(() => {
-        window.scrollTo({ top: savedScroll, behavior: "instant" });
+        scrollArea?.scrollTo({ top: savedScroll, behavior: "instant" });
       });
     }
   }
@@ -389,8 +394,10 @@ export function AIDraftPanel({
 
   return (
     <section
+      ref={reviewRef}
       className="ai-draft-panel space-y-4"
       aria-label="AI draft"
+      hidden={hidden}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();
@@ -406,18 +413,25 @@ export function AIDraftPanel({
         </div>
         <div className="flex flex-wrap gap-3">
           <Button
+            size="sm"
             disabled={disabled || !valid || error !== null}
             onClick={() => void finish("save")}
           >
             Save as new note
           </Button>
           {error === "save-conflict" ? (
-            <Button variant="outline" disabled={disabled} onClick={() => setConfirm("close")}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => setConfirm("close")}
+            >
               Close panel
             </Button>
           ) : (
             <Button
-              variant="outline"
+              variant="ghost"
+              size="sm"
               disabled={disabled || savePending}
               onClick={() => setConfirm("discard")}
             >
@@ -459,7 +473,12 @@ export function AIDraftPanel({
             </div>
           </dl>
         </details>
-        <span role="status" className="ai-draft-save-status">
+        <span
+          role="status"
+          className={
+            action === "save" || savePending || saving || dirty ? "ai-draft-save-status" : "sr-only"
+          }
+        >
           {action === "save"
             ? "Saving as a new note..."
             : savePending
@@ -512,27 +531,27 @@ export function AIDraftPanel({
         </div>
       )}
 
-      <div className="ai-draft-mobile-switcher" role="group" aria-label="Draft comparison view">
+      <div className="ai-draft-view-switcher" role="group" aria-label="Draft comparison view">
         <Button
           type="button"
-          variant={mobileView === "draft" ? "secondary" : "outline"}
-          aria-pressed={mobileView === "draft"}
-          onClick={() => switchMobileView("draft")}
+          variant={reviewView === "draft" ? "secondary" : "outline"}
+          aria-pressed={reviewView === "draft"}
+          onClick={() => switchReviewView("draft")}
         >
           Editable draft
         </Button>
         <Button
           type="button"
-          variant={mobileView === "original" ? "secondary" : "outline"}
-          aria-pressed={mobileView === "original"}
-          onClick={() => switchMobileView("original")}
+          variant={reviewView === "original" ? "secondary" : "outline"}
+          aria-pressed={reviewView === "original"}
+          onClick={() => switchReviewView("original")}
         >
           Original
         </Button>
       </div>
 
-      {/* Keep both panes mounted so switching views on mobile preserves edits and scroll position. */}
-      <div className="ai-draft-comparison" data-mobile-view={mobileView}>
+      {/* Keep both panes mounted so switching views in a narrow pane preserves edits and scroll position. */}
+      <div className="ai-draft-comparison" data-review-view={reviewView}>
         <section aria-label="Submitted original" className="ai-draft-original-pane space-y-3">
           <h3 className="ai-draft-pane-heading">Submitted original</h3>
           {remote.original?.kind === "request" ? (

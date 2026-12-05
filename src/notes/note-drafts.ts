@@ -1,0 +1,112 @@
+import { z } from "zod";
+import { ifMatchSchema } from "../../shared/http";
+import { createNoteKeySchema, createNoteSchema } from "../../shared/notes";
+
+const creationSchema = z.strictObject({
+  key: createNoteKeySchema,
+  input: createNoteSchema,
+});
+
+const draftSchema = z.strictObject({
+  input: createNoteSchema,
+  etag: ifMatchSchema.nullable(),
+  creation: creationSchema.nullable(),
+  touched: z.number().nonnegative(),
+});
+
+export type PendingNoteCreation = z.infer<typeof creationSchema>;
+type RecordDraft = z.infer<typeof draftSchema>;
+type DraftInput = Omit<RecordDraft, "touched">;
+type Target = string | null;
+type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
+
+export type RecoveredNoteDraft = {
+  key: string;
+  content: string;
+  record: RecordDraft;
+};
+
+function parseDraft(content: string): RecordDraft | undefined {
+  try {
+    const result = draftSchema.safeParse(JSON.parse(content));
+    return result.success ? result.data : undefined;
+  } catch {
+    // A corrupted slot cannot be recovered, but it can still be replaced.
+    return undefined;
+  }
+}
+
+/** One local slot per editor and note keeps two tabs' working copies independent. */
+export function createNoteDraftStorage(
+  ownerId: string,
+  writerId: string,
+  access: () => StorageAccess = () => window.localStorage,
+) {
+  const scope = `atlas.notes-draft.v1:${encodeURIComponent(ownerId)}:`;
+  const prefix = (target: Target) => `${scope}${encodeURIComponent(target ?? "new")}:`;
+  let newSlot = writerId;
+  const keyFor = (target: Target) => `${prefix(target)}${target === null ? newSlot : writerId}`;
+  return {
+    reserveNewSlot() {
+      // A recovered replacement can coexist with a different new note started offline.
+      newSlot = crypto.randomUUID();
+    },
+    read(target: Target, { skipOwned = false } = {}): RecoveredNoteDraft | null {
+      try {
+        const storage = access();
+        let newest: RecoveredNoteDraft | null = null;
+        for (let index = 0; index < storage.length; index++) {
+          const key = storage.key(index);
+          if (!key?.startsWith(prefix(target))) continue;
+          const content = storage.getItem(key);
+          if (content === null) continue;
+          const record = parseDraft(content);
+          if (!record || (target ? !record.etag || record.creation : record.etag)) continue;
+          if (key === keyFor(target)) {
+            if (!skipOwned) return { key, content, record };
+            continue;
+          }
+          if (!newest || record.touched > newest.record.touched) newest = { key, content, record };
+        }
+        return newest;
+      } catch {
+        // Browser policy can disable storage, including reads.
+        return null;
+      }
+    },
+    write(target: Target, draft: DraftInput) {
+      try {
+        const storage = access();
+        const key = keyFor(target);
+        const prior = storage.getItem(key);
+        const next: RecordDraft = { ...draft, touched: Date.now() };
+        const existing = prior ? parseDraft(prior) : undefined;
+        // Effect re-runs for request status alone should not reorder drafts.
+        if (existing && prior === JSON.stringify({ ...next, touched: existing.touched }))
+          return true;
+        storage.setItem(key, JSON.stringify(next));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    clear(target: Target) {
+      try {
+        access().removeItem(keyFor(target));
+      } catch {
+        // Writes remain usable when local persistence is unavailable.
+      }
+    },
+    retire(draft: RecoveredNoteDraft, replacement?: { target: Target }) {
+      if (!draft.key.startsWith(scope) || (replacement && draft.key === keyFor(replacement.target)))
+        return;
+      try {
+        const storage = access();
+        // Recovered copies may still belong to another live tab.
+        if (storage.getItem(draft.key) === draft.content) storage.removeItem(draft.key);
+      } catch {
+        // Never treat failed local cleanup as a failed server save.
+      }
+    },
+  };
+}

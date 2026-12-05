@@ -282,28 +282,17 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
 
   return (
     <div className="notes-workspace">
-      {sessionCheck !== "verified" && (
+      {sessionCheck === "failed" && (
         <div className="space-y-3 px-4 pt-4 sm:px-6">
-          {/* Both live regions stay mounted while paused, so checking-to-failed is announced. */}
-          <div>
-            <p role="status">
-              {sessionCheck === "checking"
-                ? "Checking your session. Note requests are paused."
-                : null}
-            </p>
-            <p role="alert">
-              {sessionCheck === "failed"
-                ? "Could not confirm your session. Your draft is preserved; note requests are paused."
-                : null}
-            </p>
-          </div>
-          {sessionCheck === "failed" && (
-            <Button onClick={() => setAttempt((value) => value + 1)}>Retry session check</Button>
-          )}
+          <p role="alert">
+            Could not confirm your session. Your draft is preserved; note requests are paused.
+          </p>
+          <Button onClick={() => setAttempt((value) => value + 1)}>Retry session check</Button>
         </div>
       )}
       <NotesWorkspace
         key={session.user.id}
+        draftOwnerId={session.user.id}
         account={
           <Popover.Root>
             <Popover.Trigger

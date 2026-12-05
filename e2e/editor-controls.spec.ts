@@ -56,11 +56,74 @@ async function openDocument(page: Page, blocks: unknown[]) {
   return { document: () => note.content as BlockNoteDocument, writes: () => writes };
 }
 
-async function save(page: Page, state: { writes: () => number }) {
-  const before = state.writes();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.poll(state.writes).toBe(before + 1);
+async function expectAutosaved(page: Page, state: { writes: () => number }) {
+  await expect.poll(state.writes).toBeGreaterThan(0);
+  await expect(page.locator("main > header").getByRole("status")).toHaveText("Saved");
 }
+
+test("the save shortcut persists an edit while the autosave clock is stopped", async ({ page }) => {
+  const state = await openDocument(page, [paragraph("Original text")]);
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 10_000));
+  const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+  await editor.fill("Shortcut edit");
+  await expect(page.locator("main > header").getByRole("status")).toHaveText("Unsaved changes");
+  expect(state.writes()).toBe(0);
+
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(state.writes).toBe(1);
+  expect(state.document().blocks[0]).toMatchObject({ content: text("Shortcut edit") });
+});
+
+for (const acceptKey of ["Tab", "Enter"]) {
+  test(`${acceptKey} applies the selected slash command`, async ({ page }) => {
+    await openDocument(page, [paragraph("")]);
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    await editor.click();
+    await page.keyboard.type("/hea");
+    const secondHeading = page.getByRole("option", { name: /^Heading 2\b/ });
+    await expect(secondHeading).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(secondHeading).toHaveAttribute("aria-selected", "true");
+    if (acceptKey === "Tab") {
+      await editor.evaluate((element) => {
+        element.addEventListener(
+          "keydown",
+          () => element.setAttribute("data-tab-propagated", "true"),
+          { capture: true, once: true },
+        );
+      });
+    }
+    await page.keyboard.press(acceptKey);
+    await expect(editor).not.toHaveAttribute("data-tab-propagated", "true");
+    await page.keyboard.type("Selected heading");
+    await expect(editor.getByRole("heading", { level: 2, name: "Selected heading" })).toBeVisible();
+    await expect(secondHeading).toHaveCount(0);
+  });
+}
+
+test("Tab outside the slash menu keeps normal table cell navigation", async ({ page }) => {
+  await openDocument(page, [
+    {
+      id: "tab-table",
+      type: "table",
+      props: {},
+      content: {
+        type: "tableContent",
+        columnWidths: [120, 120],
+        rows: [{ cells: [text("First"), text("Second")] }],
+      },
+      children: [],
+    },
+  ]);
+  const cells = page.getByRole("cell");
+  await cells.first().getByText("First").click();
+  await page.keyboard.press("Tab");
+  await page.keyboard.insertText("Edited ");
+  await expect(cells.nth(1)).toContainText("Edited");
+  await expect(cells.first()).toHaveText("First");
+});
 
 test("language grammars stay lazy behind the complete catalog", async () => {
   const { codeLanguageChoices, createNoteCodeHighlighter } =
@@ -107,7 +170,7 @@ test("unknown code remains readable and catalog alias search saves a deliberate 
   await page.getByRole("option", { name: "Rust", exact: true }).click();
   await expect(picker).toHaveText("Rust");
   await expect.poll(() => unknown.locator("span.shiki").count()).toBeGreaterThan(2);
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     id: "code",
     props: { language: "rust" },
@@ -189,7 +252,7 @@ for (const scenario of [
     });
     await page.keyboard.press("ArrowRight");
     await page.keyboard.insertText(" ");
-    await save(page, state);
+    await expectAutosaved(page, state);
     expect(state.document().blocks[0]).toMatchObject({
       props: { language: scenario.language },
       content: text(scenario.source + " "),
@@ -225,7 +288,7 @@ test("block color checkmarks update immediately and persist", async ({ page }) =
   await expect(red).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     props: { textColor: "red", backgroundColor: "blue" },
   });
@@ -237,7 +300,7 @@ test("quote input shortcut creates a real quote with keyboard undo and redo", as
   await editor.click();
   await page.keyboard.type("> A source worth keeping");
   await expect(page.locator('[data-content-type="quote"]')).toHaveText("A source worth keeping");
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     type: "quote",
     content: text("A source worth keeping"),
@@ -271,7 +334,7 @@ test("table cells stay editable and their controls render at mobile width", asyn
   await expect(cell).toContainText("edited");
   await cell.hover();
   await expect(page.locator(".bn-table-handle").first()).toBeVisible();
-  await save(page, state);
+  await expectAutosaved(page, state);
   await page.reload();
   await expect(cell).toContainText("edited");
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);

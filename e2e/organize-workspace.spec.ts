@@ -253,35 +253,67 @@ async function fixture(page: Page) {
     },
   };
 }
+async function openEnhanced(page: Page) {
+  await page.getByRole("button", { name: "Enhanced", exact: true }).click();
+}
+
+async function closeChat(page: Page) {
+  const close = page.getByRole("button", { name: "Close chat", exact: true });
+  if (await close.isVisible()) await close.click();
+}
+
+async function showNotesList(page: Page) {
+  if (!(await page.getByRole("navigation", { name: "Notes", exact: true }).isVisible())) {
+    await page
+      .getByRole("navigation", { name: "Workspace", exact: true })
+      .getByRole("button", { name: "Notes", exact: true })
+      .click();
+  }
+}
+
 const panel = (page: Page) => page.getByRole("region", { name: "AI draft", exact: true });
 const draftEditor = (page: Page) =>
   panel(page).getByRole("textbox", { name: /^(Note content|Markdown source)$/ });
 
-test("Save & organize binds the saved revision and preserves source while draft edits survive reload", async ({
+test("Generate draft binds the saved revision and preserves source while draft edits survive reload", async ({
   page,
 }, testInfo) => {
   const state = await fixture(page);
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toHaveCount(0);
+  await openEnhanced(page);
+  expect(state.starts).toEqual([]);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Saved source revision");
-  await page.getByRole("button", { name: "Save & organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(panel(page)).toBeVisible();
   expect(state.starts).toEqual(['"source-2"']);
   expect(state.sourceWrites).toHaveLength(1);
   expect(state.handoffs).toBe(1);
-  await expect(page.getByRole("region", { name: "Original note", exact: true })).toBeHidden();
+  await expect(page.getByRole("region", { name: "Original note", exact: true })).toBeVisible();
   await expectEditorContent(draftEditor(page), "Generated note");
   await draftEditor(page).fill("My revised generated note");
+  await page.getByRole("button", { name: "Plain", exact: true }).click();
+  await expect(panel(page)).toBeHidden();
+  const original = page.getByRole("region", { name: "Original note", exact: true });
+  await expectEditorContent(
+    original.getByRole("textbox", { name: /^(Note content|Markdown source)$/ }),
+    "Original note",
+  );
+  await openEnhanced(page);
+  await expectEditorContent(draftEditor(page), "My revised generated note");
   await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
   await page.reload();
+  await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "My revised generated note");
   await expect(panel(page).getByRole("link", { name: "Reference" })).toHaveAttribute(
     "href",
     "https://example.com/reference",
   );
-  await expect(page.locator("main > header").getByRole("status")).toBeHidden();
+  await expect(page.locator("main > header").getByRole("status")).toHaveClass(/\bsr-only\b/);
   await expect(
     panel(page).locator("header").getByRole("button", { name: "Save as new note", exact: true }),
   ).toBeVisible();
+  await closeChat(page);
   const originalBox = await panel(page)
     .getByRole("region", { name: "Submitted original", exact: true })
     .boundingBox();
@@ -305,8 +337,9 @@ test("a source save conflict never starts generation", async ({ page }) => {
   const state = await fixture(page);
   state.failSourceSave();
   await page.goto("/");
+  await openEnhanced(page);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep my text");
-  await page.getByRole("button", { name: "Save & organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeVisible();
   expect(state.starts).toEqual([]);
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
@@ -320,10 +353,12 @@ test("existing work reconnects without another start and a deleted-source draft 
   const state = await fixture(page);
   state.resumeRun();
   await page.goto("/");
+  await openEnhanced(page);
   await expect(draftEditor(page)).toBeVisible();
   expect(state.starts).toEqual([]);
   state.resumeDraft({ deleted: true });
   await page.reload();
+  await openEnhanced(page);
   await expect(panel(page)).toContainText("The source note was deleted.");
   await panel(page).getByRole("button", { name: "Discard draft", exact: true }).click();
   await page.getByRole("button", { name: "Keep editing", exact: true }).click();
@@ -340,7 +375,8 @@ test("failed generation offers an explicit retry and a lost final save recovers 
   const state = await fixture(page);
   state.failGeneration(true);
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(page.getByRole("region", { name: "Organize progress" })).toContainText(
     "Generation failed",
   );
@@ -365,6 +401,7 @@ test("a conflicting draft autosave retains local edits until explicit reload con
   state.resumeDraft({ stale: true });
   state.conflictDraftSave();
   await page.goto("/");
+  await openEnhanced(page);
   await expect(panel(page)).toContainText("This draft belongs to an older version.");
   await draftEditor(page).fill("Keep my unsaved draft");
   await expect(panel(page).getByRole("alert")).toContainText("This draft changed elsewhere.");
@@ -381,7 +418,8 @@ test("lost handoff, autosave and discard responses reconcile committed state", a
   const state = await fixture(page);
   state.loseHandoff();
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(draftEditor(page)).toBeVisible();
   expect(state.handoffs).toBe(1);
   state.loseDraftSave();
@@ -389,6 +427,7 @@ test("lost handoff, autosave and discard responses reconcile committed state", a
   await expect(panel(page).getByRole("status")).toHaveText("Draft saved");
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
   await page.reload();
+  await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "Recovered draft edits");
   state.loseDiscard();
   await panel(page).getByRole("button", { name: "Discard draft", exact: true }).click();
@@ -415,6 +454,7 @@ test("running work reconnects and cancellation never creates a note", async ({ p
     return route.fulfill({ json: { runId, status: "cancelled" } });
   });
   await page.goto("/");
+  await openEnhanced(page);
   await expect(page.getByRole("region", { name: "Organize progress" })).toContainText(
     "Connection interrupted.",
   );
@@ -442,6 +482,7 @@ test("a rejected final save can reload the current draft and save with its new r
   state.resumeDraft();
   state.conflictFinalSave();
   await page.goto("/");
+  await openEnhanced(page);
   await expect(draftEditor(page)).toBeVisible();
   await panel(page).getByRole("button", { name: "Save as new note", exact: true }).click();
   await expect(panel(page).getByRole("alert")).toContainText("This draft changed elsewhere.");
@@ -490,7 +531,8 @@ test("reconnecting other work does not erase local edits to a remotely removed d
     await route.abort("failed");
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await draftEditor(page).fill("Do not lose these local edits");
   transferred = true;
   failStart();
@@ -507,6 +549,7 @@ test("session revalidation pauses draft autosave and account switching clears pr
   state.resumeDraft();
   await page.clock.install({ time: new Date(date) });
   await page.goto("/");
+  await openEnhanced(page);
   await expect(draftEditor(page)).toBeVisible();
   // Settle the initial Markdown import, then freeze the edit-to-focus interval.
   await page.clock.pauseAt(new Date("2026-11-05T12:01:00.000Z"));
@@ -529,8 +572,11 @@ test("session revalidation pauses draft autosave and account switching clears pr
     if (request.url().includes("/api/note-drafts/") && request.method() === "PUT") writes++;
   });
   await draftEditor(page).fill("Private Alice draft");
+  const sessionCheck = page.waitForRequest("**/api/auth/session");
   await page.evaluate("window.dispatchEvent(new Event('focus'))");
-  await expect(page.getByText("Checking your session. Note requests are paused.")).toBeVisible();
+  await sessionCheck;
+  await expect(page.getByText("Checking your session. Note requests are paused.")).toHaveCount(0);
+  await expectEditorContent(draftEditor(page), "Private Alice draft");
   await page.clock.fastForward(1_000);
   expect(writes).toBe(0);
   await page.route(organizeWorkUrl, (route) => route.fulfill({ json: { runs: [], drafts: [] } }));
@@ -555,6 +601,7 @@ test("generated Markdown imports into rich blocks and persists JSON before any m
     "\n```\n";
   if (state.draft) state.draft.content = markdown;
   await page.goto("/");
+  await openEnhanced(page);
   await expect(
     panel(page).getByRole("textbox", { name: "Note content", exact: true }),
   ).toBeVisible();
@@ -575,6 +622,7 @@ test("generated Markdown imports into rich blocks and persists JSON before any m
     { type: "text", text: code, styles: {} },
   ]);
   await page.reload();
+  await openEnhanced(page);
   await expect(
     panel(page).getByRole("textbox", { name: "Note content", exact: true }),
   ).toBeVisible();
@@ -605,6 +653,7 @@ test("unsupported generated Markdown stays exact editable source with no remote 
     if (request.url().includes("untrusted.example.test")) remoteRequests.push(request.url());
   });
   await page.goto("/");
+  await openEnhanced(page);
   await expect(
     panel(page).getByRole("textbox", { name: "Markdown source", exact: true }),
   ).toHaveValue(markdown);
@@ -624,6 +673,7 @@ test("remote draft refresh preserves visible oversized edits until explicit conf
   state.resumeDraft();
   await page.clock.install();
   await page.goto("/");
+  await openEnhanced(page);
   await expect(draftEditor(page)).toBeVisible();
   await page.clock.runFor(1_000);
   await expect.poll(() => typeof state.draft?.content).toBe("object");
@@ -668,12 +718,13 @@ test("a confirmed missing run can be dismissed without stranding Organize", asyn
     route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Missing" } } }),
   );
   await page.goto("/");
+  await openEnhanced(page);
   await expect(page.getByRole("button", { name: "Dismiss generation", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel generation", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Dismiss generation", exact: true }).click();
   await expect(page.getByRole("region", { name: "Organize progress", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toBeEnabled();
   expect(state.starts).toEqual([]);
 });
 
@@ -693,6 +744,7 @@ test("a missing run recovers an already delivered draft before offering dismissa
     route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Missing" } } }),
   );
   await page.goto("/");
+  await openEnhanced(page);
   await expect(draftEditor(page)).toBeVisible();
   await expect(page.getByRole("region", { name: "Organize progress", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Dismiss generation", exact: true })).toHaveCount(
@@ -716,6 +768,7 @@ test("missing run recovery stays retryable while the delivered-draft check is un
     route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Missing" } } }),
   );
   await page.goto("/");
+  await openEnhanced(page);
   await expect(
     page.getByRole("button", { name: "Reconnect generation", exact: true }),
   ).toBeVisible();
@@ -732,6 +785,7 @@ test("invalid source-mode draft edits show validation and recover after correcti
   const original = "<div>Keep this source</div>";
   if (state.draft) state.draft.content = original;
   await page.goto("/");
+  await openEnhanced(page);
   const editor = panel(page).getByRole("textbox", { name: "Markdown source", exact: true });
   await expect(editor).toHaveValue(original);
   await editor.fill(original + "\u0000");
@@ -801,10 +855,11 @@ for (const settled of [false, true]) {
       return route.fulfill({ json: { runId, status: "cancelled" } });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Organize", exact: true }).click();
+    await openEnhanced(page);
+    await page.getByRole("button", { name: "Generate draft", exact: true }).click();
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await expect.poll(() => listCalls).toBe(3);
-    await page.getByRole("button", { name: "Organize", exact: true }).click();
+    await page.getByRole("button", { name: "Generate draft", exact: true }).click();
     const progress = page.getByRole("region", { name: "Organize progress", exact: true });
     await expect(progress).toContainText("Writing your draft");
     if (settled) {
@@ -822,10 +877,12 @@ for (const settled of [false, true]) {
     );
     if (settled) {
       await expect(progress).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toBeEnabled();
     } else {
       await expect(progress).toBeVisible();
-      await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: "Generate draft", exact: true }),
+      ).toBeDisabled();
     }
     expect(starts).toBe(2);
   });
@@ -838,6 +895,7 @@ for (const changed of ["edited", "deleted"] as const) {
     const state = await fixture(page);
     state.resumeDraft();
     await page.goto("/");
+    await openEnhanced(page);
     await expect(draftEditor(page)).toBeVisible();
     state.loseFinalSave();
     await panel(page).getByRole("button", { name: "Save as new note", exact: true }).click();
@@ -893,12 +951,14 @@ for (const changed of ["edited", "deleted"] as const) {
       await expect.poll(() => listReads).toBe(2);
     }
     await expectEditorContent(draftEditor(page), "Generated note");
-    if (changed === "edited")
+    if (changed === "edited") {
+      await showNotesList(page);
       await expect(
         page
           .getByRole("navigation", { name: "Notes", exact: true })
           .getByRole("button", { name: "Changed elsewhere", exact: true }),
       ).toBeVisible();
+    }
     await panel(page).getByRole("button", { name: "Close panel", exact: true }).click();
     await page.getByRole("button", { name: "Keep panel open", exact: true }).click();
     await expectEditorContent(draftEditor(page), "Generated note");
@@ -924,10 +984,11 @@ test("a source changed after handoff keeps the draft's bound origin when saved",
 }) => {
   const state = await fixture(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(draftEditor(page)).toBeVisible();
   expect(state.draft?.source.revision).toBe(1);
-  // Another client can edit the source while the draft comparison occupies this workspace.
+  // Another client can edit the source while the draft comparison is open.
   const status = await page.evaluate(async (id) => {
     const response = await fetch(`/api/notes/${id}`, {
       method: "PUT",
@@ -939,6 +1000,7 @@ test("a source changed after handoff keeps the draft's bound origin when saved",
   expect(status).toBe(200);
   await expect.poll(() => state.source.title).toBe("Source edited later");
   await page.reload();
+  await openEnhanced(page);
   await expect(panel(page)).toContainText(
     "The source note has changed. This draft belongs to an older version.",
   );
@@ -963,6 +1025,7 @@ test("an uncertain source-mode save leaves its exact text selectable and copyabl
   const source = "<div>Keep this exact source</div>\n\n$unconverted$";
   if (state.draft) state.draft.content = source;
   await page.goto("/");
+  await openEnhanced(page);
   const editor = panel(page).getByRole("textbox", { name: "Markdown source", exact: true });
   await expect(editor).toHaveValue(source);
   state.loseFinalSave();
@@ -995,9 +1058,10 @@ test("standalone request creates a draft with no saved note selected, shows prov
 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
-  await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save & organize", exact: true })).toBeDisabled();
+  await openEnhanced(page);
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toBeDisabled();
 
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
   const requestInput = page.getByRole("textbox", { name: "Request or rough text", exact: true });
   await expect(requestInput).toBeVisible();
   await requestInput.fill(requestText);
@@ -1017,6 +1081,7 @@ test("standalone request creates a draft with no saved note selected, shows prov
   await expect(provenance.locator('time[datetime="2026-11-30T09:00:00.000Z"]')).toBeVisible();
   await panel(page).getByText("Details", { exact: true }).click();
 
+  await closeChat(page);
   const submittedOriginal = panel(page).getByRole("region", {
     name: "Submitted original",
     exact: true,
@@ -1059,6 +1124,7 @@ test("standalone request creates a draft with no saved note selected, shows prov
   await panel(page).getByRole("button", { name: "Save as new note", exact: true }).click();
   await expect(panel(page)).toHaveCount(0);
 
+  await showNotesList(page);
   const noteItems = page.getByRole("navigation", { name: "Notes", exact: true }).locator("li");
   await expect(noteItems).toHaveCount(1);
   await page
@@ -1091,17 +1157,19 @@ test("instructed organize of Planning notes compares exact original, preserves m
 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
+  await openEnhanced(page);
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     "Planning notes",
   );
 
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
   // Enter optional instruction and trigger a failed first generation, then retry.
   const instructionInput = page.getByRole("textbox", {
     name: "Organize instruction (optional)",
     exact: true,
   });
   await instructionInput.fill(instructionText);
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
 
   const progress = page.getByRole("region", { name: "Organize progress", exact: true });
   await expect(progress).toContainText("Generation failed. Your original is unchanged.");
@@ -1122,6 +1190,7 @@ test("instructed organize of Planning notes compares exact original, preserves m
   });
 
   // Verify exact submitted original (test size, target, instruction) and provenance.
+  await closeChat(page);
   const submittedOriginal = panel(page).getByRole("region", {
     name: "Submitted original",
     exact: true,
@@ -1172,13 +1241,14 @@ test("instructed organize of Planning notes compares exact original, preserves m
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     "Planning notes",
   );
+  await showNotesList(page);
   await expect(
     page.getByRole("navigation", { name: "Notes", exact: true }).locator("li"),
   ).toHaveCount(1);
 
   // Run again and exercise a lost save response reconciling into one saved note.
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   await expect(panel(page)).toBeVisible();
   state.loseNextSave();
   await panel(page).getByRole("button", { name: "Save as new note", exact: true }).click();
@@ -1245,12 +1315,14 @@ test("legacy draft distinguishes unavailable metadata from a retryable read fail
     },
   );
   await page.goto("/");
+  await openEnhanced(page);
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByRole("heading", { name: "AI draft", exact: true })).toBeVisible();
   await panel(page).getByText("Details", { exact: true }).click();
   const provenance = panel(page).getByLabel("Draft provenance");
   await expect(panel(page).locator("header")).toContainText("Request");
   // A transient metadata fetch failure is retryable and never mislabeled as a legacy draft.
+  await closeChat(page);
   await expect(provenance).toContainText("Could not load");
   await expect(
     panel(page).getByRole("region", { name: "Submitted original", exact: true }),
@@ -1301,6 +1373,9 @@ test("restoring a failed request only replaces existing composer text after conf
   );
 
   await page.goto("/");
+
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
   const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
   await input.fill("Unsubmitted work");
   const restoreButton = page.getByRole("button", { name: "Restore failed request", exact: true });
@@ -1320,6 +1395,8 @@ test("retrying a failed standalone run uses its original input and preserves the
 }) => {
   const { starts } = await serveReviewScenario(page, { failFirst: true });
   await page.goto("/");
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
   const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
   await input.fill("The first request");
   await page.getByRole("button", { name: "Create draft", exact: true }).click();
@@ -1341,21 +1418,153 @@ test("retrying a failed standalone run uses its original input and preserves the
   await expect(input).toHaveValue(unrelated);
 });
 
+test("a retried request keeps its original note scope after switching notes", async ({ page }) => {
+  const { starts } = await serveReviewScenario(page, { source: planningNote, failFirst: true });
+  const otherNote: Note = { ...planningNote, id: sourceId, title: "Other notes" };
+  await page.route("**/api/notes", (route) =>
+    route.fulfill({ json: { notes: [planningNote, otherNote].map(toListRow) } }),
+  );
+  await page.route(`**/api/notes/${otherNote.id}`, (route) =>
+    route.fulfill({ json: otherNote, headers: compressedHeaders('"other-1"') }),
+  );
+
+  await page.goto("/");
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(planningNote.title);
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const text = "Create a release checklist.";
+  await page.getByRole("textbox", { name: "Request or rough text", exact: true }).fill(text);
+  await page.getByRole("button", { name: "Create draft", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
+  await expect(progress).toContainText("Generation failed.");
+
+  await showNotesList(page);
+  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
+  await notes.getByRole("button", { name: otherNote.title, exact: true }).click();
+  await expect(title).toHaveValue(otherNote.title);
+  await progress.getByRole("button", { name: "Retry generation", exact: true }).click();
+  const reviewOther = page.getByRole("button", { name: "Review other drafts (1)", exact: true });
+  await expect(reviewOther).toBeVisible();
+  await expect(panel(page)).toBeHidden();
+  expect(starts.map(({ body }) => body)).toEqual([
+    { kind: "request", text },
+    { kind: "request", text },
+  ]);
+
+  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+  await expect(draftEditor(page)).toBeVisible();
+  await expect(reviewOther).toBeHidden();
+
+  await page.reload();
+  await openEnhanced(page);
+  await expect(reviewOther).toBeVisible();
+  await reviewOther.click();
+  await expect(draftEditor(page)).toBeVisible();
+});
+
+test("a draft for another note stays reviewable without blocking generation", async ({ page }) => {
+  const state = await fixture(page);
+  state.resumeDraft();
+  const otherRunId = "00000000-0000-4000-8000-000000000303";
+  await page.route("**/api/notes", (route) =>
+    route.fulfill({ json: { notes: [state.source, planningNote].map(toListRow) } }),
+  );
+  await page.route(`**/api/notes/${planningNote.id}`, (route) =>
+    route.fulfill({ json: planningNote, headers: compressedHeaders('"plan-1"') }),
+  );
+  await page.route(`**/api/notes/${planningNote.id}/organize`, (route) =>
+    route.fulfill({ status: 202, json: { runId: otherRunId, status: "accepted" } }),
+  );
+  await page.route(`**/api/organize-runs/${otherRunId}`, (route) =>
+    route.fulfill({ json: { runId: otherRunId, status: "running", phase: "writing" } }),
+  );
+
+  await page.goto("/");
+  await openEnhanced(page);
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toHaveCount(0);
+
+  await showNotesList(page);
+  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
+  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+  await expect(panel(page)).toBeHidden();
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const request = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await request.fill("An unsent request for later.");
+
+  await page.getByRole("button", { name: "Review other drafts (1)", exact: true }).click();
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(request).toBeHidden();
+  await page.getByRole("button", { name: "Hide other drafts", exact: true }).click();
+  await expect(request).toHaveValue("An unsent request for later.");
+
+  const started = page.waitForRequest(`**/api/notes/${planningNote.id}/organize`);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
+  expect((await started).headers()["if-match"]).toBe('"plan-1"');
+  await expect(page.getByRole("region", { name: "Organize progress" })).toContainText(
+    "Writing your draft",
+  );
+  expect(state.starts).toHaveLength(0);
+
+  await notes.getByRole("button", { name: state.source.title, exact: true }).click();
+  await expectEditorContent(draftEditor(page), "Generated note");
+  await expect(request).toBeHidden();
+});
+
+test("note generation ignores a collapsed instruction and tucks away the request composer during review", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto("/");
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
+  const instruction = page.getByRole("textbox", { name: "Organize instruction (optional)" });
+  await instruction.fill("An instruction that must stay unused.");
+  await page.getByRole("button", { name: "Hide instruction", exact: true }).click();
+
+  await page.getByRole("button", { name: "Draft from request", exact: true }).click();
+  const request = page.getByRole("textbox", { name: "Request or rough text", exact: true });
+  await request.fill("Unsubmitted request text");
+  const start = page.waitForRequest(
+    (candidate) =>
+      candidate.method() === "POST" &&
+      /\/api\/(?:organize-runs|notes\/[^/]+\/organize)$/.test(new URL(candidate.url()).pathname),
+  );
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
+  const generationRequest = await start;
+  expect(new URL(generationRequest.url()).pathname).toBe(`/api/notes/${sourceId}/organize`);
+  expect(generationRequest.postData()).toBeNull();
+  await expect(panel(page)).toBeVisible();
+  await expect(request).toBeHidden();
+  expect(state.starts).toHaveLength(1);
+
+  await panel(page).getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page.getByRole("button", { name: "Discard permanently", exact: true }).click();
+  await expect(request).toBeVisible();
+  await expect(request).toHaveValue("Unsubmitted request text");
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
+  await expect(instruction).toHaveValue("An instruction that must stay unused.");
+});
+
 test("a failed note run reopened without its instruction offers dismissal instead of retry", async ({
   page,
 }) => {
   const state = await serveReviewScenario(page, { source: planningNote, failFirst: true });
   await page.goto("/");
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Add instruction", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Organize instruction (optional)" })
     .fill("Write an outline.");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   const progress = page.getByRole("region", { name: "Organize progress", exact: true });
   await expect(progress.getByRole("button", { name: "Retry generation" })).toBeVisible();
   await page.reload();
+  await openEnhanced(page);
   await expect(progress).toContainText("Generation failed.");
   await expect(progress.getByRole("button", { name: "Retry generation" })).toHaveCount(0);
   await progress.getByRole("button", { name: "Dismiss generation" }).click();
   expect(state.starts).toHaveLength(1);
-  await expect(page.getByRole("button", { name: "Organize", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Generate draft", exact: true })).toBeEnabled();
 });
