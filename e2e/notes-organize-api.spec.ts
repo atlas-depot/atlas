@@ -84,6 +84,11 @@ test("a standalone request produces a titled draft without creating a source not
   expect(await notes(page)).toEqual([]);
 });
 
+async function selectDraftAction(page: Page, name: string) {
+  await page.getByRole("button", { name: "Draft actions", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 async function openEnhanced(page: Page) {
   await page.getByRole("button", { name: "Enhanced", exact: true }).click();
 }
@@ -171,7 +176,7 @@ test("Generate draft keeps its source and saves an edited derivative through rel
   );
   await expectEditorContent(draftContent, /Keep this edit after reload\./);
   expect((await work(page)).drafts[0].content).toEqual(edited.content);
-  await panel.getByRole("button", { name: "Save as new note", exact: true }).click();
+  await selectDraftAction(page, "Save as new note");
   await expect.poll(async () => (await notes(page)).length).toBe(2);
   const after = await notes(page);
   expect(after.find((note) => note.id === source.id)).toEqual(summaryOf(original));
@@ -212,7 +217,7 @@ test("a source deleted after handoff still permits a separate save with provenan
   await page.reload();
   await openEnhanced(page);
   await expect(panel).toContainText(/source.*deleted/i);
-  await panel.getByRole("button", { name: "Save as new note", exact: true }).click();
+  await selectDraftAction(page, "Save as new note");
   await expect.poll(async () => (await notes(page)).length).toBe(1);
   const [derivative] = await notes(page);
   expect(derivative.id).not.toBe(source.id);
@@ -251,7 +256,7 @@ test("discarding an edited private draft preserves the Planning notes source acr
   await expect
     .poll(async () => noteContentPlainText((await work(page)).drafts[0].content))
     .toContain(edit);
-  await panel.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await selectDraftAction(page, "Discard draft");
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Discard permanently", exact: true })

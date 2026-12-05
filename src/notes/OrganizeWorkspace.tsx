@@ -643,7 +643,7 @@ export function OrganizeWorkspace({
           <AIDraftPanel
             key={draft.id}
             initial={draft}
-            hidden={!otherDraftsOpen && !visibleDraftIds.has(draft.id)}
+            hidden={mode === "plain" || (!otherDraftsOpen && !visibleDraftIds.has(draft.id))}
             client={client}
             enabled={enabled}
             onCheckNotes={onCheckNotes}

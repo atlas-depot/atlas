@@ -295,39 +295,48 @@
   color: var(--muted-foreground);
 }
 
-.atlas-note-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
+.atlas-edited {
+  align-self: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 16px;
+  white-space: nowrap;
 }
 
 .atlas-note-modes {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--atlas-selected);
+  display: flex;
+  width: fit-content;
+  gap: 3px;
 }
 
 .atlas-note-modes button {
+  border-radius: 6px;
+  color: var(--muted-foreground);
   font-size: 12px;
   padding-inline: 9px;
 }
 
 .atlas-note-modes [aria-pressed="true"] {
-  background: var(--background);
+  background: var(--atlas-selected);
   color: var(--foreground);
 }
 
-.atlas-note-details > summary {
-  width: fit-content;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  cursor: pointer;
+.atlas-notes-shell[data-note-mode="enhanced"]:has(.ai-draft-panel:not([hidden]))
+  > .workspace-header
+  .atlas-edited,
+.atlas-notes-shell[data-note-mode="enhanced"]
+  .note-detail:has(.ai-draft-panel:not([hidden]))
+  :is(.atlas-original-heading, .atlas-original-editor, .atlas-original-preview) {
+  display: none;
+}
+
+.atlas-notes-shell[data-example="false"] .editor-history {
+  opacity: 0;
+}
+
+.atlas-notes-shell[data-example="false"] .rich-note-editor:focus-within .editor-history,
+.atlas-notes-shell[data-example="false"] .editor-history:hover {
+  opacity: 1;
 }
 
 .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor {
@@ -549,6 +558,24 @@
     right: 0;
   }
 
+  .atlas-notes-shell .atlas-edited {
+    position: absolute;
+    inset: 40px 60px auto auto;
+  }
+
+  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) {
+    position: relative;
+  }
+
+  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) .note-title-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .atlas-notes-shell .note-editor-plane:has(.atlas-note-modes) .note-title-row > button {
+    position: absolute;
+    inset: 0 0 auto auto;
+  }
+
   .atlas-notes-shell .workspace-content {
     grid-area: 2 / 1;
     padding: 31px 20px 24px;
@@ -609,25 +636,7 @@
 }
 
 @media (min-width: 1024px) {
-  .atlas-notes-shell[data-note-mode="plain"][data-example="false"]
-    .note-editor-plane
-    .rich-note-editor {
-    position: relative;
-  }
-
-  .atlas-notes-shell[data-note-mode="plain"][data-example="false"]
-    .note-editor-plane
-    .editor-history {
-    position: absolute;
-    z-index: 1;
-    inset: -36px 0 auto auto;
-    padding: 0;
-  }
-
-  .atlas-notes-shell[data-note-mode="plain"][data-example="false"]
-    .note-editor-plane
-    .editor-history
-    button {
+  .atlas-notes-shell[data-example="false"] .atlas-original-editor .editor-history button {
     width: 32px;
     min-width: 32px;
     min-height: 28px;
