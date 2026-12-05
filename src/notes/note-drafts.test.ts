@@ -76,6 +76,28 @@ describe("local note drafts", () => {
     expect(drafts.read(null)?.record.input).toEqual(input);
   });
 
+  it("reuses a legacy capture identifier and prefers a previously submitted request key", () => {
+    const device = fakeStorage();
+    const legacy = createNoteDraftStorage("alice", noteId, () => device);
+    const recovered = createNoteDraftStorage("alice", "another-tab", () => device);
+    legacy.write(null, { input, etag: null, creation: null });
+    expect(recovered.read(null)?.record.captureKey).toBe(noteId);
+    legacy.write(null, { input, etag: null, creation: { key: creationId, input } });
+    expect(recovered.read(null)?.record.captureKey).toBe(creationId);
+  });
+
+  it("discovers only unlisted notes for the same account", () => {
+    const device = fakeStorage();
+    const drafts = createNoteDraftStorage("alice", "first", () => device);
+    const inaccessible = createNoteDraftStorage("bob", "first", () => device);
+    drafts.write(noteId, { input, etag: '"v1"', creation: null });
+    drafts.write(null, { input, etag: null, creation: null });
+    inaccessible.write(creationId, { input, etag: '"v1"', creation: null });
+    expect(drafts.readUnlisted(new Set(), null)?.id).toBe(noteId);
+    expect(drafts.readUnlisted(new Set([noteId]), null)).toBeNull();
+    expect(drafts.readUnlisted(new Set(), noteId)).toBeNull();
+  });
+
   it("replaces invalid JSON in its own slot with a valid working copy", () => {
     const device = fakeStorage();
     const drafts = createNoteDraftStorage("alice", "first", () => device);
