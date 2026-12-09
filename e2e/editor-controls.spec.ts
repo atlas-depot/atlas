@@ -56,11 +56,76 @@ async function openDocument(page: Page, blocks: unknown[]) {
   return { document: () => note.content as BlockNoteDocument, writes: () => writes };
 }
 
-async function save(page: Page, state: { writes: () => number }) {
-  const before = state.writes();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.poll(state.writes).toBe(before + 1);
+async function expectAutosaved(page: Page, state: { writes: () => number }) {
+  await expect.poll(state.writes).toBeGreaterThan(0);
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText("Saved");
 }
+
+test("the save shortcut persists an edit while the autosave clock is stopped", async ({ page }) => {
+  const state = await openDocument(page, [paragraph("Original text")]);
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 10_000));
+  const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+  await editor.fill("Shortcut edit");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText(
+    "Unsaved changes",
+  );
+  expect(state.writes()).toBe(0);
+
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(state.writes).toBe(1);
+  expect(state.document().blocks[0]).toMatchObject({ content: text("Shortcut edit") });
+});
+
+for (const acceptKey of ["Tab", "Enter"]) {
+  test(`${acceptKey} applies the selected slash command`, async ({ page }) => {
+    await openDocument(page, [paragraph("")]);
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    await editor.click();
+    await page.keyboard.type("/hea");
+    const secondHeading = page.getByRole("option", { name: /^Heading 2\b/ });
+    await expect(secondHeading).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(secondHeading).toHaveAttribute("aria-selected", "true");
+    if (acceptKey === "Tab") {
+      await editor.evaluate((element) => {
+        element.addEventListener(
+          "keydown",
+          () => element.setAttribute("data-tab-propagated", "true"),
+          { capture: true, once: true },
+        );
+      });
+    }
+    await page.keyboard.press(acceptKey);
+    await expect(editor).not.toHaveAttribute("data-tab-propagated", "true");
+    await page.keyboard.type("Selected heading");
+    await expect(editor.getByRole("heading", { level: 2, name: "Selected heading" })).toBeVisible();
+    await expect(secondHeading).toHaveCount(0);
+  });
+}
+
+test("Tab outside the slash menu keeps normal table cell navigation", async ({ page }) => {
+  await openDocument(page, [
+    {
+      id: "tab-table",
+      type: "table",
+      props: {},
+      content: {
+        type: "tableContent",
+        columnWidths: [120, 120],
+        rows: [{ cells: [text("First"), text("Second")] }],
+      },
+      children: [],
+    },
+  ]);
+  const cells = page.getByRole("cell");
+  await cells.first().getByText("First").click();
+  await page.keyboard.press("Tab");
+  await page.keyboard.insertText("Edited ");
+  await expect(cells.nth(1)).toContainText("Edited");
+  await expect(cells.first()).toHaveText("First");
+});
 
 test("language grammars stay lazy behind the complete catalog", async () => {
   const { codeLanguageChoices, createNoteCodeHighlighter } =
@@ -107,7 +172,7 @@ test("unknown code remains readable and catalog alias search saves a deliberate 
   await page.getByRole("option", { name: "Rust", exact: true }).click();
   await expect(picker).toHaveText("Rust");
   await expect.poll(() => unknown.locator("span.shiki").count()).toBeGreaterThan(2);
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     id: "code",
     props: { language: "rust" },
@@ -189,7 +254,7 @@ for (const scenario of [
     });
     await page.keyboard.press("ArrowRight");
     await page.keyboard.insertText(" ");
-    await save(page, state);
+    await expectAutosaved(page, state);
     expect(state.document().blocks[0]).toMatchObject({
       props: { language: scenario.language },
       content: text(scenario.source + " "),
@@ -225,7 +290,7 @@ test("block color checkmarks update immediately and persist", async ({ page }) =
   await expect(red).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     props: { textColor: "red", backgroundColor: "blue" },
   });
@@ -237,7 +302,7 @@ test("quote input shortcut creates a real quote with keyboard undo and redo", as
   await editor.click();
   await page.keyboard.type("> A source worth keeping");
   await expect(page.locator('[data-content-type="quote"]')).toHaveText("A source worth keeping");
-  await save(page, state);
+  await expectAutosaved(page, state);
   expect(state.document().blocks[0]).toMatchObject({
     type: "quote",
     content: text("A source worth keeping"),
@@ -271,64 +336,132 @@ test("table cells stay editable and their controls render at mobile width", asyn
   await expect(cell).toContainText("edited");
   await cell.hover();
   await expect(page.locator(".bn-table-handle").first()).toBeVisible();
-  await save(page, state);
+  await expectAutosaved(page, state);
   await page.reload();
   await expect(cell).toContainText("edited");
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
 });
 
-for (const width of [375, 320])
-  test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
-    page,
-  }, testInfo) => {
-    await page.setViewportSize({ width, height: 900 });
-    await openDocument(page, [
-      { ...paragraph("A quoted thought"), id: "quote", type: "quote" },
-      code("python", 'print("A small example")'),
-    ]);
-    const quote = page.locator('[data-content-type="quote"]');
-    await quote.hover();
-    const add = page.getByRole("button", { name: "Add block", exact: true });
-    const menu = page.getByRole("button", { name: "Open block menu", exact: true });
-    await expect(menu).toBeVisible();
-    const quoteRect = (await quote.boundingBox())!;
-    const addRect = (await add.boundingBox())!;
-    const menuRect = (await menu.boundingBox())!;
-    for (const rect of [addRect, menuRect]) {
-      expect(rect.width).toBeGreaterThanOrEqual(44);
-      expect(rect.height).toBeGreaterThanOrEqual(44);
-      expect(rect.x).toBeGreaterThanOrEqual(0);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(quoteRect.x);
+test.describe("mobile block controls", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("long notes keep history actions in the top menu when scrolling", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openDocument(
+      page,
+      Array.from({ length: 64 }, (_, index) => ({
+        ...paragraph(
+          `Review section ${index + 1}. Compare the ranked results with the expected source.`,
+        ),
+        id: `section-${index + 1}`,
+      })),
+    );
+    const scroll = page.locator(".workspace-content");
+    const trigger = page.getByRole("button", { name: "Note actions", exact: true });
+    for (const offset of [400, 900]) {
+      await scroll.evaluate((element, top) => {
+        element.scrollTop = top;
+      }, offset);
+      await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(offset);
+      await expect(trigger).toBeInViewport();
+      const bounds = (await trigger.boundingBox())!;
+      const scrollBounds = (await scroll.boundingBox())!;
+      expect(bounds.y - scrollBounds.y).toBeLessThanOrEqual(48);
+      expect(bounds.width).toBeGreaterThanOrEqual(44);
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
     }
-    expect(addRect.x + addRect.width).toBeLessThanOrEqual(menuRect.x);
-    await expect(add.locator("svg")).toHaveCSS("width", "14px");
-    await expect(menu.locator("svg")).toHaveCSS("height", "14px");
-    await page.screenshot({
-      path: testInfo.outputPath(`quote-targets-${width}.png`),
-      fullPage: true,
-    });
-    const picker = page.getByRole("combobox", { name: "Code language", exact: true });
-    const pickerRect = (await picker.boundingBox())!;
-    expect(pickerRect.height).toBeGreaterThanOrEqual(44);
-    expect(pickerRect.width).toBeGreaterThanOrEqual(44);
-    const codeRect = (await page.locator("code.bn-inline-content").boundingBox())!;
-    expect(codeRect.y).toBeGreaterThanOrEqual(pickerRect.y + pickerRect.height);
-    await picker.click();
-    const search = page.getByRole("combobox", { name: "Search code languages" });
-    await expect(search).toHaveCSS("font-size", "16px");
-    expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await search.fill("sql");
-    const option = page.getByRole("option", { name: "SQL", exact: true });
-    expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    const popup = (await page.getByRole("dialog", { name: "Choose code language" }).boundingBox())!;
-    expect(popup.x).toBeGreaterThanOrEqual(0);
-    expect(popup.x + popup.width).toBeLessThanOrEqual(width);
-    expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
-    await page.screenshot({
-      path: testInfo.outputPath(`code-picker-${width}.png`),
-      fullPage: true,
-    });
+
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    const section = editor.locator(".bn-inline-content").nth(24);
+    const initial = await section.innerText();
+    await section.tap();
+    await section.press("End");
+    await page.keyboard.insertText(" Revised.");
+    await expect(section).toContainText("Revised.");
+    const revised = await section.innerText();
+
+    await trigger.tap();
+    await page.getByRole("menuitem", { name: "Undo", exact: true }).tap();
+    await expect(section).toHaveText(initial);
+    await expect(trigger).toBeInViewport();
+    await trigger.tap();
+    await page.getByRole("menuitem", { name: "Redo", exact: true }).tap();
+    await expect(section).toHaveText(revised);
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   });
+
+  for (const width of [375, 320])
+    test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openDocument(page, [
+        paragraph("A paragraph aligned with the title"),
+        { ...paragraph("A quoted thought"), id: "quote", type: "quote" },
+        code("python", 'print("A small example")'),
+      ]);
+      const title = await page.getByRole("textbox", { name: "Title", exact: true }).boundingBox();
+      const paragraphText = await page
+        .locator('[data-content-type="paragraph"] .bn-inline-content')
+        .filter({ hasText: "A paragraph aligned with the title" })
+        .boundingBox();
+      expect(Math.abs(paragraphText!.x - title!.x)).toBeLessThanOrEqual(2);
+      const bodyGap = paragraphText!.y - (title!.y + title!.height);
+      expect(bodyGap).toBeGreaterThanOrEqual(0);
+      expect(bodyGap).toBeLessThanOrEqual(32);
+      const quote = page.locator('[data-content-type="quote"]');
+      await quote.tap();
+      const add = page.getByRole("button", { name: "Add block", exact: true });
+      const menu = page.getByRole("button", { name: "Open block menu", exact: true });
+      await expect(menu).toBeVisible();
+      const quoteRect = (await quote.boundingBox())!;
+      const addRect = (await add.boundingBox())!;
+      const menuRect = (await menu.boundingBox())!;
+      for (const rect of [addRect, menuRect]) {
+        expect(rect.width).toBeGreaterThanOrEqual(44);
+        expect(rect.height).toBeGreaterThanOrEqual(44);
+        expect(rect.x).toBeGreaterThanOrEqual(0);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(quoteRect.y + 1);
+      }
+      expect(addRect.x + addRect.width).toBeLessThanOrEqual(menuRect.x);
+      await expect(add.locator("svg")).toHaveCSS("width", "14px");
+      await expect(menu.locator("svg")).toHaveCSS("height", "14px");
+      await page.screenshot({
+        path: testInfo.outputPath(`quote-targets-${width}.png`),
+        fullPage: true,
+      });
+      await menu.tap();
+      await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      const picker = page.getByRole("combobox", { name: "Code language", exact: true });
+      const pickerRect = (await picker.boundingBox())!;
+      expect(pickerRect.height).toBeGreaterThanOrEqual(44);
+      expect(pickerRect.width).toBeGreaterThanOrEqual(44);
+      const codeRect = (await page.locator("code.bn-inline-content").boundingBox())!;
+      expect(codeRect.y).toBeGreaterThanOrEqual(pickerRect.y + pickerRect.height);
+      await picker.click();
+      const search = page.getByRole("combobox", { name: "Search code languages" });
+      await expect(search).toHaveCSS("font-size", "16px");
+      expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await search.fill("sql");
+      const option = page.getByRole("option", { name: "SQL", exact: true });
+      expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const popup = (await page
+        .getByRole("dialog", { name: "Choose code language" })
+        .boundingBox())!;
+      expect(popup.x).toBeGreaterThanOrEqual(0);
+      expect(popup.x + popup.width).toBeLessThanOrEqual(width);
+      expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+      await page.screenshot({
+        path: testInfo.outputPath(`code-picker-${width}.png`),
+        fullPage: true,
+      });
+      await page.keyboard.press("Escape");
+      await quote.tap();
+      await add.tap();
+      await expect(page.getByRole("option", { name: /^Heading 1\b/ })).toBeVisible();
+    });
+});
 
 test("dragging selected note text into chat copies it as one undoable edit", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -373,7 +506,7 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   await page.mouse.up();
   await expect(input).toHaveValue("Before Studio Nami after");
   await expect(source).toHaveText("Studio Nami");
-  await expect(page.locator("main > header").getByRole("status")).toHaveText("Saved");
+  await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveText("Saved");
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveValue("Before [place] after");
   await input.press("ControlOrMeta+Shift+z");

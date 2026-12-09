@@ -1,4 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { Menu } from "@base-ui/react/menu";
+import { DotsThreeIcon, FloppyDiskIcon, InfoIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,6 +23,7 @@ import type { OrganizeClient } from "./organize-store";
 import { formatNoteTimestamp } from "./note-metadata";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
+import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 
 const Editor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
@@ -39,6 +43,7 @@ function draftFailure(cause: unknown): "conflict" | "missing" | "failed" {
 
 export function AIDraftPanel({
   initial,
+  hidden,
   client,
   enabled,
   onSaved,
@@ -47,6 +52,7 @@ export function AIDraftPanel({
   onCheckNotes,
 }: {
   initial: NoteDraft;
+  hidden?: boolean;
   client: OrganizeClient;
   enabled: boolean;
   onSaved: (note: NoteSnapshot) => void;
@@ -59,13 +65,15 @@ export function AIDraftPanel({
     initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
   );
   const [metadataAttempt, setMetadataAttempt] = useState(0);
-  const [mobileView, setMobileView] = useState<"draft" | "original">("draft");
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [originalOpen, setOriginalOpen] = useState(false);
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
     content: initial.content,
   });
   const [valid, setValid] = useState(true);
   const [mode, setMode] = useState<"loading" | "source" | "rich">("loading");
+  const [history, setHistory] = useState<NoteEditorHistory | null>(null);
   const [saving, setSaving] = useState(false);
   const [savePending, setSavePending] = useState(false);
   const [action, setAction] = useState<"save" | "discard" | null>(null);
@@ -82,13 +90,15 @@ export function AIDraftPanel({
   const metadataFetched = useRef(
     initial.original !== undefined && initial.generation !== undefined,
   );
-  const mobileScroll = useRef<{ draft: number | null; original: number | null }>({
-    draft: null,
-    original: null,
-  });
+  const actionsRef = useRef<HTMLButtonElement>(null);
   const flight = useRef<Promise<NoteDraft | undefined> | null>(null);
   const actionLock = useRef(false);
   const pendingSave = useRef<{ id: string; input: UpdateNote; etag: string } | null>(null);
+  if (hidden && (actionsOpen || originalOpen || confirm !== null)) {
+    setActionsOpen(false);
+    setOriginalOpen(false);
+    setConfirm(null);
+  }
   useEffect(() => {
     enabledRef.current = enabled;
   }, [enabled]);
@@ -359,26 +369,8 @@ export function AIDraftPanel({
     }
   }
 
-  function switchMobileView(next: "draft" | "original") {
-    if (next === mobileView) return;
-    mobileScroll.current[mobileView] = window.scrollY;
-    setMobileView(next);
-    const savedScroll = mobileScroll.current[next];
-    if (savedScroll !== null) {
-      requestAnimationFrame(() => {
-        window.scrollTo({ top: savedScroll, behavior: "instant" });
-      });
-    }
-  }
-
   const disabled = !enabled || action !== null;
   const editingDisabled = disabled || savePending;
-  const sourceSummary =
-    remote.original?.kind === "note"
-      ? `${remote.original.title.trim() || "Untitled note"} (Revision ${remote.original.revision})`
-      : remote.source
-        ? `Saved note (Revision ${remote.source.revision})`
-        : "Request";
   const modelLabel = remote.generation?.runtimeModelId
     ? remote.generation.runtimeModelId
     : metadataState === "loading"
@@ -389,8 +381,9 @@ export function AIDraftPanel({
 
   return (
     <section
-      className="ai-draft-panel space-y-4"
+      className="ai-draft-panel space-y-2"
       aria-label="AI draft"
+      hidden={hidden}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();
@@ -399,78 +392,79 @@ export function AIDraftPanel({
         }
       }}
     >
-      <header className="ai-draft-heading">
-        <div>
-          <h2 className="ai-draft-title">AI draft</h2>
-          <p className="ai-draft-source">{sourceSummary}</p>
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <Button
-            disabled={disabled || !valid || error !== null}
-            onClick={() => void finish("save")}
+      <div className="note-actions-anchor">
+        <Menu.Root open={actionsOpen && !hidden} onOpenChange={setActionsOpen}>
+          <Menu.Trigger
+            ref={actionsRef}
+            render={<Button type="button" variant="ghost" size="icon" />}
+            aria-label="Draft actions"
+            title="Draft actions"
           >
-            Save as new note
-          </Button>
-          {error === "save-conflict" ? (
-            <Button variant="outline" disabled={disabled} onClick={() => setConfirm("close")}>
-              Close panel
-            </Button>
-          ) : (
-            <Button
-              variant="outline"
-              disabled={disabled || savePending}
-              onClick={() => setConfirm("discard")}
-            >
-              Discard draft
-            </Button>
-          )}
-        </div>
-      </header>
-
-      <div className="ai-draft-meta">
-        <details>
-          <summary>Details</summary>
-          <dl aria-label="Draft provenance" className="ai-draft-provenance">
-            <div className="ai-draft-provenance-item">
-              <dt>Model</dt>
-              <dd>{modelLabel}</dd>
-            </div>
-            <div className="ai-draft-provenance-item">
-              <dt>Generated</dt>
-              <dd>
-                {remote.generation?.generatedAt ? (
-                  <time dateTime={remote.generation.generatedAt}>
-                    {formatNoteTimestamp(remote.generation.generatedAt)}
-                  </time>
-                ) : metadataState === "loading" ? (
-                  "Loading..."
-                ) : metadataState === "error" ? (
-                  "Could not load"
+            <DotsThreeIcon weight="bold" aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner align="end" sideOffset={4} className="z-50">
+              <Menu.Popup
+                className="note-actions-menu"
+                finalFocus={hidden || originalOpen || confirm ? false : undefined}
+              >
+                <NoteHistoryMenuItems history={history} disabled={editingDisabled} />
+                <Menu.Item
+                  disabled={disabled || !valid || error !== null}
+                  onClick={() => void finish("save")}
+                >
+                  <FloppyDiskIcon aria-hidden="true" />
+                  Save as new note
+                </Menu.Item>
+                <Menu.Item onClick={() => setOriginalOpen(true)}>
+                  <InfoIcon aria-hidden="true" />
+                  Original and provenance
+                </Menu.Item>
+                {error === "save-conflict" ? (
+                  <Menu.Item disabled={disabled} onClick={() => setConfirm("close")}>
+                    <XIcon aria-hidden="true" />
+                    Close panel
+                  </Menu.Item>
                 ) : (
-                  "Generation time unavailable"
+                  <Menu.Item
+                    disabled={disabled || savePending}
+                    onClick={() => setConfirm("discard")}
+                  >
+                    <TrashIcon aria-hidden="true" />
+                    Discard draft
+                  </Menu.Item>
                 )}
-              </dd>
-            </div>
-            <div className="ai-draft-provenance-item">
-              <dt>Expires</dt>
-              <dd>
-                <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
-              </dd>
-            </div>
-          </dl>
-        </details>
-        <span role="status" className="ai-draft-save-status">
-          {action === "save"
-            ? "Saving as a new note..."
-            : savePending
-              ? "Save not confirmed"
-              : saving
-                ? "Saving draft..."
-                : dirty
-                  ? "Draft changes not saved"
-                  : "Draft saved"}
-        </span>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
       </div>
+      <div className="note-title-row">
+        <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
+          Draft title
+        </Label>
+        <Input
+          id={`draft-title-${initial.id}`}
+          className="document-title"
+          placeholder="Untitled note"
+          value={content.title}
+          maxLength={256}
+          disabled={editingDisabled}
+          onChange={(event) => edit({ ...current.current, title: event.target.value })}
+        />
+      </div>
+
+      <span role="status" className={action === "save" ? "ai-draft-save-status" : "sr-only"}>
+        {action === "save"
+          ? "Saving as a new note..."
+          : savePending
+            ? "Save not confirmed"
+            : saving
+              ? "Saving draft..."
+              : dirty
+                ? "Draft changes not saved"
+                : ""}
+      </span>
 
       {remote.source?.deleted ? (
         <p role="note">
@@ -512,134 +506,144 @@ export function AIDraftPanel({
         </div>
       )}
 
-      <div className="ai-draft-mobile-switcher" role="group" aria-label="Draft comparison view">
-        <Button
-          type="button"
-          variant={mobileView === "draft" ? "secondary" : "outline"}
-          aria-pressed={mobileView === "draft"}
-          onClick={() => switchMobileView("draft")}
-        >
-          Editable draft
-        </Button>
-        <Button
-          type="button"
-          variant={mobileView === "original" ? "secondary" : "outline"}
-          aria-pressed={mobileView === "original"}
-          onClick={() => switchMobileView("original")}
-        >
-          Original
-        </Button>
+      <div className="ai-draft-editor-pane space-y-3">
+        <Suspense fallback={<p>Opening draft editor...</p>}>
+          <Editor
+            importGeneratedMarkdown
+            key={editorKey}
+            initialContent={content.content}
+            disabled={editingDisabled}
+            onChange={(value) => edit({ ...current.current, content: value })}
+            onModeChange={setMode}
+            onHistoryChange={setHistory}
+            onValidityChange={reportEditorValidity}
+          />
+        </Suspense>
+        {mode === "source" && typeof content.content === "string" && (
+          <MarkdownPreview content={content.content} />
+        )}
+        {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
       </div>
 
-      {/* Keep both panes mounted so switching views on mobile preserves edits and scroll position. */}
-      <div className="ai-draft-comparison" data-mobile-view={mobileView}>
-        <section aria-label="Submitted original" className="ai-draft-original-pane space-y-3">
-          <h3 className="ai-draft-pane-heading">Submitted original</h3>
-          {remote.original?.kind === "request" ? (
-            <pre className="ai-draft-original-text">{remote.original.text}</pre>
-          ) : remote.original?.kind === "note" ? (
+      <Dialog.Root open={originalOpen && !hidden} onOpenChange={setOriginalOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="ai-draft-original-backdrop" />
+          <Dialog.Popup
+            className="ai-draft-original-dialog"
+            finalFocus={hidden ? false : actionsRef}
+          >
+            <div className="ai-draft-original-header">
+              <Dialog.Title>Submitted original</Dialog.Title>
+              <Dialog.Close render={<Button type="button" size="sm" variant="ghost" />}>
+                Close
+              </Dialog.Close>
+            </div>
             <div className="space-y-3">
-              <p className="ai-draft-original-title">
-                <span>{remote.original.title.trim() || "Untitled note"}</span>{" "}
-                <span className="text-muted-foreground">(Revision {remote.original.revision})</span>
-              </p>
-              {remote.original.instruction && (
-                <div className="ai-draft-original-instruction space-y-1">
-                  <span className="ai-draft-meta-label">Instruction</span>
-                  <pre className="ai-draft-original-text">{remote.original.instruction}</pre>
+              {remote.original?.kind === "request" ? (
+                <pre className="ai-draft-original-text">{remote.original.text}</pre>
+              ) : remote.original?.kind === "note" ? (
+                <div className="space-y-3">
+                  <p className="ai-draft-original-title">
+                    <span>{remote.original.title.trim() || "Untitled note"}</span>{" "}
+                    <span className="text-muted-foreground">
+                      (Revision {remote.original.revision})
+                    </span>
+                  </p>
+                  {remote.original.instruction && (
+                    <div className="ai-draft-original-instruction space-y-1">
+                      <span className="ai-draft-meta-label">Instruction</span>
+                      <pre className="ai-draft-original-text">{remote.original.instruction}</pre>
+                    </div>
+                  )}
+                  {typeof remote.original.content === "string" ? (
+                    <pre className="ai-draft-original-text">{remote.original.content}</pre>
+                  ) : (
+                    <NoteContentView content={remote.original.content} />
+                  )}
                 </div>
-              )}
-              {typeof remote.original.content === "string" ? (
-                <pre className="ai-draft-original-text">{remote.original.content}</pre>
+              ) : metadataState === "loading" ? (
+                <p className="text-sm text-muted-foreground">Loading original input...</p>
+              ) : metadataState === "error" ? (
+                <div className="space-y-2">
+                  <p role="note" className="text-sm text-muted-foreground">
+                    Could not load the original input.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!enabled}
+                    onClick={() => {
+                      setMetadataState("loading");
+                      setMetadataAttempt((value) => value + 1);
+                    }}
+                  >
+                    Retry loading original
+                  </Button>
+                </div>
               ) : (
-                <NoteContentView content={remote.original.content} />
+                <p role="note" className="text-sm text-muted-foreground">
+                  Original input is unavailable for this legacy draft.
+                </p>
               )}
             </div>
-          ) : metadataState === "loading" ? (
-            <p className="text-sm text-muted-foreground">Loading original input...</p>
-          ) : metadataState === "error" ? (
-            <div className="space-y-2">
-              <p role="note" className="text-sm text-muted-foreground">
-                Could not load the original input.
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!enabled}
-                onClick={() => {
-                  setMetadataState("loading");
-                  setMetadataAttempt((value) => value + 1);
-                }}
-              >
-                Retry loading original
-              </Button>
-            </div>
-          ) : (
-            <p role="note" className="text-sm text-muted-foreground">
-              Original input is unavailable for this legacy draft.
-            </p>
-          )}
-        </section>
-
-        <div className="ai-draft-editor-pane space-y-3">
-          <h3 className="ai-draft-pane-heading">Editable draft</h3>
-          <div className="space-y-1.5">
-            <Label htmlFor={`draft-title-${initial.id}`} className="sr-only">
-              Draft title
-            </Label>
-            <Input
-              id={`draft-title-${initial.id}`}
-              value={content.title}
-              maxLength={256}
-              disabled={editingDisabled}
-              onChange={(event) => edit({ ...current.current, title: event.target.value })}
-            />
-          </div>
-          <Suspense fallback={<p>Opening draft editor...</p>}>
-            <Editor
-              importGeneratedMarkdown
-              key={editorKey}
-              initialContent={content.content}
-              disabled={editingDisabled}
-              onChange={(value) => edit({ ...current.current, content: value })}
-              onModeChange={setMode}
-              onValidityChange={reportEditorValidity}
-            />
-          </Suspense>
-          {mode === "source" && typeof content.content === "string" && (
-            <MarkdownPreview content={content.content} />
-          )}
-          {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
-        </div>
-      </div>
-
-      {remote.sources.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="font-medium">Sources</h3>
-          <ul className="space-y-2">
-            {remote.sources.map((source) => (
-              <li key={source.id}>
-                <a
-                  className="break-all underline underline-offset-4"
-                  href={source.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {source.title || source.url}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+            <dl aria-label="Draft provenance" className="ai-draft-provenance">
+              <div className="ai-draft-provenance-item">
+                <dt>Model</dt>
+                <dd>{modelLabel}</dd>
+              </div>
+              <div className="ai-draft-provenance-item">
+                <dt>Generated</dt>
+                <dd>
+                  {remote.generation?.generatedAt ? (
+                    <time dateTime={remote.generation.generatedAt}>
+                      {formatNoteTimestamp(remote.generation.generatedAt)}
+                    </time>
+                  ) : metadataState === "loading" ? (
+                    "Loading..."
+                  ) : metadataState === "error" ? (
+                    "Could not load"
+                  ) : (
+                    "Generation time unavailable"
+                  )}
+                </dd>
+              </div>
+              <div className="ai-draft-provenance-item">
+                <dt>Expires</dt>
+                <dd>
+                  <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
+                </dd>
+              </div>
+            </dl>
+            {remote.sources.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="font-medium">Sources</h3>
+                <ul className="space-y-2">
+                  {remote.sources.map((source) => (
+                    <li key={source.id}>
+                      <a
+                        className="break-all underline underline-offset-4"
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {source.title || source.url}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
       <AlertDialog
-        open={confirm !== null}
+        open={confirm !== null && !hidden}
         onOpenChange={(open) => {
           if (!open) setConfirm(null);
         }}
       >
-        <AlertDialogContent className="notes-dialog">
+        <AlertDialogContent className="notes-dialog" finalFocus={hidden ? false : actionsRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirm === "close"

@@ -84,6 +84,15 @@ test("a standalone request produces a titled draft without creating a source not
   expect(await notes(page)).toEqual([]);
 });
 
+async function selectDraftAction(page: Page, name: string) {
+  await page.getByRole("button", { name: "Draft actions", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+async function openEnhanced(page: Page) {
+  await page.getByRole("button", { name: "Enhanced", exact: true }).click();
+}
+
 test("reload reconnects to the same persisted generation", async ({ page }) => {
   const source = await createSource(page);
   const starts: string[] = [];
@@ -93,16 +102,18 @@ test("reload reconnects to the same persisted generation", async ({ page }) => {
     }
   });
   await page.goto("/");
+  await openEnhanced(page);
   const firstPoll = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" && /\/api\/organize-runs\/[^/]+$/.test(response.url()),
   );
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   const observation = organizeRunResponseSchema.parse(await (await firstPoll).json());
   expect(observation.status).toBe("running");
   const active = await work(page);
   expect(active.runs).toEqual([{ runId: observation.runId, noteId: source.id }]);
   await page.reload();
+  await openEnhanced(page);
   await expect(
     page
       .getByRole("region", { name: "AI draft", exact: true })
@@ -116,12 +127,13 @@ test("reload reconnects to the same persisted generation", async ({ page }) => {
   expect(await notes(page)).toEqual([summaryOf(source)]);
 });
 
-test("Save & organize keeps its source and saves an edited derivative through reload", async ({
+test("Generate draft keeps its source and saves an edited derivative through reload", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const source = await createSource(page);
   await page.goto("/");
+  await openEnhanced(page);
   await page
     .getByRole("textbox", { name: "Title", exact: true })
     .fill("Saved revision for Organize");
@@ -129,7 +141,7 @@ test("Save & organize keeps its source and saves an edited derivative through re
     (response) =>
       response.request().method() === "PUT" && response.url().endsWith(`/api/notes/${source.id}`),
   );
-  await page.getByRole("button", { name: "Save & organize", exact: true }).click();
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   expect((await saved).status()).toBe(200);
   const panel = page.getByRole("region", { name: "AI draft", exact: true });
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toBeVisible();
@@ -155,15 +167,19 @@ test("Save & organize keeps its source and saves an edited derivative through re
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toHaveValue(
     "My edited derivative",
   );
-  await expect(panel.getByText("Draft saved", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => noteContentPlainText((await work(page)).drafts[0].content))
+    .toContain("Keep this edit after reload.");
+  await expect(panel.getByRole("status")).toBeEmpty();
   const edited = (await work(page)).drafts[0];
   await page.reload();
+  await openEnhanced(page);
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toHaveValue(
     "My edited derivative",
   );
   await expectEditorContent(draftContent, /Keep this edit after reload\./);
   expect((await work(page)).drafts[0].content).toEqual(edited.content);
-  await panel.getByRole("button", { name: "Save as new note", exact: true }).click();
+  await selectDraftAction(page, "Save as new note");
   await expect.poll(async () => (await notes(page)).length).toBe(2);
   const after = await notes(page);
   expect(after.find((note) => note.id === source.id)).toEqual(summaryOf(original));
@@ -192,7 +208,8 @@ test("a source deleted after handoff still permits a separate save with provenan
 }) => {
   const source = await createSource(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   const panel = page.getByRole("region", { name: "AI draft", exact: true });
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toBeVisible();
   const read = await page.request.get(`/api/notes/${source.id}`);
@@ -201,8 +218,9 @@ test("a source deleted after handoff still permits a separate save with provenan
   });
   expect(removed.status()).toBe(204);
   await page.reload();
+  await openEnhanced(page);
   await expect(panel).toContainText(/source.*deleted/i);
-  await panel.getByRole("button", { name: "Save as new note", exact: true }).click();
+  await selectDraftAction(page, "Save as new note");
   await expect.poll(async () => (await notes(page)).length).toBe(1);
   const [derivative] = await notes(page);
   expect(derivative.id).not.toBe(source.id);
@@ -220,17 +238,20 @@ test("discarding an edited private draft preserves the Planning notes source acr
   const before = await page.request.get(sourcePath);
   const revision = readRevision(new Headers(before.headers()));
   await page.goto("/");
-  await page.getByRole("button", { name: "Organize", exact: true }).click();
+  await openEnhanced(page);
+  await page.getByRole("button", { name: "Generate draft", exact: true }).click();
   const panel = page.getByRole("region", { name: "AI draft", exact: true });
   await expect(panel.getByRole("textbox", { name: "Draft title", exact: true })).toBeVisible();
   const draft = (await work(page)).drafts[0];
   await signIn(context);
   await page.reload();
+  await openEnhanced(page);
   await expect(panel).toHaveCount(0);
   expect((await work(page)).drafts).toEqual([]);
   expect((await page.request.get(`/api/note-drafts/${draft.id}`)).status()).toBe(404);
   await signIn(context, owner);
   await page.reload();
+  await openEnhanced(page);
   const draftEditor = panel.getByRole("textbox", { name: /^(Note content|Markdown source)$/ });
   const edit = "Only the draft should contain this edit.";
   await draftEditor.press("End");
@@ -238,13 +259,14 @@ test("discarding an edited private draft preserves the Planning notes source acr
   await expect
     .poll(async () => noteContentPlainText((await work(page)).drafts[0].content))
     .toContain(edit);
-  await panel.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await selectDraftAction(page, "Discard draft");
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Discard permanently", exact: true })
     .click();
   await expect.poll(async () => (await work(page)).drafts.length).toBe(0);
   await page.reload();
+  await openEnhanced(page);
   await expect(panel).toHaveCount(0);
   expect(await notes(page)).toEqual([summaryOf(source)]);
   const after = await page.request.get(sourcePath);
