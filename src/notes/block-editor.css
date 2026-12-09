@@ -54,8 +54,7 @@
 }
 @media (max-width: 600px) {
   .rich-note-editor .bn-editor {
-    /* Reserve two separate 44px targets, plus space before the text. */
-    padding-inline: 96px 8px;
+    padding-inline: 0 4px;
     min-height: 8rem;
   }
   .bn-shadcn .bn-side-menu .bn-button {
@@ -128,10 +127,16 @@
   transform: translateX(-8px);
 }
 
-.editor-history {
-  display: flex;
-  justify-content: flex-end;
-  gap: 2px;
+@media (max-width: 600px) {
+  .bn-shadcn .bn-side-menu {
+    border-radius: var(--radius-md);
+    background: var(--popover);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+
+  .bn-shadcn .bn-side-menu[data-block-type="quote"] {
+    transform: none;
+  }
 }
 
 @media (max-width: 600px) {
@@ -143,9 +148,6 @@
 .workspace-shell .note-editor-plane .rich-note-editor .bn-editor {
   min-height: max(24rem, calc(100dvh - 22rem));
   padding-block: 1.5rem 3rem;
-}
-.workspace-shell .note-editor-plane .editor-history {
-  padding-right: 0.5rem;
 }
 @media (max-width: 600px) {
   .workspace-shell .note-editor-plane .rich-note-editor .bn-editor {

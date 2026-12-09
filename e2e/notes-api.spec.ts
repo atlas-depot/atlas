@@ -26,9 +26,18 @@ async function readNote(page: Page, id: string) {
   expect(response.status()).toBe(200);
   return noteSchema.parse(await response.json());
 }
+function workspaceNav(page: Page) {
+  return page.getByRole("navigation", { name: "Workspace", exact: true });
+}
+
+async function startNote(page: Page) {
+  await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+}
+
 async function createInEditor(page: Page, title: string, content: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: "New note", exact: true }).click();
+  await startNote(page);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
   await page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }).fill(content);
   await page.keyboard.press("ControlOrMeta+s");
@@ -68,10 +77,16 @@ test("mobile keyboard CRUD persists through reload and deletion", async ({ page 
   const actions = page.getByRole("button", { name: "Note actions", exact: true });
   await actions.focus();
   await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem").last()).toHaveText("Delete note");
+  await expect(menu.getByRole("separator")).toHaveCount(2);
+  await page.keyboard.press("d");
   const remove = page.getByRole("menuitem", { name: "Delete note", exact: true });
   await expect(remove).toBeFocused();
   await page.keyboard.press("Enter");
-  const keep = page.getByRole("button", { name: "Keep note", exact: true });
+  const confirmation = page.getByRole("alertdialog", { name: "Delete note?", exact: true });
+  await expect(confirmation).toContainText("Persisted browser note");
+  const keep = confirmation.getByRole("button", { name: "Keep note", exact: true });
   await expect(keep).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alertdialog")).toBeHidden();
@@ -83,10 +98,12 @@ test("mobile keyboard CRUD persists through reload and deletion", async ({ page 
   await expect(page.getByText("Note deleted. No notes left.")).toBeVisible();
   expect(await listNotes(page)).toEqual([]);
   await page.reload();
+  await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
-  await expect(page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
+  await expect(
+    page.getByRole("textbox", { name: "Note content", exact: true }).locator(".bn-inline-content"),
+  ).toHaveText("");
 });
 
 test("a real competing edit returns 412 and preserves the local draft", async ({ page }) => {
@@ -107,7 +124,7 @@ test("a real competing edit returns 412 and preserves the local draft", async ({
   );
   await page.keyboard.press("ControlOrMeta+s");
   await failure;
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expectEditorContent(source, "Keep my local work");
   expect((await readNote(page, created.id)).content).toBe("Saved by another tab");
   await page.getByRole("button", { name: "Compare latest" }).click();
@@ -138,7 +155,7 @@ test("a lost committed POST replays one creation then saves newer local edits", 
     return route.fulfill({ response });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "New note", exact: true }).click();
+  await startNote(page);
   const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
   await source.fill("Original submitted draft");
   await page.keyboard.press("ControlOrMeta+s");
@@ -177,10 +194,14 @@ test("switching synthetic accounts clears the editor and cannot read or write an
   await expect(
     page.getByRole("button", { name: `Account, ${bob}@example.test`, exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ })).toHaveCount(
-    0,
-  );
-  await expect(page.getByRole("button", { name: "Alice private", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
+  await expect(
+    page.getByRole("textbox", { name: "Note content", exact: true }).locator(".bn-inline-content"),
+  ).toHaveText("");
+  await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
+  const noteList = page.getByRole("navigation", { name: "Notes", exact: true });
+  await expect(noteList).toBeVisible();
+  await expect(noteList.getByRole("button", { name: "Alice private", exact: true })).toHaveCount(0);
   expect(await listNotes(page)).toEqual([]);
   for (const method of ["GET", "PUT", "DELETE"] as const) {
     const response = await page.request.fetch(`/api/notes/${aliceNote.id}`, {
@@ -518,6 +539,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
 
+  await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
   const searchRegion = page.getByRole("region", { name: "Search notes" });
   const searchInput = searchRegion.getByLabel("Search saved notes");
   await searchInput.focus();
@@ -557,6 +579,8 @@ test("keyboard search opens a source and hides unsupported real API candidates o
     fullPage: true,
   });
 
+  await expect(searchRegion).toBeHidden();
+  await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
   const unrelated = "Do koalas sleep in eucalyptus trees?";
   const nearMiss =
     "What room hosts the PostgreSQL pgvector service for ranking passages by cosine similarity?";

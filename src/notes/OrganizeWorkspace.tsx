@@ -29,11 +29,17 @@ type RunInput =
 
 const MAX_INPUT_LENGTH = 100_000;
 
+function focusWhenOpened(input: { current: HTMLElement | null }) {
+  const focused = document.activeElement;
+  requestAnimationFrame(() => {
+    if (document.activeElement === focused) input.current?.focus();
+  });
+}
+
 export function OrganizeWorkspace({
   source,
-  sourceDirty,
-  hasEditorDraft = source !== null,
   selectionKey,
+  mode = "enhanced",
   enabled,
   canStart,
   prepareSource,
@@ -43,9 +49,8 @@ export function OrganizeWorkspace({
 }: {
   client: OrganizeClient;
   source: NoteSnapshot | null;
-  sourceDirty: boolean;
-  hasEditorDraft?: boolean;
   selectionKey?: number;
+  mode?: "plain" | "enhanced";
   enabled: boolean;
   canStart: boolean;
   prepareSource: () => Promise<NoteSnapshot | undefined>;
@@ -54,16 +59,20 @@ export function OrganizeWorkspace({
 }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [drafts, setDrafts] = useState<NoteDraft[]>([]);
+  const [requestDraftScopes, setRequestDraftScopes] = useState<Record<string, string>>({});
+  const [showOtherDraftsAt, setShowOtherDraftsAt] = useState<string | null | undefined>(undefined);
   const [recoverableRequests, setRecoverableRequests] = useState<RecoverableRequestSummary[]>([]);
   const [recoveryListFailed, setRecoveryListFailed] = useState(false);
   const [replaceRequestId, setReplaceRequestId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
+  const [startingInput, setStartingInput] = useState<RunInput["kind"] | null>(null);
+  const starting = startingInput !== null;
   const [instruction, setInstruction] = useState("");
+  const [instructionOpen, setInstructionOpen] = useState(false);
   const [requestText, setRequestText] = useState("");
-  const [requestComposerPreference, setRequestComposerPreference] = useState<boolean | null>(null);
+  const [requestComposerOpen, setRequestComposerOpen] = useState(false);
   const [restoringRunId, setRestoringRunId] = useState<string | null>(null);
 
   const startingRef = useRef(false);
@@ -77,6 +86,7 @@ export function OrganizeWorkspace({
   const sourceIdRef = useRef<string | null>(source?.note.id ?? null);
   const requestTextRef = useRef(requestText);
   const requestInputRef = useRef<HTMLTextAreaElement>(null);
+  const instructionInputRef = useRef<HTMLInputElement>(null);
   const focusAfterReplace = useRef(false);
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
@@ -99,6 +109,7 @@ export function OrganizeWorkspace({
       selectionKey !== undefined && selectionKey !== previousSelectionKey.current;
     if (selectionChanged || (previousSourceId.current && nextId !== previousSourceId.current)) {
       setInstruction("");
+      setInstructionOpen(false);
       pendingStarts.current.delete("note");
     } else if (nextId !== previousSourceId.current) {
       pendingStarts.current.delete("note");
@@ -179,7 +190,7 @@ export function OrganizeWorkspace({
     ]);
   }
 
-  async function start(activeInstruction = instruction, retryOf?: Run) {
+  async function start(activeInstruction: string, retryOf?: Run) {
     if (startingRef.current || !enabled || !loaded || !canStart) return;
     const scope = retryOf?.runId ?? "note";
     if (activeInstruction.length > MAX_INPUT_LENGTH) {
@@ -187,7 +198,7 @@ export function OrganizeWorkspace({
       return;
     }
     startingRef.current = true;
-    setStarting(true);
+    setStartingInput("note");
     setFailure(null);
     setNotice(null);
     const hasInstruction = activeInstruction.trim().length > 0;
@@ -245,7 +256,7 @@ export function OrganizeWorkspace({
       }
     } finally {
       startingRef.current = false;
-      if (alive.current) setStarting(false);
+      if (alive.current) setStartingInput(null);
     }
   }
 
@@ -257,18 +268,22 @@ export function OrganizeWorkspace({
       return;
     }
     startingRef.current = true;
-    setStarting(true);
+    setStartingInput("request");
     setFailure(null);
     setNotice(null);
+    const requestSourceId = retryOf ? requestDraftScopes[retryOf.runId] : source?.note.id;
     try {
       const input = { kind: "request" as const, text: submitted };
       const result = await client.startRun(input, startKey(scope, submitted));
       pendingStarts.current.delete(scope);
       if (alive.current) {
+        if (requestSourceId) {
+          setRequestDraftScopes((current) => ({ ...current, [result.runId]: requestSourceId }));
+        }
         acceptRun(result.runId, input, retryOf);
         if (requestTextRef.current === submitted) {
           setRequestText("");
-          setRequestComposerPreference(false);
+          setRequestComposerOpen(false);
         }
       }
     } catch (cause) {
@@ -292,7 +307,7 @@ export function OrganizeWorkspace({
       }
     } finally {
       startingRef.current = false;
-      if (alive.current) setStarting(false);
+      if (alive.current) setStartingInput(null);
     }
   }
 
@@ -311,7 +326,7 @@ export function OrganizeWorkspace({
       }
       pendingStarts.current.delete("request");
       setRequestText(recovered.text);
-      setRequestComposerPreference(true);
+      setRequestComposerOpen(true);
       setRecoverableRequests((current) => current.filter((item) => item.runId !== runId));
       setNotice("Previous request text restored. Edit or submit to try again.");
       if (confirmedReplacement) focusAfterReplace.current = true;
@@ -332,7 +347,7 @@ export function OrganizeWorkspace({
     (savedInput?: RunInput) => {
       if (savedInput?.kind === "request") {
         setRequestText((current) => (current.length === 0 ? savedInput.text : current));
-        setRequestComposerPreference(true);
+        setRequestComposerOpen(true);
       } else if (
         savedInput?.kind === "note" &&
         savedInput.instruction &&
@@ -341,6 +356,7 @@ export function OrganizeWorkspace({
         setInstruction((current) =>
           current.length === 0 ? (savedInput.instruction ?? "") : current,
         );
+        setInstructionOpen(true);
       }
       void refreshRecoverableRequests();
     },
@@ -359,125 +375,144 @@ export function OrganizeWorkspace({
     source &&
     (runs.some((run) => run.noteId === source.note.id) ||
       drafts.some((draft) => draft.source?.noteId === source.note.id));
-  const requestComposerOpen =
-    requestComposerPreference ?? (!hasEditorDraft && runs.length === 0 && drafts.length === 0);
-  const instructionTooLong = instruction.length > MAX_INPUT_LENGTH;
+  const activeInstruction = instructionOpen ? instruction : "";
+  const instructionTooLong = activeInstruction.length > MAX_INPUT_LENGTH;
   const requestTooLong = requestText.length > MAX_INPUT_LENGTH;
   const requestSubmittable = requestText.trim().length > 0 && !requestTooLong;
+  const generationUnavailable = !enabled || !loaded || starting;
+  const noteGenerationUnavailable = generationUnavailable || !canStart || !!selectedPending;
+  const currentNoteId = source?.note.id ?? null;
+  const visibleDraftIds = new Set(
+    drafts
+      .filter((draft) => {
+        const draftNoteId = draft.source?.noteId ?? requestDraftScopes[draft.id] ?? null;
+        return draftNoteId === currentNoteId || (currentNoteId === null && draft.source?.deleted);
+      })
+      .map((draft) => draft.id),
+  );
+  const otherDraftCount = drafts.length - visibleDraftIds.size;
+  const otherDraftsOpen = otherDraftCount > 0 && showOtherDraftsAt === currentNoteId;
+  const reviewingDraft = visibleDraftIds.size > 0 || otherDraftsOpen;
 
   return (
-    <section className="organize-workspace space-y-4" aria-label="Organize notes">
-      <div className="organize-toolbar">
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="outline"
-            disabled={
-              !enabled ||
-              !canStart ||
-              !loaded ||
-              starting ||
-              !!selectedPending ||
-              instructionTooLong
-            }
-            onClick={() => void start()}
+    <section
+      className="organize-workspace space-y-3"
+      aria-label="Organize notes"
+      hidden={mode === "plain"}
+    >
+      {!reviewingDraft && (
+        <div className="organize-toolbar">
+          <div className="organize-generate-actions">
+            <Button
+              size="sm"
+              disabled={noteGenerationUnavailable || instructionTooLong}
+              onClick={() => void start(activeInstruction)}
+            >
+              {startingInput === "note" ? "Starting..." : "Generate draft"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={noteGenerationUnavailable}
+              aria-expanded={instructionOpen}
+              aria-controls="organize-instruction-fields"
+              onClick={() => {
+                setInstructionOpen(!instructionOpen);
+                if (!instructionOpen) focusWhenOpened(instructionInputRef);
+              }}
+            >
+              {instructionOpen ? "Hide instruction" : "Add instruction"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={generationUnavailable}
+              aria-expanded={requestComposerOpen}
+              aria-controls="organize-request-composer"
+              onClick={() => {
+                setRequestComposerOpen(!requestComposerOpen);
+                if (!requestComposerOpen) focusWhenOpened(requestInputRef);
+              }}
+            >
+              {requestComposerOpen ? "Hide request" : "Draft from request"}
+            </Button>
+          </div>
+          <div
+            id="organize-instruction-fields"
+            className="organize-instruction-field"
+            hidden={!instructionOpen}
           >
-            {starting ? "Starting..." : sourceDirty || !source ? "Save & organize" : "Organize"}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!enabled || !loaded || starting}
-            aria-expanded={requestComposerOpen}
-            aria-controls="organize-request-composer"
-            onClick={() => {
-              const next = !requestComposerOpen;
-              setRequestComposerPreference(next);
-              if (next) requestAnimationFrame(() => requestInputRef.current?.focus());
-            }}
-          >
-            {requestComposerOpen ? "Hide request composer" : "New draft from request"}
-          </Button>
-          {selectedPending && (
-            <p className="text-sm text-muted-foreground">
-              Finish the current AI draft before organizing this note again.
-            </p>
-          )}
-        </div>
-        {hasEditorDraft && (
-          <div className="organize-instruction-field">
             <Label htmlFor="organize-instruction">Organize instruction (optional)</Label>
             <Input
+              ref={instructionInputRef}
               id="organize-instruction"
               value={instruction}
-              disabled={!enabled || !canStart || !loaded || starting || !!selectedPending}
-              placeholder="e.g., Organize with an objective, method, and open questions"
+              disabled={noteGenerationUnavailable}
+              placeholder="e.g., Summarize the decisions and open questions"
               onChange={(event) => {
                 pendingStarts.current.delete("note");
                 setInstruction(event.target.value);
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !instructionTooLong) {
                   event.preventDefault();
-                  void start();
+                  void start(activeInstruction);
                 }
               }}
             />
             {instructionTooLong && (
-              <p role="alert" className="text-sm">
-                Use 100,000 characters or fewer for the instruction.
-              </p>
+              <p role="alert">Use 100,000 characters or fewer for the instruction.</p>
             )}
           </div>
-        )}
-      </div>
-
-      {requestComposerOpen && (
-        <form
-          id="organize-request-composer"
-          className="organize-request-form space-y-3"
-          aria-label="Draft from request"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void startRequest();
-          }}
-        >
-          <div className="space-y-1.5">
-            <Label htmlFor="organize-request-input">Request or rough text</Label>
-            <Textarea
-              ref={requestInputRef}
-              id="organize-request-input"
-              rows={4}
-              value={requestText}
-              disabled={!enabled || !loaded || starting || restoringRunId !== null}
-              placeholder="Create a note from an instruction or paste rough text..."
-              onChange={(event) => {
-                pendingStarts.current.delete("request");
-                setRequestText(event.target.value);
-              }}
-            />
-          </div>
-          {requestTooLong && (
-            <p role="alert" className="text-sm">
-              Use 100,000 characters or fewer for your request. Your text is preserved.
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              disabled={
-                !enabled || !loaded || starting || restoringRunId !== null || !requestSubmittable
-              }
-            >
-              {starting ? "Starting..." : "Create draft"}
-            </Button>
-            <p className="text-sm text-muted-foreground">
-              Creates a temporary model-generated draft to review before saving.
-            </p>
-          </div>
-        </form>
+        </div>
       )}
 
-      {recoverableRequests.length > 0 && (
+      <form
+        id="organize-request-composer"
+        className="organize-request-form space-y-2"
+        aria-label="Draft from request"
+        hidden={!requestComposerOpen || reviewingDraft}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void startRequest();
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="organize-request-input">Request or rough text</Label>
+          <Textarea
+            ref={requestInputRef}
+            id="organize-request-input"
+            rows={2}
+            value={requestText}
+            disabled={!enabled || !loaded || starting || restoringRunId !== null}
+            placeholder="Describe a note or paste rough text..."
+            onChange={(event) => {
+              pendingStarts.current.delete("request");
+              setRequestText(event.target.value);
+            }}
+          />
+        </div>
+        {requestTooLong && (
+          <p role="alert" className="text-sm">
+            Use 100,000 characters or fewer for your request. Your text is preserved.
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="submit"
+            size="sm"
+            disabled={
+              !enabled || !loaded || starting || restoringRunId !== null || !requestSubmittable
+            }
+          >
+            {startingInput === "request" ? "Starting..." : "Create draft"}
+          </Button>
+        </div>
+      </form>
+
+      {!reviewingDraft && recoverableRequests.length > 0 && (
         <section
           aria-label="Recoverable failed requests"
           className="organize-recoverable-banner space-y-2"
@@ -515,7 +550,7 @@ export function OrganizeWorkspace({
         </section>
       )}
 
-      {recoveryListFailed && (
+      {!reviewingDraft && recoveryListFailed && (
         <div>
           <p role="alert">Could not load failed requests.</p>
           <Button
@@ -591,11 +626,28 @@ export function OrganizeWorkspace({
           />
         );
       })}
-      <div className="ai-draft-list">
+      {otherDraftCount > 0 && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-expanded={otherDraftsOpen}
+          aria-controls="organize-drafts"
+          onClick={() => setShowOtherDraftsAt(otherDraftsOpen ? undefined : currentNoteId)}
+        >
+          {otherDraftsOpen ? "Hide other drafts" : `Review other drafts (${otherDraftCount})`}
+        </Button>
+      )}
+      <div
+        id="organize-drafts"
+        className="ai-draft-list"
+        data-multiple={otherDraftsOpen ? drafts.length > 1 : visibleDraftIds.size > 1}
+      >
         {drafts.map((draft) => (
           <AIDraftPanel
             key={draft.id}
             initial={draft}
+            hidden={mode === "plain" || (!otherDraftsOpen && !visibleDraftIds.has(draft.id))}
             client={client}
             enabled={enabled}
             onCheckNotes={onCheckNotes}
@@ -773,10 +825,7 @@ function RunPanel({
     state?.status === "expired" ||
     (state?.status === "failed" && state.reason !== "cleanup_failed");
   return (
-    <section aria-label="Organize progress" className="organize-progress space-y-3">
-      <h2 className="font-medium">
-        {run.noteId === null ? "Creating your draft" : "Organizing your note"}
-      </h2>
+    <section aria-label="Organize progress" className="organize-progress">
       {/* Both live regions stay mounted so a progress-to-failure switch is announced. */}
       <div>
         <p role="status">{failing ? null : progress}</p>
@@ -788,10 +837,11 @@ function RunPanel({
       {state?.status === "running" && state.stalled && (
         <p>No recent progress. You can keep waiting or cancel.</p>
       )}
-      <div className="flex flex-wrap gap-3">
+      <div className="organize-progress-actions">
         {failedRead && (
           <Button
-            variant="outline"
+            variant="ghost"
+            size="sm"
             disabled={!enabled || cancelling}
             onClick={() => setAttempt((value) => value + 1)}
           >
@@ -800,17 +850,22 @@ function RunPanel({
         )}
         {terminal ? (
           <>
-            <Button variant="outline" onClick={onDismiss}>
+            <Button variant="ghost" size="sm" onClick={onDismiss}>
               Dismiss generation
             </Button>
             {onRetry && (
-              <Button disabled={!enabled} onClick={onRetry}>
+              <Button size="sm" disabled={!enabled} onClick={onRetry}>
                 Retry generation
               </Button>
             )}
           </>
         ) : (
-          <Button variant="outline" disabled={!enabled || cancelling} onClick={() => void cancel()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!enabled || cancelling}
+            onClick={() => void cancel()}
+          >
             {cancelling ? "Cancelling..." : "Cancel generation"}
           </Button>
         )}

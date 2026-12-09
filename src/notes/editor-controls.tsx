@@ -1,4 +1,12 @@
-import { createContext, forwardRef, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Menu } from "@base-ui/react/menu";
 import { getDefaultBlockTypeItems } from "@blocknote/core";
 import {
@@ -39,10 +47,12 @@ import {
   useBlockNoteEditor,
   useComponentsContext,
   useDictionary,
+  useEditorDOMElement,
   useExtension,
   useExtensionState,
   usePortalElement,
   type ComponentProps,
+  type FloatingUIOptions,
   type LinkToolbarProps,
 } from "@blocknote/react";
 import {
@@ -366,6 +376,34 @@ function ShortcutBadge(props: React.ComponentProps<typeof ShadCNDefaultComponent
 function AtlasSuggestionItem(props: ComponentProps["SuggestionMenu"]["Item"]) {
   const skin = useShadCNComponentsContext()!;
   const components = useMemo(() => ({ ...skin, Badge: { Badge: ShortcutBadge } }), [skin]);
+  const editorElement = useEditorDOMElement();
+  const { isSelected, onClick } = props;
+
+  useEffect(() => {
+    if (!isSelected || !editorElement) return;
+
+    // BlockNote's selected item already uses the same action for Enter and click.
+    function acceptWithTab(event: KeyboardEvent) {
+      if (
+        event.key !== "Tab" ||
+        event.shiftKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.isComposing ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClick();
+    }
+
+    editorElement.addEventListener("keydown", acceptWithTab, true);
+    return () => editorElement.removeEventListener("keydown", acceptWithTab, true);
+  }, [editorElement, isSelected, onClick]);
+
   return (
     <ShadCNComponentsContext.Provider value={components}>
       <shadcnComponents.SuggestionMenu.Item {...props} />
@@ -397,6 +435,22 @@ function AtlasExtendButton(props: ExtendButtonProps) {
   );
 }
 
+const compactBlockMenuQuery = "(max-width: 600px)";
+const compactBlockMenuOptions = {
+  useFloatingOptions: { placement: "top-start", middleware: [] },
+  elementProps: { style: { zIndex: 20, translate: "0 -8px" } },
+} satisfies Partial<FloatingUIOptions>;
+
+function subscribeCompactBlockMenu(onChange: () => void) {
+  const query = window.matchMedia(compactBlockMenuQuery);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function usesCompactBlockMenu() {
+  return window.matchMedia(compactBlockMenuQuery).matches;
+}
+
 export function AtlasEditorControls({
   onOpenNoteLink,
 }: {
@@ -404,6 +458,7 @@ export function AtlasEditorControls({
 }) {
   const editor = useBlockNoteEditor();
   const base = useComponentsContext()!;
+  const compact = useSyncExternalStore(subscribeCompactBlockMenu, usesCompactBlockMenu);
   const components = useMemo(
     () => ({
       ...base,
@@ -419,7 +474,10 @@ export function AtlasEditorControls({
     <OpenNoteLinkContext.Provider value={onOpenNoteLink}>
       <ComponentsContext.Provider value={components}>
         <FormattingToolbarController formattingToolbar={AtlasFormattingToolbar} />
-        <SideMenuController sideMenu={AtlasSideMenu} />
+        <SideMenuController
+          sideMenu={AtlasSideMenu}
+          floatingUIOptions={compact ? compactBlockMenuOptions : undefined}
+        />
         <LinkToolbarController linkToolbar={AtlasLinkToolbar} />
         {"table" in editor.schema.blockSchema && (
           <TableHandlesController
