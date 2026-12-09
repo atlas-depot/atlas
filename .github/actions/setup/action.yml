@@ -10,11 +10,24 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore the Vite+ toolchain
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.local/share/vite-plus
+          ~/.cache/vite-plus
+        key: vite-plus-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.node-version', 'pnpm-lock.yaml') }}
     - uses: voidzero-dev/setup-vp@68f39c78aaf39be468cabd2afb09c162574c84af # v1.21.2
       with:
         node-version-file: .node-version
         cache: true
         run-install: false
+    - name: Debug toolchain layout (temporary)
+      shell: bash
+      run: |
+        du -sh ~/.local/share/vite-plus ~/.local/share/vite-plus/* ~/.cache/vite-plus ~/.vite-plus 2>&1 || true
+        find ~ -maxdepth 6 -type d -name 'node*' -path '*vite-plus*' 2>/dev/null | head -20
+        command -v node; node --version
     - name: Install workspace dependencies
       shell: bash
       run: vp install --frozen-lockfile
