@@ -2424,9 +2424,7 @@ test.describe("search and source opening", () => {
     await expect(searchRegion.getByText("Database Runbook")).toBeVisible();
     await searchRegion.getByRole("searchbox").fill("new query");
     await expect(searchRegion.getByText("Results for “pgvector failover”")).toBeVisible();
-    await expect(
-      searchRegion.getByText("Storage Recovery - Block block-pgvector - Revision 2"),
-    ).toBeVisible();
+    await expect(searchRegion.getByText("Storage Recovery - Revision 2")).toBeVisible();
     await expect(
       searchRegion.getByText("Verify pgvector index coverage after failover."),
     ).toBeVisible();
@@ -2435,7 +2433,8 @@ test.describe("search and source opening", () => {
     const openedSource = page.getByRole("region", { name: "Opened source" });
     await expect(openedSource).toContainText("Database Runbook");
     await expect(openedSource).toContainText("Revision 2");
-    await expect(openedSource).toContainText("Block block-pgvector");
+    await expect(openedSource).toContainText("Storage Recovery");
+    await expect(openedSource).not.toContainText("block-pgvector");
     await expect(
       page.locator('[data-node-type="blockContainer"][data-id="block-pgvector"]'),
     ).toHaveAttribute("data-cited-block", "true");
@@ -2476,7 +2475,7 @@ test.describe("search and source opening", () => {
     };
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
     await expect(openedSource).toContainText(
-      "Cited block block-pgvector from Revision 2 no longer exists in the current note (Revision 4).",
+      "The cited passage from Revision 2 no longer exists in the current note (Revision 4).",
     );
     await expect(page.locator("[data-cited-block='true']")).toHaveCount(0);
   });
@@ -2637,7 +2636,8 @@ test.describe("search and source opening", () => {
     await search.getByRole("button", { name: "Open source" }).press("Enter");
     const source = page.getByRole("region", { name: "Opened source" });
     await expect(source).toContainText(designReview.content);
-    await expect(source).toContainText(`UTF-16 range 0-${designReview.content.length}`);
+    // Offsets locate the passage internally; the panel shows only what a reader can use.
+    await expect(source).not.toContainText("UTF-16");
     await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
   });
 

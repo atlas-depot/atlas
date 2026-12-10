@@ -293,8 +293,9 @@ export function NoteSearchWorkspace({
                         <CardTitle>{noteTitle}</CardTitle>
                         <CardDescription>
                           <span>
+                            {/* Block IDs and offsets identify a passage; people read headings. */}
                             {headingPath ? `${headingPath} - ` : ""}
-                            {locationLabel} - {revisionLabel}
+                            {revisionLabel}
                           </span>
                           {summary ? (
                             <span className="note-search-meta">
