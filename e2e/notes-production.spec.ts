@@ -2622,6 +2622,56 @@ test.describe("search and source opening", () => {
     await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
   });
 
+  test("shows word matches while typing and adds meaning-based results after a pause", async ({
+    page,
+  }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    const requests: Array<{ query: string; mode?: string }> = [];
+    let releaseFull!: () => void;
+    const fullGate = new Promise<void>((resolve) => {
+      releaseFull = resolve;
+    });
+    await page.route("**/api/note-search", async (route) => {
+      const body = route.request().postDataJSON() as { query: string; mode?: string };
+      requests.push(body);
+      const instant = body.mode === "instant";
+      if (!instant) await fullGate;
+      return route.fulfill({
+        json: {
+          candidates: [
+            {
+              text: instant ? "Atlas launch is on Friday." : "Atlas launch and the demo plan.",
+              score: instant ? null : 0.2,
+              match: instant ? "lexical" : "both",
+              source: {
+                kind: "markdown",
+                noteId: firstId,
+                version: `"${firstId}:1"`,
+                startOffset: 0,
+                endOffset: 13,
+                headingPath: [],
+              },
+            },
+          ],
+          semantic: instant ? "skipped" : "included",
+          coverage: { ready: 1, pending: 0, failed: 0 },
+        },
+      });
+    });
+    await page.goto("/");
+    const search = await openSearch(page);
+    await search.getByLabel("Search saved notes").pressSequentially("atl");
+    // No click and no Enter: the word match appears while typing.
+    await expect(search.getByText("Atlas launch is on Friday.")).toBeVisible();
+    expect(requests[0]).toEqual({ query: "atl", mode: "instant" });
+    await expect.poll(() => requests.length).toBe(2);
+    releaseFull();
+    // A low similarity score never hides a passage that contains the typed word.
+    await expect(search.getByText("Atlas launch and the demo plan.")).toBeVisible();
+    expect(requests.at(-1)).toEqual({ query: "atl", mode: "full" });
+    expect(requests.filter((request) => request.mode === "full")).toHaveLength(1);
+  });
+
   test("distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection", async ({
     page,
   }) => {

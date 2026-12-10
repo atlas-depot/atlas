@@ -31,6 +31,10 @@ import {
   type SourceTarget,
 } from "./source-location";
 
+/** Word matches follow each keystroke; the meaning-based search waits for a pause. */
+const INSTANT_SEARCH_DELAY_MS = 150;
+const FULL_SEARCH_DELAY_MS = 700;
+
 function searchFailureMessage(error: unknown): string {
   if (error instanceof NotesRequestError) {
     if (error.status === 429) {
@@ -77,6 +81,16 @@ export function NoteSearchWorkspace({
   const requestIdRef = useRef(0);
   const inFlightIdRef = useRef(0);
   const enabledRef = useRef(enabled);
+  const instantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFullQueryRef = useRef<string | null>(null);
+
+  function cancelScheduledSearches() {
+    if (instantTimerRef.current) clearTimeout(instantTimerRef.current);
+    if (fullTimerRef.current) clearTimeout(fullTimerRef.current);
+    instantTimerRef.current = null;
+    fullTimerRef.current = null;
+  }
 
   useEffect(() => {
     enabledRef.current = enabled;
@@ -89,6 +103,7 @@ export function NoteSearchWorkspace({
 
   useEffect(() => {
     return () => {
+      cancelScheduledSearches();
       requestIdRef.current += 1;
       inFlightIdRef.current = 0;
     };
@@ -107,9 +122,18 @@ export function NoteSearchWorkspace({
     for (const noteId of missingOriginIds) void loadNoteSummary(noteId);
   }, [loadNoteSummary, notes, outcome]);
 
-  async function runSearch(rawQuery: string) {
+  /**
+   * The latest request wins. A background search (while typing) never replaces visible
+   * results with an error; only a search the user asked for reports failures.
+   */
+  async function runSearch(
+    rawQuery: string,
+    mode: "instant" | "full" = "full",
+    background = false,
+  ) {
     const trimmed = rawQuery.trim();
     if (!enabledRef.current || trimmed.length === 0) return;
+    if (mode === "full") lastFullQueryRef.current = trimmed;
 
     const titles = Object.fromEntries(
       notes.map((note) => [note.id, note.title.trim() || "Untitled note"]),
@@ -117,11 +141,11 @@ export function NoteSearchWorkspace({
     const requestId = ++requestIdRef.current;
     inFlightIdRef.current = requestId;
     setSubmittedQuery(trimmed);
-    setSearching(true);
-    setFailure(null);
+    setSearching(!background);
+    if (!background) setFailure(null);
 
     try {
-      const response = await client.search(trimmed);
+      const response = await client.search(trimmed, undefined, mode);
       if (requestId !== requestIdRef.current || !enabledRef.current) {
         return;
       }
@@ -148,6 +172,11 @@ export function NoteSearchWorkspace({
         onUnauthenticated();
         return;
       }
+      if (background) {
+        // Let the next explicit search retry the meaning-based ranking.
+        if (mode === "full") lastFullQueryRef.current = null;
+        return;
+      }
       setFailure(searchFailureMessage(error));
     } finally {
       if (inFlightIdRef.current === requestId) {
@@ -159,7 +188,29 @@ export function NoteSearchWorkspace({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    cancelScheduledSearches();
     void runSearch(query);
+  }
+
+  function handleQueryChange(value: string) {
+    setQuery(value);
+    cancelScheduledSearches();
+    const trimmed = value.trim();
+    if (!trimmed) {
+      requestIdRef.current += 1;
+      inFlightIdRef.current = 0;
+      lastFullQueryRef.current = null;
+      setSearching(false);
+      setOutcome(null);
+      setFailure(null);
+      return;
+    }
+    instantTimerRef.current = setTimeout(() => {
+      void runSearch(trimmed, "instant", true);
+    }, INSTANT_SEARCH_DELAY_MS);
+    fullTimerRef.current = setTimeout(() => {
+      if (lastFullQueryRef.current !== trimmed) void runSearch(trimmed, "full", true);
+    }, FULL_SEARCH_DELAY_MS);
   }
 
   function resolveNoteTitle(noteId: string): string {
@@ -184,7 +235,7 @@ export function NoteSearchWorkspace({
           value={query}
           maxLength={500}
           disabled={!enabled}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => handleQueryChange(event.target.value)}
         />
         <Button
           type="submit"

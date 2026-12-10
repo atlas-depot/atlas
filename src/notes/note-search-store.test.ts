@@ -40,6 +40,13 @@ describe("note search REST client", () => {
     expect(init).toMatchObject({ credentials: "same-origin", signal: expect.any(AbortSignal) });
     if (typeof init?.body !== "string") throw new Error("Expected JSON search body");
     expect(JSON.parse(init.body)).toEqual({ query: "keyboard shortcuts", limit: 5 });
+    await createNoteSearchClient(request).search("key", undefined, "instant");
+    const instantBody = request.mock.calls[1][1]?.body;
+    if (typeof instantBody !== "string") throw new Error("Expected JSON search body");
+    expect(JSON.parse(instantBody)).toEqual({
+      query: "key",
+      mode: "instant",
+    });
   });
 
   it("validates query and limit before dispatching a network request", async () => {
