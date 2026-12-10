@@ -605,6 +605,11 @@
     max-height: 65dvh;
   }
 
+  /* The open notes or search panel must cover the sticky note actions (z-index 45). */
+  .atlas-notes-shell .atlas-navigation:has(> .atlas-navigator:not([hidden])) {
+    z-index: 46;
+  }
+
   .atlas-notes-shell > .workspace-header {
     z-index: 4;
     inset: 62px 12px auto;
