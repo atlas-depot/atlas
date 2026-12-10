@@ -127,6 +127,18 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("loading and selection", () => {
+  test("the touch drawer lists notes in one column", async ({ page }) => {
+    const other = { ...serverNote, id: secondId, title: "B" };
+    await serveNotes(page, [[serverNote, '"v1"'], [other]]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    const rows = (await openNotesList(page)).getByRole("button");
+    await expect(rows).toHaveCount(2);
+    const [first, second] = [await rows.nth(0).boundingBox(), await rows.nth(1).boundingBox()];
+    expect(second!.x).toBeCloseTo(first!.x, 0);
+    expect(second!.y).toBeGreaterThan(first!.y + first!.height - 1);
+  });
+
   test("normal production has a neutral unavailable state and ignores fixture query switches", async ({
     page,
   }) => {
