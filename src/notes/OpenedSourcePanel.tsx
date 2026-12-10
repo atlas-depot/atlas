@@ -44,7 +44,6 @@ export function OpenedSourcePanel({
             <span className="opened-source-identity">
               <strong>{displayTitle}</strong>
               {resolved.headingPathLabel ? ` - ${resolved.headingPathLabel}` : ""}
-              {` - ${resolved.locationLabel}`}
             </span>
           </CardDescription>
           <CardAction>
@@ -71,14 +70,12 @@ export function OpenedSourcePanel({
                 <dd>{resolved.currentRevision}</dd>
               </div>
             ) : null}
-            <div className="opened-source-meta-row">
-              <dt>Cited location</dt>
-              <dd>
-                {resolved.headingPathLabel
-                  ? `${resolved.headingPathLabel} - ${resolved.locationLabel}`
-                  : resolved.locationLabel}
-              </dd>
-            </div>
+            {resolved.headingPathLabel ? (
+              <div className="opened-source-meta-row">
+                <dt>Cited section</dt>
+                <dd>{resolved.headingPathLabel}</dd>
+              </div>
+            ) : null}
           </dl>
 
           {hasLocalChanges ? (

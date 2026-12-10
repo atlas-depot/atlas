@@ -564,9 +564,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
 
   await expect(searchRegion.getByRole("searchbox")).toHaveValue("pgvector cosine");
   await expect(searchRegion.getByText("Vector Search Architecture").first()).toBeVisible();
-  await expect(
-    searchRegion.getByText("Retrieval Pipeline - Block vector-block - Revision 1"),
-  ).toBeVisible();
+  await expect(searchRegion.getByText("Retrieval Pipeline - Revision 1")).toBeVisible();
   await expect(
     searchRegion.getByText("PostgreSQL pgvector ranks passages by cosine similarity."),
   ).toBeVisible();
@@ -580,7 +578,8 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   const openedSource = page.getByRole("region", { name: "Opened source" });
   await expect(openedSource).toContainText("Vector Search Architecture");
   await expect(openedSource).toContainText("Revision 1");
-  await expect(openedSource).toContainText("Block vector-block");
+  await expect(openedSource).toContainText("Retrieval Pipeline");
+  await expect(openedSource).not.toContainText("vector-block");
   await expect(
     page.locator('[data-node-type="blockContainer"][data-id="vector-block"]'),
   ).toHaveAttribute("data-cited-block", "true");
