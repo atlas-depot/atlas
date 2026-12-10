@@ -1519,3 +1519,19 @@ test("a changed citation offers one explicit regeneration and retains the origin
   expect(keys[1]).toBe(keys[0]);
   expect(api.sendKeys).toEqual([]);
 });
+
+test("Enter sends the message and Shift+Enter adds a line", async ({ page }) => {
+  const api = await setupChat(page);
+  await openChat(page);
+  const input = chat(page).getByLabel("Message", { exact: true });
+  await input.fill("First line");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("second line");
+  await expect(input).toHaveValue("First line\nsecond line");
+  expect(api.sendKeys).toHaveLength(0);
+
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  expect(api.sendKeys).toHaveLength(1);
+  expect(api.history.at(-1)?.text).toBe("First line\nsecond line");
+});
