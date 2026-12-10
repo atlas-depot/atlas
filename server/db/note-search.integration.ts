@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import {
+  blockNoteDocumentSchema,
+  noteContentPlainText,
+  type NoteContent,
+} from "../../shared/document.ts";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_FINGERPRINT } from "../../shared/embedding.ts";
 import { projectNotePassages } from "../passages.ts";
 import * as projection from "../passages.ts";
@@ -420,4 +425,88 @@ it("requires every query word so question filler does not match unrelated notes"
   expect(
     (await search.candidates(owner, { query: "tomatoes su", vector: null })).passages,
   ).toHaveLength(1);
+});
+
+it("derives the same plain text in Postgres as noteContentPlainText", async () => {
+  const text = (value: string, styles = {}) => ({ type: "text", text: value, styles });
+  const documents = [
+    "# Markdown\n\n**At**las stays one word.",
+    {
+      format: "blocknote",
+      schemaVersion: 1,
+      blocks: [
+        {
+          id: "split",
+          type: "paragraph",
+          props: {},
+          content: [text("At"), text("las", { bold: true }), text(" demo 😀")],
+          children: [
+            {
+              id: "child",
+              type: "checkListItem",
+              props: { checked: false },
+              content: [
+                text("See "),
+                { type: "link", href: "https://example.test/plan", content: [text("plan")] },
+              ],
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "table",
+          type: "table",
+          props: {},
+          content: {
+            type: "tableContent",
+            columnWidths: [null, null],
+            rows: [
+              {
+                cells: [
+                  [text("Com"), text("pact", { italic: true })],
+                  { type: "tableCell", props: {}, content: [text("Structured")] },
+                ],
+              },
+            ],
+          },
+          children: [],
+        },
+      ],
+    },
+  ] as NoteContent[];
+  for (const content of documents) {
+    const result = await database.db.execute<{ text: string }>(
+      sql`SELECT note_search_text(${JSON.stringify(content)}::jsonb) AS text`,
+    );
+    expect(result.rows[0].text).toBe(noteContentPlainText(content));
+  }
+});
+
+it("matches a word split across styled spans", async () => {
+  const owner = randomUUID();
+  await createNoteStore(database.db).create(owner, {
+    title: "Styled",
+    content: blockNoteDocumentSchema.parse({
+      format: "blocknote",
+      schemaVersion: 1,
+      blocks: [
+        {
+          id: "styled",
+          type: "paragraph",
+          props: {},
+          content: [
+            { type: "text", text: "At", styles: {} },
+            { type: "text", text: "las launch", styles: { bold: true } },
+          ],
+          children: [],
+        },
+      ],
+    }),
+    createdAt: "2026-12-10T10:00:00.000Z",
+  });
+  const result = await createNoteSearchStore(database.db).candidates(owner, {
+    query: "atlas",
+    vector: null,
+  });
+  expect(result.passages.map((item) => item.match)).toEqual(["lexical"]);
 });
