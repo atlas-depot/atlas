@@ -1,0 +1,233 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { Pool } from "pg";
+import { afterAll, afterEach, beforeAll, expect, it } from "vite-plus/test";
+import {
+  ENHANCEMENT_VERSION_LIMIT,
+  noteEnhancementSchema,
+  noteEnhancementsSchema,
+} from "../../shared/enhancements.ts";
+import { createApp } from "../app.ts";
+import { createDurableOrganizeRuns, type DurableOrganizer } from "../organize-runs.ts";
+import { openDatabase, readTestDatabaseUrl } from "./connection.ts";
+import { applyMigrations } from "./migrations.ts";
+import { withoutRepeatedTitle } from "./note-enhancements.ts";
+import { createNoteStore, noteTag } from "./notes.ts";
+import { createOrganizeRunStore } from "./organize-runs.ts";
+import { noteDrafts, noteEnhancements, notes, organizeRuns } from "./schema.ts";
+
+// Hono, ownership-scoped storage, migrations and PostgreSQL transactions are real.
+// Authentication and eve are synthetic; no WorkOS or model/provider claim is made.
+const databaseName = `atlas_enhanced_${randomUUID().replaceAll("-", "")}`;
+let admin: Pool;
+let connection: ReturnType<typeof openDatabase>;
+
+beforeAll(async () => {
+  const url = new URL(readTestDatabaseUrl(process.env));
+  admin = new Pool({ connectionString: url.href });
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
+  url.pathname = `/${databaseName}`;
+  connection = openDatabase(url.href);
+  await applyMigrations(connection.db);
+});
+afterEach(async () => {
+  await connection.db.delete(noteEnhancements);
+  await connection.db.delete(noteDrafts);
+  await connection.db.delete(organizeRuns);
+  await connection.db.delete(notes);
+});
+afterAll(async () => {
+  await connection?.close();
+  if (admin) {
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+    } finally {
+      await admin.end();
+    }
+  }
+});
+
+async function fixture() {
+  const owner = randomUUID();
+  const notesStore = createNoteStore(connection.db);
+  const source = await notesStore.create(owner, {
+    title: "Weekly sync",
+    content: "Ship search, then titles.",
+    createdAt: "2026-12-10T09:00:00.000Z",
+  });
+  const noteId = source.note.id;
+  let generated = 0;
+  const runtime: DurableOrganizer = {
+    allocate: async ({ operationId }) => ({
+      sessionId: `session-${operationId}`,
+      deliveryId: null,
+    }),
+    submit: async ({ sessionId, operationId }) => ({
+      sessionId,
+      deliveryId: `delivery-${operationId}`,
+    }),
+    inspect: async () => {
+      generated += 1;
+      return {
+        status: "draft",
+        draft: {
+          title: "Weekly sync",
+          markdown: `# Weekly sync\n\n- Version ${generated}: ship search, then titles.`,
+          sources: [],
+        },
+        completedAt: Date.now(),
+      };
+    },
+    retire: async () => ({ status: "ended" }),
+  };
+  const organizer = createDurableOrganizeRuns({
+    store: createOrganizeRunStore(connection.db),
+    runtimeUrl: "https://organizer.example",
+    runtimeFor: () => runtime,
+    resultRetentionMs: 60_000,
+    now: () => Date.now(),
+  });
+  const app = createApp(
+    async (request) => {
+      const id = request.headers.get("X-Test-Owner");
+      return id ? { userId: id } : null;
+    },
+    { notes: notesStore, organizer },
+  );
+  const request = (path: string, init: RequestInit = {}, identity = owner) => {
+    const headers = new Headers(init.headers);
+    headers.set("X-Test-Owner", identity);
+    if (init.body !== undefined) headers.set("Content-Type", "application/json");
+    return app.request(`/api${path}`, { ...init, headers });
+  };
+  const revision = async () =>
+    (await connection.db.select().from(notes).where(eq(notes.id, noteId)))[0]!.revision;
+  /** Starts, completes and returns one organize run of the note at its current revision. */
+  async function run() {
+    const started = await request(`/notes/${noteId}/organize`, {
+      method: "POST",
+      headers: { "If-Match": noteTag(noteId, await revision()) },
+    });
+    expect(started.status).toBe(202);
+    const { runId } = (await started.json()) as { runId: string };
+    expect((await request(`/organize-runs/${runId}`)).status).toBe(200);
+    return runId;
+  }
+  async function enhance(runId?: string) {
+    const response = await request(`/organize-runs/${runId ?? (await run())}/enhance`, {
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    return noteEnhancementSchema.parse(await response.json());
+  }
+  const read = async (identity = owner) => {
+    const response = await request(`/notes/${noteId}/enhanced`, {}, identity);
+    return { status: response.status, body: await response.json() };
+  };
+  return { owner, noteId, notesStore, request, revision, run, enhance, read };
+}
+
+it("publishes a run as the note's Enhanced layer without touching the note, once per run", async () => {
+  const f = await fixture();
+  const runId = await f.run();
+  const first = await f.enhance(runId);
+  expect(first).toMatchObject({
+    noteId: f.noteId,
+    version: 1,
+    basedOnRevision: 1,
+    stale: false,
+    editedAt: null,
+    // The repeated title heading is dropped; the note already shows its title.
+    content: "- Version 1: ship search, then titles.",
+  });
+  expect(await f.enhance(runId)).toEqual(first);
+  const [note] = await connection.db.select().from(notes).where(eq(notes.id, f.noteId));
+  expect(note).toMatchObject({ content: "Ship search, then titles.", revision: 1 });
+  expect(await connection.db.select().from(noteDrafts)).toEqual([]);
+  // A delivered run is retired, so it cannot become a second version or a draft.
+  expect((await f.request(`/organize-runs/${runId}/handoff`, { method: "POST" })).status).not.toBe(
+    200,
+  );
+  expect(await connection.db.select().from(noteEnhancements)).toHaveLength(1);
+});
+
+it("keeps versions newest first, marks a version stale after the note changes and hides it from others", async () => {
+  const f = await fixture();
+  await f.enhance();
+  await f.notesStore.update(f.owner, f.noteId, 1, {
+    title: "Weekly sync",
+    content: "Ship search, then titles, then drafts.",
+  });
+  const before = noteEnhancementsSchema.parse((await f.read()).body);
+  expect(before.current).toMatchObject({ version: 1, basedOnRevision: 1, stale: true });
+  await f.enhance();
+  const after = noteEnhancementsSchema.parse((await f.read()).body);
+  expect(after.current).toMatchObject({ version: 2, basedOnRevision: 2, stale: false });
+  expect(after.versions.map((item) => item.version)).toEqual([2, 1]);
+  const old = await f.request(`/notes/${f.noteId}/enhanced/versions/1`);
+  expect(noteEnhancementSchema.parse(await old.json())).toMatchObject({ version: 1, stale: true });
+
+  const stranger = randomUUID();
+  expect((await f.read(stranger)).status).toBe(404);
+  expect((await f.request(`/notes/${f.noteId}/enhanced/versions/1`, {}, stranger)).status).toBe(
+    404,
+  );
+});
+
+it("edits only the current version under If-Match and records the hand edit", async () => {
+  const f = await fixture();
+  const first = await f.enhance();
+  const put = (etag: string | undefined, content: unknown) =>
+    f.request(`/notes/${f.noteId}/enhanced`, {
+      method: "PUT",
+      headers: etag === undefined ? {} : { "If-Match": etag },
+      body: JSON.stringify({ content }),
+    });
+  expect((await put(undefined, "Edited")).status).toBe(428);
+  const edited = await put(first.etag, "Edited by hand");
+  expect(edited.status).toBe(200);
+  const saved = noteEnhancementSchema.parse(await edited.json());
+  expect(saved).toMatchObject({ version: 1, content: "Edited by hand" });
+  expect(saved.editedAt).not.toBeNull();
+  expect(saved.etag).not.toBe(first.etag);
+  expect((await put(first.etag, "Lost update")).status).toBe(412);
+  // A regenerated version leaves the edited one in history and is not itself edited.
+  const next = await f.enhance();
+  expect(next).toMatchObject({ version: 2, editedAt: null });
+  expect((await put(saved.etag, "Edit of an old version")).status).toBe(412);
+  const history = noteEnhancementsSchema.parse((await f.read()).body).versions;
+  expect(history.find((item) => item.version === 1)?.editedAt).toBe(saved.editedAt);
+});
+
+it(`keeps the last ${ENHANCEMENT_VERSION_LIMIT} versions and deletes them with the note`, async () => {
+  const f = await fixture();
+  for (let index = 0; index <= ENHANCEMENT_VERSION_LIMIT; index += 1) await f.enhance();
+  const { versions } = noteEnhancementsSchema.parse((await f.read()).body);
+  expect(versions.map((item) => item.version)).toEqual(
+    Array.from(
+      { length: ENHANCEMENT_VERSION_LIMIT },
+      (_, index) => ENHANCEMENT_VERSION_LIMIT + 1 - index,
+    ),
+  );
+  expect((await f.notesStore.delete(f.owner, f.noteId, await f.revision())).status).toBe("deleted");
+  expect(await connection.db.select().from(noteEnhancements)).toEqual([]);
+});
+
+it("does not publish a request run, which has no note to enhance", async () => {
+  const f = await fixture();
+  const started = await f.request("/organize-runs", {
+    method: "POST",
+    headers: { "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ kind: "request", text: "Draft a packing list." }),
+  });
+  expect(started.status).toBe(202);
+  const { runId } = (await started.json()) as { runId: string };
+  expect((await f.request(`/organize-runs/${runId}`)).status).toBe(200);
+  expect((await f.request(`/organize-runs/${runId}/enhance`, { method: "POST" })).status).toBe(409);
+});
+
+it("drops only a leading heading that repeats the title", () => {
+  expect(withoutRepeatedTitle("## weekly  SYNC\n\nBody", "Weekly sync")).toBe("Body");
+  expect(withoutRepeatedTitle("# Other\n\nBody", "Weekly sync")).toBe("# Other\n\nBody");
+  expect(withoutRepeatedTitle("# Weekly sync", "Weekly sync")).toBe("# Weekly sync");
+});
