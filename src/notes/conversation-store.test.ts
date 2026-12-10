@@ -15,6 +15,7 @@ const noteId = "f0a10b01-4b98-4d4a-aabb-000000000001";
 
 const sampleConversation = {
   id: conversationId,
+  title: null,
   queuePaused: false,
   createdAt: "2026-11-10T12:00:00.000Z",
   updatedAt: "2026-11-10T12:05:00.000Z",
