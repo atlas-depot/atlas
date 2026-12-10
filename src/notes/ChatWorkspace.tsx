@@ -20,8 +20,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowsInSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsInSimple";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { NotebookIcon } from "@phosphor-icons/react/dist/csr/Notebook";
@@ -103,7 +101,10 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
+  ask = null,
 }: {
+  /** A question from the note's Ask bar; each new id is sent once in the open conversation. */
+  ask?: { id: number; text: string } | null;
   client: ConversationClient;
   cacheResetToken: number;
   notes: NoteSummary[];
@@ -199,6 +200,13 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
+  // Adopt a new Ask-bar question during render, then send it once it is the composer text.
+  const [adoptedAsk, setAdoptedAsk] = useState(ask?.id ?? null);
+  if (ask && ask.id !== adoptedAsk) {
+    setAdoptedAsk(ask.id);
+    setUnsentMessage(ask.text);
+  }
+  const sentAsk = useRef(ask?.id ?? null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -791,6 +799,12 @@ export function ChatWorkspace({
     executeSwitch(target);
   }
 
+  useEffect(() => {
+    if (!ask || sentAsk.current === ask.id || unsentMessage !== ask.text) return;
+    sentAsk.current = ask.id;
+    void submitMessage();
+  });
+
   async function submitMessage(policy: "queue" | "steer" = "queue") {
     const trimmed = unsentMessage.trim();
     if (!enabledRef.current || trimmed.length === 0 || sending || creating || deletingId !== null) {
@@ -1263,40 +1277,7 @@ export function ChatWorkspace({
               : activeTitle || "Chat"}
         </h2>
         <div className="chat-workspace-actions">
-          {activeRead && !hidden && !(compact && historyOpen) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="Delete conversation"
-              aria-label="Delete conversation"
-              disabled={controlsBusy}
-              onClick={(event) => {
-                deleteTriggerRef.current = event.currentTarget;
-                setConfirmDeleteId(activeRead.conversation.id);
-              }}
-            >
-              <TrashSimpleIcon aria-hidden="true" />
-            </Button>
-          )}
           {!historyOpen && newConversation}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="chat-layout-toggle"
-            title={presentation === "sidebar" ? "Full screen chat" : "Sidebar chat"}
-            aria-label={presentation === "sidebar" ? "Full screen chat" : "Sidebar chat"}
-            onClick={() =>
-              onPresentationChange(presentation === "sidebar" ? "fullscreen" : "sidebar")
-            }
-          >
-            {presentation === "sidebar" ? (
-              <ArrowsOutSimpleIcon aria-hidden="true" />
-            ) : (
-              <ArrowsInSimpleIcon aria-hidden="true" />
-            )}
-          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -1730,6 +1711,7 @@ export function ChatWorkspace({
               </Button>
             </div>
           </form>
+          <p className="chat-ai-notice">Atlas uses AI and can make mistakes.</p>
         </div>
       </div>
 
