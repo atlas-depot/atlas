@@ -1,51 +1,18 @@
 import { type ReactNode, type Ref, useRef } from "react";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ChatCircleIcon } from "@phosphor-icons/react/dist/csr/ChatCircle";
-import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
-import { FolderIcon } from "@phosphor-icons/react/dist/csr/Folder";
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
-import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
-import { LockSimpleIcon } from "@phosphor-icons/react/dist/csr/LockSimple";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NoteIcon } from "@phosphor-icons/react/dist/csr/Note";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { QuestionIcon } from "@phosphor-icons/react/dist/csr/Question";
-import { ShareIcon } from "@phosphor-icons/react/dist/csr/Share";
+import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
 import { SidebarIcon } from "@phosphor-icons/react/dist/csr/Sidebar";
-import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun";
-import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
-import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { Button } from "@/components/ui/button";
 
 export type NavigatorView = "notes" | "search";
 
-const topItems = [
-  { label: "Today", icon: SunIcon },
-  { label: "Capture", icon: TrayIcon },
-];
-const memoryItems = [
-  { label: "Documents", icon: FileTextIcon },
-  { label: "People", icon: UsersIcon },
-  { label: "Projects", icon: FolderIcon },
-];
-
-function LockedItem({ label, icon: Icon }: { label: string; icon: typeof NoteIcon }) {
-  return (
-    <span
-      className="atlas-nav-item atlas-nav-locked"
-      aria-disabled="true"
-      title={`${label} is coming soon`}
-    >
-      <Icon aria-hidden="true" />
-      <span>{label}</span>
-      <LockSimpleIcon aria-hidden="true" className="atlas-nav-lock" />
-    </span>
-  );
-}
-
 export function WorkspaceNavigation({
   view,
   collapsed,
+  drawer = false,
   chatOpen,
   chatAvailable,
   searchAvailable,
@@ -56,10 +23,15 @@ export function WorkspaceNavigation({
   onToggleNavigation,
   onNewNote,
   onOpenChat,
+  account,
   children,
 }: {
+  /** The signed-in account, kept at the foot of the navigation. */
+  account?: ReactNode;
   view: NavigatorView | null;
   collapsed: boolean;
+  /** Touch layouts show the navigation as a drawer behind a menu button. */
+  drawer?: boolean;
   chatOpen: boolean;
   chatAvailable: boolean;
   searchAvailable: boolean;
@@ -86,6 +58,15 @@ export function WorkspaceNavigation({
         (view === "notes" ? notesRef : searchRef).current?.focus();
       }}
     >
+      {drawer && !collapsed && (
+        <button
+          type="button"
+          className="atlas-drawer-backdrop"
+          aria-label="Close navigation"
+          tabIndex={-1}
+          onClick={onToggleNavigation}
+        />
+      )}
       <div className="atlas-nav-header">
         <h1 aria-label="Atlas notes" className="atlas-brand">
           <img src="/atlas-mark.svg" alt="" width="26" height="26" />
@@ -100,7 +81,11 @@ export function WorkspaceNavigation({
           title={collapsed ? "Expand navigation" : "Collapse navigation"}
           onClick={onToggleNavigation}
         >
-          <SidebarIcon aria-hidden="true" />
+          {drawer && collapsed ? (
+            <ListIcon aria-hidden="true" />
+          ) : (
+            <SidebarIcon aria-hidden="true" />
+          )}
         </Button>
       </div>
       <Button
@@ -114,13 +99,10 @@ export function WorkspaceNavigation({
         onClick={onNewNote}
       >
         <PlusIcon aria-hidden="true" />
-        <span>Capture or ask</span>
+        <span>New note</span>
         <kbd aria-hidden="true">⌘K</kbd>
       </Button>
       <nav aria-label="Workspace" className="atlas-nav-content">
-        {topItems.map((item) => (
-          <LockedItem key={item.label} {...item} />
-        ))}
         {chatAvailable && (
           <Button
             ref={chatLauncherRef}
@@ -150,9 +132,6 @@ export function WorkspaceNavigation({
           <MagnifyingGlassIcon aria-hidden="true" />
           <span>Search</span>
         </Button>
-        <LockedItem label="Insights" icon={ChartBarIcon} />
-        <p className="atlas-nav-group">Memory</p>
-        <LockedItem label="Graph" icon={GraphIcon} />
         <Button
           type="button"
           variant="ghost"
@@ -167,17 +146,9 @@ export function WorkspaceNavigation({
           <NoteIcon aria-hidden="true" />
           <span>Notes</span>
         </Button>
-        {memoryItems.map((item) => (
-          <LockedItem key={item.label} {...item} />
-        ))}
-        <p className="atlas-nav-group">Shared</p>
-        <LockedItem label="Shared Spaces" icon={ShareIcon} />
       </nav>
       {children}
-      <div className="atlas-nav-footer">
-        <LockedItem label="Settings" icon={GearIcon} />
-        <LockedItem label="Help" icon={QuestionIcon} />
-      </div>
+      {account && <div className="atlas-nav-footer">{account}</div>}
     </aside>
   );
 }
