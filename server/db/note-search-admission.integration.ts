@@ -49,7 +49,10 @@ it("expires individual admissions rather than resetting a minute bucket", async 
 it("keeps failed embedding calls consumed when the HTTP request is retried on another process", async () => {
   const owner = randomUUID();
   const embedSearch = vi.fn().mockRejectedValue(new Error("synthetic provider failure"));
-  const candidates = vi.fn();
+  const candidates = vi.fn().mockResolvedValue({
+    passages: [],
+    coverage: { ready: 0, pending: 0, failed: 0 },
+  });
   const applications = [database.db, database.other].map((db) =>
     createApp(async () => ({ userId: owner }), {
       admitSearch: createSearchAdmission(db),
@@ -63,10 +66,16 @@ it("keeps failed embedding calls consumed when the HTTP request is retried on an
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ query: "Where is the meeting?" }),
     });
-    expect(response.status).toBe(index < 20 ? 503 : 429);
+    // A failed embedding still spends admission; the request falls back to word matches.
+    expect(response.status).toBe(index < 20 ? 200 : 429);
   }
   expect(embedSearch).toHaveBeenCalledTimes(20);
-  expect(candidates).not.toHaveBeenCalled();
+  expect(candidates).toHaveBeenCalledTimes(20);
+  expect(candidates).toHaveBeenLastCalledWith(
+    owner,
+    { query: "Where is the meeting?", vector: null },
+    5,
+  );
 });
 
 it("bounds expired-owner cleanup and retains current admission history", async () => {

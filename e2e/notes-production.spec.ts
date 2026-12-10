@@ -1989,6 +1989,7 @@ test.describe("search and source opening", () => {
             {
               text: "Original text",
               score: 0.9,
+              match: "semantic",
               source: {
                 kind: "markdown",
                 noteId: firstId,
@@ -1999,6 +2000,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 1, pending: 0, failed: 0 },
         },
       }),
@@ -2042,6 +2044,7 @@ test.describe("search and source opening", () => {
             {
               text: "Original text",
               score: 0.9,
+              match: "semantic",
               source: {
                 kind: "markdown",
                 noteId: missingId,
@@ -2052,6 +2055,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -2093,6 +2097,7 @@ test.describe("search and source opening", () => {
           candidates: [missing, denied].map((note) => ({
             text: "Original text",
             score: 0.9,
+            match: "semantic",
             source: {
               kind: "markdown",
               noteId: note.id,
@@ -2102,6 +2107,7 @@ test.describe("search and source opening", () => {
               headingPath: [],
             },
           })),
+          semantic: "included",
           coverage: { ready: 3, pending: 0, failed: 0 },
         },
       }),
@@ -2167,6 +2173,7 @@ test.describe("search and source opening", () => {
             {
               text: alice ? "Alice private search evidence" : "Bob separate search evidence",
               score: 0.9,
+              match: "semantic",
               source: {
                 kind: "markdown",
                 noteId: alice ? firstId : secondId,
@@ -2177,6 +2184,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 1, pending: 0, failed: 0 },
         },
       });
@@ -2232,6 +2240,7 @@ test.describe("search and source opening", () => {
                 {
                   text: evidence,
                   score: 0.9,
+                  match: "semantic",
                   source: {
                     kind: "markdown",
                     noteId: firstId,
@@ -2242,6 +2251,7 @@ test.describe("search and source opening", () => {
                   },
                 },
               ],
+              semantic: "included",
               coverage: { ready: 1, pending: 0, failed: 0 },
             },
           }),
@@ -2366,6 +2376,7 @@ test.describe("search and source opening", () => {
             {
               text: "Verify pgvector index coverage after failover.",
               score: 0.94,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: secondId,
@@ -2375,6 +2386,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -2482,6 +2494,7 @@ test.describe("search and source opening", () => {
             {
               text: "UTF-16 exact evidence",
               score: 0.89,
+              match: "semantic",
               source: {
                 kind: "markdown",
                 noteId: secondId,
@@ -2492,6 +2505,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -2547,6 +2561,7 @@ test.describe("search and source opening", () => {
     const candidate = (note: typeof designReview, score: number) => ({
       text: note.content,
       score,
+      match: "semantic",
       source: {
         kind: "markdown",
         noteId: note.id,
@@ -2573,6 +2588,7 @@ test.describe("search and source opening", () => {
       route.fulfill({
         json: {
           candidates: candidates.get(route.request().postDataJSON().query),
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -2621,6 +2637,7 @@ test.describe("search and source opening", () => {
       {
         text: serverNote.content,
         score: 0.19,
+        match: "semantic",
         source: {
           kind: "markdown",
           noteId: firstId,
@@ -2637,6 +2654,7 @@ test.describe("search and source opening", () => {
         return route.fulfill({
           json: {
             candidates: weakCandidates,
+            semantic: "included",
             coverage: { ready: 0, pending: 2, failed: 0 },
           },
         });
@@ -2645,6 +2663,7 @@ test.describe("search and source opening", () => {
         return route.fulfill({
           json: {
             candidates: weakCandidates,
+            semantic: "included",
             coverage: { ready: 1, pending: 0, failed: 1 },
           },
         });
@@ -2664,6 +2683,7 @@ test.describe("search and source opening", () => {
         return route.fulfill({
           json: {
             candidates: [],
+            semantic: "included",
             coverage: { ready: 2, pending: 0, failed: 0 },
           },
         });
@@ -2676,6 +2696,7 @@ test.describe("search and source opening", () => {
               {
                 text: "Stale older query passage that must never replace newer results.",
                 score: 0.95,
+                match: "semantic",
                 source: {
                   kind: "block",
                   noteId: firstId,
@@ -2685,6 +2706,7 @@ test.describe("search and source opening", () => {
                 },
               },
             ],
+            semantic: "included",
             coverage: { ready: 1, pending: 0, failed: 0 },
           },
         });
@@ -2695,6 +2717,7 @@ test.describe("search and source opening", () => {
             {
               text: "Current query passage wins over older in-flight response.",
               score: 0.91,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: firstId,
@@ -2704,6 +2727,7 @@ test.describe("search and source opening", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 1, pending: 0, failed: 0 },
         },
       });
@@ -3862,6 +3886,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
             {
               text: "Measure top-5 recall against frozen queries before staging review.",
               score: 0.95,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: planId,
@@ -3873,6 +3898,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
             {
               text: "Compare retrieval recall across bilingual test queries.",
               score: 0.89,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: planningId,
@@ -3882,6 +3908,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -3989,6 +4016,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
             {
               text: "Fresh source text.",
               score: 0.92,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: newId,
@@ -3998,6 +4026,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
       }),
@@ -4119,6 +4148,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
             {
               text: "Summary whose source is inaccessible.",
               score: 0.91,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: bobGeneratedId,
@@ -4130,6 +4160,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
             {
               text: "Summary whose source was deleted.",
               score: 0.9,
+              match: "semantic",
               source: {
                 kind: "block",
                 noteId: bobDeletedGeneratedId,
@@ -4139,6 +4170,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
               },
             },
           ],
+          semantic: "included",
           coverage: { ready: 3, pending: 0, failed: 0 },
         },
       }),

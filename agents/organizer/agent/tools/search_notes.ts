@@ -25,7 +25,7 @@ const tool = defineTool({
           createNoteEmbedder({ apiKey: process.env.OPENROUTER_API_KEY ?? "" }),
           ctx.abortSignal,
         ),
-        candidates: (owner, vector, limit) => search.candidates(owner, vector, limit),
+        candidates: (owner, query, limit) => search.candidates(owner, query, limit),
         record: async (sessionId, sources, output) => {
           const recorded = await turns.recordSearch(sessionId, sources, output);
           if (recorded.status === "recorded") return true;
