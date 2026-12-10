@@ -1993,6 +1993,16 @@ test.describe("recovery and auth", () => {
 });
 
 test.describe("search and source opening", () => {
+  test("the touch Search button opens the drawer with the cursor in the query field", async ({
+    page,
+  }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Search notes", exact: true }).click();
+    await expect(page.getByRole("searchbox", { name: "Search saved notes" })).toBeFocused();
+  });
+
   test("disables source opening during a save without erasing the search", async ({ page }) => {
     await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
     let releaseSave!: () => void;

@@ -274,6 +274,7 @@ export function NotesWorkspace({
   /** Where focus returns when chat closes: its opener while visible, else the Ask bar. */
   const chatReturnRef = useRef<HTMLElement | null>(null);
   const askInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   function openChat() {
     if (document.activeElement instanceof HTMLElement)
       chatReturnRef.current = document.activeElement;
@@ -1492,6 +1493,7 @@ export function NotesWorkspace({
                 <div hidden={navigatorView !== "search"}>
                   <NoteSearchWorkspace
                     key={searchResetToken}
+                    inputRef={searchInputRef}
                     client={search}
                     notes={notes}
                     enabled={requestsEnabled && !blocked}
@@ -2127,6 +2129,8 @@ export function NotesWorkspace({
                       onClick={() => {
                         setNavExpanded(true);
                         setNavigatorView("search");
+                        // Open the keyboard on the query field, not on a button behind the drawer.
+                        requestAnimationFrame(() => searchInputRef.current?.focus());
                       }}
                     >
                       <MagnifyingGlassIcon aria-hidden="true" />
