@@ -18,6 +18,7 @@ export function createNoteSearchStore(db: Database) {
       ownerId: string,
       vector: number[],
       limit = 5,
+      noteId?: string,
     ): Promise<{
       passages: Array<NotePassage & { score: number }>;
       coverage: { ready: number; pending: number; failed: number };
@@ -25,6 +26,7 @@ export function createNoteSearchStore(db: Database) {
       const owner = ownerSchema.parse(ownerId);
       const queryVector = embeddingVectorSchema.parse(vector);
       const size = limitSchema.parse(limit);
+      const only = noteId === undefined ? undefined : z.uuid().parse(noteId);
       return db.transaction(async (tx) => {
         const distance = cosineDistance(notePassages.embedding, queryVector);
         const rows = await tx
@@ -45,7 +47,12 @@ export function createNoteSearchStore(db: Database) {
               eq(notes.revision, noteIndexes.revision),
             ),
           )
-          .where(eq(noteIndexes.fingerprint, EMBEDDING_FINGERPRINT))
+          .where(
+            and(
+              eq(noteIndexes.fingerprint, EMBEDDING_FINGERPRINT),
+              only === undefined ? undefined : eq(notePassages.noteId, only),
+            ),
+          )
           .orderBy(asc(distance), notePassages.noteId, notePassages.ordinal)
           .limit(size * 10);
 

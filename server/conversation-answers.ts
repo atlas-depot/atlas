@@ -21,6 +21,15 @@ type Turns = ReturnType<typeof createConversationTurns>;
 type Cleanup = ReturnType<typeof createConversationCleanupStore>;
 type Turn = NonNullable<Awaited<ReturnType<Turns["dispatchState"]>>>["turn"];
 
+/**
+ * Atlas-authored line naming the note open beside chat. It carries only the note ID, never
+ * note text, so nothing a note says can reach the prompt outside retrieved evidence.
+ */
+export function composeFocus(focusNoteId: string | null | undefined, question: string): string {
+  if (!focusNoteId) return question;
+  return `Open note: the user is viewing note ${focusNoteId} while asking. Search it first with search_notes noteId "${focusNoteId}", then search all notes.\n\n${question}`;
+}
+
 /** Several accepted inputs become one question so one answer can address them together. */
 export function composeQuestion(texts: readonly string[]): string {
   return texts.length === 1
@@ -195,8 +204,13 @@ export function createConversationAnswers({
       // Continue the same attempt on the next bounded pass; never send an uncommitted summary.
       return { summaryPublished: true } as const;
     }
-    const opening = inputs.filter((input) => !input.steer).map((input) => input.text);
-    const question = composeContext(context.summary, context.recent, composeQuestion(opening));
+    const openingInputs = inputs.filter((input) => !input.steer);
+    const opening = openingInputs.map((input) => input.text);
+    // The newest message decides which note was open when the user asked.
+    const question = composeFocus(
+      openingInputs.at(-1)?.focusNoteId,
+      composeContext(context.summary, context.recent, composeQuestion(opening)),
+    );
     if (
       byteSize(question) +
         inputs

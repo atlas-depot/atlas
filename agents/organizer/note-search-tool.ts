@@ -6,6 +6,8 @@ import type { NotePassage } from "../../shared/passages.ts";
 export const noteSearchInputSchema = z.object({
   query: searchQuerySchema,
   limit: z.number().int().min(1).max(10).optional(),
+  /** Search one note, such as the note open beside chat. Still limited to the owner's notes. */
+  noteId: z.uuid().optional(),
 });
 
 type Dependencies = {
@@ -16,6 +18,7 @@ type Dependencies = {
     ownerId: string,
     vector: number[],
     limit: number,
+    noteId?: string,
   ) => Promise<{
     passages: NotePassage[];
     coverage: { ready: number; pending: number; failed: number };
@@ -39,7 +42,7 @@ export async function searchOwnedNotes(
 ) {
   const owner = await ownerOfSession(sessionId);
   if (!owner) throw new Error("Note search is not available for this session.");
-  const result = await candidates(owner, await embed(input.query), input.limit ?? 5);
+  const result = await candidates(owner, await embed(input.query), input.limit ?? 5, input.noteId);
   const output = {
     passages: result.passages.map(({ text, source }) => ({
       id: evidenceId(source),

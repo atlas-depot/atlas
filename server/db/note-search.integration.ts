@@ -326,3 +326,14 @@ it("does not load sources for an empty candidate set", async () => {
   expect(observed.project).not.toHaveBeenCalled();
   expect(observed.queries.filter((query) => query.includes("for share"))).toHaveLength(0);
 });
+
+it("limits a note-scoped search to that note and never widens it to another account", async () => {
+  const owner = randomUUID();
+  const open = await published(owner, "Onat prepares the deck.");
+  await published(owner, "Talha prepares the deck.");
+  const foreign = await published(randomUUID(), "Another account's deck owner.");
+  const search = createNoteSearchStore(database.db);
+  const scoped = await search.candidates(owner, vector(), 5, open.note.id);
+  expect(scoped.passages.map((item) => item.text)).toEqual(["Onat prepares the deck."]);
+  expect((await search.candidates(owner, vector(), 5, foreign.note.id)).passages).toEqual([]);
+});
