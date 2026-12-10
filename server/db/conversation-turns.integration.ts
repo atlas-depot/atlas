@@ -444,3 +444,34 @@ it("accepts 100 grouped inputs and citations, rejects 101 before writing, and pr
     activeTurn: { id: remaining.id, inputIds: [inputIds[100]] },
   });
 });
+
+it("keeps an owned open note on the message and drops another account's note", async () => {
+  const f = await fixture();
+  const create = (owner: string) =>
+    createNoteStore(database.db).create(owner, {
+      title: "Open note",
+      content: "Onat prepares the deck.",
+      createdAt: new Date().toISOString(),
+    });
+  const owned = (await create(f.owner)).note.id;
+  const foreign = (await create(randomUUID())).note.id;
+  const key = randomUUID();
+  const send = (focusNoteId: string) =>
+    f.first.acceptInput(f.owner, f.id, key, { text: "Who prepares?", focusNoteId });
+  expect(await send(owned)).toMatchObject({ status: "saved" });
+  // The same key with another open note is a different request, not a replay.
+  expect(await send(foreign)).toEqual({ status: "conflict" });
+  await f.first.acceptInput(f.owner, f.id, randomUUID(), {
+    text: "And now?",
+    focusNoteId: foreign,
+  });
+  const stored = await database.db
+    .select({ text: conversationMessages.text, focus: conversationMessages.focusNoteId })
+    .from(conversationMessages)
+    .where(eq(conversationMessages.conversationId, f.id))
+    .orderBy(conversationMessages.sequence);
+  expect(stored).toEqual([
+    { text: "Who prepares?", focus: owned },
+    { text: "And now?", focus: null },
+  ]);
+});
