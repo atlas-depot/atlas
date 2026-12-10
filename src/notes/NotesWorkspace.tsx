@@ -2155,6 +2155,7 @@ export function NotesWorkspace({
         {canShowChat && (
           <ChatWorkspace
             ask={chatAsk}
+            focusNoteId={saved?.note.id}
             cacheResetToken={searchResetToken}
             client={conversations}
             notes={notes}

@@ -102,7 +102,10 @@ export function ChatWorkspace({
   onOpenSource,
   onUnauthenticated,
   ask = null,
+  focusNoteId,
 }: {
+  /** The saved note open beside chat; sent with each message so its evidence leads. */
+  focusNoteId?: string;
   /** A question from the note's Ask bar; each new id is sent once in the open conversation. */
   ask?: { id: number; text: string } | null;
   client: ConversationClient;
@@ -291,6 +294,7 @@ export function ChatWorkspace({
     conversationId: string | null;
     text: string;
     policy: "queue" | "steer";
+    focusNoteId: string | undefined;
     key: string;
   } | null>(null);
   const pendingCreateKeyRef = useRef<string | null>(null);
@@ -835,17 +839,23 @@ export function ChatWorkspace({
         existingSend &&
         existingSend.conversationId === targetId &&
         existingSend.text === unsentMessage &&
-        existingSend.policy === policy
+        existingSend.policy === policy &&
+        existingSend.focusNoteId === focusNoteId
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
         conversationId: targetId,
         text: unsentMessage,
         policy,
+        focusNoteId,
         key: sendKey,
       };
 
-      const sent = await client.send(targetId, { text: unsentMessage, policy }, sendKey);
+      const sent = await client.send(
+        targetId,
+        { text: unsentMessage, policy, ...(focusNoteId ? { focusNoteId } : {}) },
+        sendKey,
+      );
       if (!isCurrentOpenRequest(watchId, targetId)) {
         return;
       }

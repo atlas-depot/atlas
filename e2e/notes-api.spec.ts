@@ -971,3 +971,48 @@ test("long indexed passages produce a bounded exact citation without splitting U
     })
     .toBe("completed");
 });
+
+test("chat leads with the open note and names the conflicting note after it", async ({ page }) => {
+  // Talha's note matches the question word for word; only the open note can put Onat first.
+  const notes = [
+    [
+      "Monday plan",
+      "Who prepares the presentation deck today? Talha prepares the presentation deck.",
+    ],
+    ["Demo day", "Change of plan: Onat will handle it."],
+  ] as const;
+  const ids: string[] = [];
+  for (const [title, content] of notes) {
+    const response = await page.request.post("/api/notes", {
+      headers: { Origin: origin, "Idempotency-Key": randomUUID() },
+      data: { title, content, createdAt: new Date().toISOString() },
+    });
+    expect(response.status()).toBe(201);
+    ids.push(noteSchema.parse(await response.json()).id);
+  }
+  for (const id of ids)
+    await expect
+      .poll(async () => {
+        const status = await page.request.get(`/api/notes/${id}/index`);
+        return status.status() === 200 ? ((await status.json()) as { status: string }).status : "";
+      })
+      .toBe("ready");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Notes" })
+    .getByRole("button", { name: /Demo day/ })
+    .click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Demo day");
+  await page
+    .getByRole("textbox", { name: "Ask anything" })
+    .fill("Who prepares the presentation deck today?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+
+  const answer = page.getByRole("region", { name: "Chat workspace" }).locator(".chat-claim");
+  await expect(answer.first()).toContainText("Onat will handle it.");
+  await expect(answer.nth(1)).toContainText("Another note records something different");
+  await expect(answer.nth(1)).toContainText("Talha prepares the presentation deck.");
+});
