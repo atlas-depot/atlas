@@ -30,9 +30,23 @@ function workspaceNav(page: Page) {
   return page.getByRole("navigation", { name: "Workspace", exact: true });
 }
 
+/** On touch layouts the navigation is a drawer behind the menu button; open it first. */
+async function revealNavigation(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(menu.or(page.getByRole("button", { name: "Collapse navigation" }))).toBeVisible();
+  if (await menu.isVisible()) await menu.click();
+}
+
+async function launchChat(page: Page) {
+  await revealNavigation(page);
+  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+}
+
 async function startNote(page: Page) {
+  await revealNavigation(page);
   await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
 }
 
 async function createInEditor(page: Page, title: string, content: string) {
@@ -98,6 +112,7 @@ test("mobile keyboard CRUD persists through reload and deletion", async ({ page 
   await expect(page.getByText("Note deleted. No notes left.")).toBeVisible();
   expect(await listNotes(page)).toEqual([]);
   await page.reload();
+  await revealNavigation(page);
   await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
@@ -539,6 +554,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
 
+  await revealNavigation(page);
   await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
   const searchRegion = page.getByRole("region", { name: "Search notes" });
   const searchInput = searchRegion.getByLabel("Search saved notes");
@@ -580,6 +596,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   });
 
   await expect(searchRegion).toBeHidden();
+  await revealNavigation(page);
   await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
   const unrelated = "Do koalas sleep in eucalyptus trees?";
   const nearMiss =
@@ -664,7 +681,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   await page.goto("/");
 
   const chatRegion = page.getByRole("region", { name: "Chat workspace" });
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   const messageInput = chatRegion.getByRole("textbox", { name: "Message", exact: true });
   await messageInput.focus();
   await page.keyboard.type("How does pgvector durability work?");
@@ -693,7 +710,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   // Reload and reopen the persisted conversation on narrow mobile using keyboard.
   await page.reload();
   const reopenedChat = page.getByRole("region", { name: "Chat workspace" });
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   await reopenedChat.getByRole("button", { name: "Conversation history", exact: true }).click();
   const convButton = reopenedChat
     .getByRole("navigation", { name: "Saved conversations" })
@@ -715,7 +732,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   ).toHaveAttribute("data-cited-block", "true");
 
   // A follow-up after reload uses the persisted conversation and returns another grounded answer.
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   const followUpInput = reopenedChat.getByRole("textbox", { name: "Message", exact: true });
   await followUpInput.fill("How does pgvector confirm durability?");
   await reopenedChat.getByRole("button", { name: "Send message", exact: true }).click();
@@ -736,7 +753,7 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
 
   await page.reload();
   const afterNoteDeleteChat = page.getByRole("region", { name: "Chat workspace" });
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   await afterNoteDeleteChat
     .getByRole("button", { name: "Conversation history", exact: true })
     .click();
@@ -785,10 +802,11 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
 
   // Switch browser focus to Bob and confirm Alice's conversation history is cleared.
   await page.evaluate("window.dispatchEvent(new Event('focus'))");
+  await revealNavigation(page);
   await expect(
     page.getByRole("button", { name: `Account, ${bob}@example.test`, exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   await afterNoteDeleteChat
     .getByRole("button", { name: "Conversation history", exact: true })
     .click();
@@ -863,8 +881,7 @@ test("compaction keeps delivered answers in UI history and continues from the co
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   const chat = page.getByRole("region", { name: "Chat workspace" });
-  const launcher = page.getByRole("button", { name: "Open chat", exact: true });
-  if (await launcher.isVisible()) await launcher.click();
+  await launchChat(page);
   await chat.getByRole("button", { name: "Conversation history", exact: true }).click();
   await chat
     .getByRole("navigation", { name: "Saved conversations" })
@@ -888,8 +905,7 @@ test("compaction keeps delivered answers in UI history and continues from the co
   expect(removed.status()).toBe(204);
   await page.reload();
   const reopened = page.getByRole("region", { name: "Chat workspace" });
-  const relauncher = page.getByRole("button", { name: "Open chat", exact: true });
-  if (await relauncher.isVisible()) await relauncher.click();
+  await launchChat(page);
   await reopened.getByRole("button", { name: "Conversation history", exact: true }).click();
   await reopened
     .getByRole("navigation", { name: "Saved conversations" })

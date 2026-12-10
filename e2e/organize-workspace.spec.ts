@@ -262,8 +262,17 @@ async function closeChat(page: Page) {
   if (await close.isVisible()) await close.click();
 }
 
+/** On touch layouts the navigation is a drawer behind the menu button; open it first. */
+async function revealNavigation(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(menu.or(page.getByRole("button", { name: "Collapse navigation" }))).toBeVisible();
+  if (await menu.isVisible()) await menu.click();
+}
+
 async function showNotesList(page: Page) {
   if (!(await page.getByRole("navigation", { name: "Notes", exact: true }).isVisible())) {
+    await revealNavigation(page);
     await page
       .getByRole("navigation", { name: "Workspace", exact: true })
       .getByRole("button", { name: "Notes", exact: true })
