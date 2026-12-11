@@ -251,7 +251,7 @@ export function NotesWorkspace({
     setWasDesktop(desktop);
     if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
   }
-  const [chatAsk, setChatAsk] = useState<{ id: number; text: string } | null>(null);
+  const [asks, setAsks] = useState<{ text: string; focusNoteId: string | undefined }[]>([]);
   const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const [navExpanded, setNavExpanded] = useState<boolean | null>(null);
   const navCollapsed = !(navExpanded ?? desktop);
@@ -2115,7 +2115,7 @@ export function NotesWorkspace({
                 inputRef={askInputRef}
                 disabled={!requestsEnabled || writeBlocked}
                 onAsk={(text) => {
-                  setChatAsk((current) => ({ id: (current?.id ?? 0) + 1, text }));
+                  setAsks((current) => [...current, { text, focusNoteId: saved?.note.id }]);
                   openChat();
                 }}
                 leading={
@@ -2159,8 +2159,11 @@ export function NotesWorkspace({
         </div>
         {canShowChat && (
           <ChatWorkspace
-            ask={chatAsk}
             focusNoteId={saved?.note.id}
+            ask={asks[0]}
+            onAskStarted={(ask) =>
+              setAsks((current) => (current[0] === ask ? current.slice(1) : current))
+            }
             cacheResetToken={searchResetToken}
             client={conversations}
             notes={notes}
