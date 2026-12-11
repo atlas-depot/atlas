@@ -110,6 +110,9 @@ function fixture({
                 return { events: [], session: { sessionId, streamIndex: 0 } };
               return { events, session: { sessionId, streamIndex: events.length } };
             },
+            stream() {
+              throw new Error("No live read expected");
+            },
             async end() {
               calls.ends++;
               if (endError) throw endError;

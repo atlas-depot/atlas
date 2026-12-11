@@ -7,7 +7,7 @@ export const deliveryReceiptSchema = z.object({
   sessionId: sessionIdSchema,
   deliveryId: z.string().min(1).max(512),
 });
-export type SessionReader = Pick<ClientSession, "snapshot" | "end">;
+export type SessionReader = Pick<ClientSession, "snapshot" | "end" | "stream">;
 export type ReaderClient = { sessions: { attach(sessionId: string): SessionReader } };
 /** The fixed session can no longer accept input. Never answered by starting a replacement. */
 export class ExpiredSubmission extends Error {}

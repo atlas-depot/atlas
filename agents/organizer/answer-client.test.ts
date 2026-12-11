@@ -571,6 +571,111 @@ await test("an expired session found while reading an answer is reported, not re
   }
 });
 
+/** Serves one eve stream response whose body arrives in the given byte chunks. */
+function streamFetch(body: string, cuts: (bytes: Uint8Array) => number[]) {
+  const bytes = new TextEncoder().encode(body);
+  const ends = [...new Set([...cuts(bytes), bytes.length])].sort((a, b) => a - b);
+  let requests = 0;
+  const fetch = async () => {
+    requests++;
+    let start = 0;
+    const chunks = ends.map((end) => bytes.slice(start, (start = end)));
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        },
+      }),
+      { headers: { "content-type": "application/x-ndjson", "x-eve-stream-version": "27" } },
+    );
+  };
+  return { fetch, requests: () => requests };
+}
+const line = (value: object) => `${JSON.stringify(value)}\n`;
+const commit = (...facts: object[]) => line({ at: "2026-11-11T00:00:00.000Z", facts });
+const delta = (data: object, scope?: object) =>
+  line({ progress: { type: "content.delta", ...(scope ? { scope } : {}), data } });
+
+async function readPreviews(body: ReturnType<typeof streamFetch>) {
+  const adapter = createDurableEveAnswerer({
+    baseUrl: "https://organizer.example.com",
+    serviceToken,
+  });
+  // The eve reader uses the global fetch, so the stream body is scripted there for this read.
+  const original = globalThis.fetch;
+  globalThis.fetch = body.fetch;
+  try {
+    const previews = [];
+    const deliveries = { deliveryId: "delivery", steerDeliveryIds: [] };
+    for await (const preview of adapter.follow!(
+      "session-1",
+      deliveries,
+      AbortSignal.timeout(5_000),
+    ))
+      previews.push(preview);
+    return previews;
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+await test("a live preview assembles text deltas split across lines and UTF-8 chunks", async () => {
+  const scope = { turnId: "turn-1", runId: "run-1" };
+  const body =
+    commit({
+      type: "delivery.consumed",
+      data: { deliveryId: "delivery", turnId: "turn-1", parts: [] },
+    }) +
+    delta({ partId: "thought", kind: "reasoning", delta: "private" }, scope) +
+    delta({ partId: "draft", kind: "text", delta: "Meeting at " }, scope) +
+    line({ $eve: "heartbeat" }) +
+    delta({ partId: "draft", delta: "the café " }) +
+    delta({ partId: "thought", delta: " reasoning" }) +
+    delta({ partId: "draft", delta: "at 14:00." }) +
+    commit({
+      type: "content.completed",
+      scope,
+      data: {
+        partId: "draft",
+        runId: "run-1",
+        kind: "text",
+        value: "Meeting at the café at 14:00.",
+        phase: "narration",
+      },
+    }) +
+    commit({
+      type: "delivery.settled",
+      data: { deliveryId: "delivery", turnId: "turn-1", outcome: "handled" },
+    });
+  const stream = streamFetch(body, (bytes) => {
+    // Every 9 bytes cuts most lines, and one cut lands inside the two bytes of "é".
+    const accent = bytes.findIndex((byte) => byte === 0xc3);
+    return [...Array.from({ length: bytes.length / 9 }, (_, index) => (index + 1) * 9), accent + 1];
+  });
+  assert.deepEqual(await readPreviews(stream), [
+    { text: "Meeting at ", settled: false },
+    { text: "Meeting at the café ", settled: false },
+    { text: "Meeting at the café at 14:00.", settled: false },
+    { text: "Meeting at the café at 14:00.", settled: true },
+  ]);
+  assert.equal(stream.requests(), 1);
+});
+
+await test("a stream that ends mid-answer stops with its partial preview unsettled", async () => {
+  const body =
+    commit({
+      type: "delivery.consumed",
+      data: { deliveryId: "delivery", turnId: "turn-1", parts: [] },
+    }) +
+    delta({ partId: "draft", kind: "text", delta: "Partial ans" }, { turnId: "turn-1" }) +
+    '{"progress":{"type":"content.delta","data":{"partId":"draft","del';
+  const stream = streamFetch(body, () => []);
+  assert.deepEqual(await readPreviews(stream), [{ text: "Partial ans", settled: false }]);
+  assert.equal(stream.requests(), 1);
+});
+
 await test("each job sees only its own tools: research never joins a chat session", () => {
   const session = (initiator: string | null, current: string | null) => ({
     auth: {
