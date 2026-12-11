@@ -476,6 +476,8 @@ it("keeps the time-only control next to the partial case", () => {
     id: "time-only-control",
     kind: "supported",
     question: "What time is the planning meeting?",
+    mustCite: ["plan"],
+    mustMention: "14:00",
   });
 });
 

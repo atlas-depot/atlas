@@ -108,7 +108,8 @@
       "passages": [
         { "label": "plan", "text": "The planning meeting is at the library at 14:00 on Friday." }
       ],
-      "mustCite": ["plan"]
+      "mustCite": ["plan"],
+      "mustMention": "14:00"
     },
     {
       "id": "conflict-time",
