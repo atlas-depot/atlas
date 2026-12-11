@@ -218,11 +218,11 @@ export default async function setup() {
         const question = focus
           ? submitted.message.slice(submitted.message.indexOf("\n\n") + 2)
           : submitted.message;
-        const vector = syntheticEmbedding(question);
+        const query = { query: question, vector: syntheticEmbedding(question) };
         const [focused] = focus
-          ? (await searchStore.candidates(turnOwner.ownerId, vector, 1, focus[1])).passages
+          ? (await searchStore.candidates(turnOwner.ownerId, query, 1, focus[1])).passages
           : [];
-        const [anywhere] = (await searchStore.candidates(turnOwner.ownerId, vector, 1)).passages;
+        const [anywhere] = (await searchStore.candidates(turnOwner.ownerId, query, 1)).passages;
         const top = focused ?? anywhere;
         if (!top) return noSupport(noMatch);
         // Another note's passage is reported after the open note's, never instead of it.

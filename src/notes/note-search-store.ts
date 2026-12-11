@@ -11,7 +11,8 @@ export type NoteSearchCandidate = NoteSearchResponse["candidates"][number];
 export type NoteIndexCoverage = NoteSearchResponse["coverage"];
 
 export interface NoteSearchClient {
-  search(query: string, limit?: number): Promise<NoteSearchResponse>;
+  /** "instant" ranks word matches only, for results while the user types. */
+  search(query: string, limit?: number, mode?: "instant" | "full"): Promise<NoteSearchResponse>;
 }
 
 /** Same-origin private API; credentials stay in the browser's HttpOnly cookie. */
@@ -20,10 +21,12 @@ export function createNoteSearchClient(
   timeoutMs = 30_000,
 ): NoteSearchClient {
   return {
-    async search(query, limit) {
-      const payload = noteSearchRequestSchema.parse(
-        limit === undefined ? { query } : { query, limit },
-      );
+    async search(query, limit, mode) {
+      const payload = noteSearchRequestSchema.parse({
+        query,
+        ...(limit === undefined ? {} : { limit }),
+        ...(mode === undefined ? {} : { mode }),
+      });
       const result = await boundedFetch(
         "/api/note-search",
         {
