@@ -30,15 +30,16 @@ describe("answer event stream", () => {
   it("stops the relay when the client disconnects", async () => {
     let relay: AbortSignal | undefined;
     let released = false;
+    // Silent until aborted, like a runtime read waiting for the model.
     async function* events(signal: AbortSignal): AsyncGenerator<AnswerStreamEvent> {
       relay = signal;
       try {
-        yield { type: "preview", turnId, text: "Partial" };
         if (!signal.aborted)
           await new Promise((resolve) => signal.addEventListener("abort", resolve));
       } finally {
         released = true;
       }
+      yield* [];
     }
     const reader = answerEventStream(events, new AbortController().signal).getReader();
     await reader.read();
