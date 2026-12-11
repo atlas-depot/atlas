@@ -7,6 +7,7 @@ const id = "130c3220-dc86-4fb0-828d-0338cae029d3";
 const key = "f943da92-132d-4a7d-bbe8-bd3c402cf745";
 const conversation = {
   id,
+  title: null,
   queuePaused: false,
   createdAt: "2026-11-10T12:00:00.000Z",
   updatedAt: "2026-11-10T12:00:00.000Z",

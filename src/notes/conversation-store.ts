@@ -203,6 +203,7 @@ export function createConversationClient(
 }
 
 export function formatConversationLabel(conversation: Conversation): string {
+  if (conversation.title) return conversation.title;
   // Include seconds so conversations created in the same minute have distinct names,
   // delete confirmations and accessible labels.
   const timestamp = conversation.createdAt.slice(0, 19).replace("T", " ");
