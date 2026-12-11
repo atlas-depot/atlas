@@ -11,6 +11,7 @@ import { serveEmptyOrganizeWork, serveNotes } from "./notes-editor.ts";
 
 const conversation: Conversation = {
   id: "ca100001-1234-4000-8000-000000000001",
+  title: null,
   queuePaused: false,
   createdAt: "2026-10-28T10:00:00.000Z",
   updatedAt: "2026-10-28T10:00:00.000Z",
@@ -1518,4 +1519,20 @@ test("a changed citation offers one explicit regeneration and retains the origin
   expect(keys[0]).toMatch(/^[a-f\d-]{36}$/i);
   expect(keys[1]).toBe(keys[0]);
   expect(api.sendKeys).toEqual([]);
+});
+
+test("Enter sends the message and Shift+Enter adds a line", async ({ page }) => {
+  const api = await setupChat(page);
+  await openChat(page);
+  const input = chat(page).getByLabel("Message", { exact: true });
+  await input.fill("First line");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("second line");
+  await expect(input).toHaveValue("First line\nsecond line");
+  expect(api.sendKeys).toHaveLength(0);
+
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  expect(api.sendKeys).toHaveLength(1);
+  expect(api.history.at(-1)?.text).toBe("First line\nsecond line");
 });
