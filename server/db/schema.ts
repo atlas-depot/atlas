@@ -262,6 +262,39 @@ export const noteDrafts = pgTable(
   ],
 );
 
+/**
+ * The AI layer of a note, one row per generated version. Generation never writes
+ * notes.content; deleting the note deletes its versions.
+ */
+export const noteEnhancements = pgTable(
+  "note_enhancements",
+  {
+    noteId: uuid("note_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    /** The organize run that produced this version; a retried publish converges on it. */
+    runId: uuid("run_id").notNull(),
+    content: jsonb("content").$type<NoteContent>().notNull(),
+    basedOnRevision: integer("based_on_revision").notNull(),
+    sources: jsonb("sources").$type<NoteOrigin["sources"]>().notNull(),
+    generation: jsonb("generation").$type<DraftGeneration>(),
+    original: jsonb("original").$type<OrganizerOriginal>(),
+    /** Concurrency counter for hand edits, not the generated version number. */
+    revision: integer("revision").notNull().default(1),
+    editedAt: timestamp("edited_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.noteId, table.version] }),
+    uniqueIndex("note_enhancements_run_idx").on(table.runId),
+    check(
+      "note_enhancements_positive",
+      sql`${table.version} > 0 AND ${table.basedOnRevision} > 0 AND ${table.revision} > 0`,
+    ),
+  ],
+);
+
 /** A content-free receipt makes every Save of one draft converge on one permanent note. */
 export const draftSaveRequests = pgTable(
   "draft_save_requests",
