@@ -18,6 +18,7 @@ import { openDatabase, readTestDatabaseUrl } from "./connection.ts";
 import { createNoteStore, noteTag } from "./notes.ts";
 import {
   noteCreateRequests,
+  noteEnhancements,
   noteIndexes,
   noteIndexIntents,
   notePassages,
@@ -152,7 +153,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await connectionA.db.execute(
-    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteIndexes}, ${notes}`,
+    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteIndexes}, ${noteEnhancements}, ${notes}`,
   );
 });
 
