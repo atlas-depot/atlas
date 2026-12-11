@@ -6,6 +6,7 @@ import {
   conversationCitationInputsSchema,
   conversationIdSchema,
   conversationTextSchema,
+  conversationTitleSchema,
   validClaimCitations,
 } from "../../shared/conversations.ts";
 import type { openDatabase } from "./connection.ts";
@@ -55,6 +56,7 @@ const finalizationSchema = z
     expectedVersion: z.number().int().nonnegative(),
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
+    title: conversationTitleSchema.optional(),
   })
   .refine((value) =>
     value.status === "incomplete"
@@ -123,7 +125,14 @@ export async function publishConversationAnswer(
     .where(eq(conversationTurns.id, turn.id));
   await tx
     .update(conversations)
-    .set({ nextSequence: parent.nextSequence + 1, updatedAt: new Date().toISOString() })
+    .set({
+      nextSequence: parent.nextSequence + 1,
+      updatedAt: new Date().toISOString(),
+      // The first named answer wins; later turns never rename the conversation.
+      ...(data.title !== undefined && {
+        title: sql`coalesce(${conversations.title}, ${data.title})`,
+      }),
+    })
     .where(eq(conversations.id, parent.id));
   await tx
     .update(conversationResearchRequests)
