@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useRef } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 import { ChatCircleIcon } from "@phosphor-icons/react/dist/csr/ChatCircle";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NoteIcon } from "@phosphor-icons/react/dist/csr/Note";
@@ -46,13 +46,57 @@ export function WorkspaceNavigation({
 }) {
   const notesRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLButtonElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const drawerOpen = drawer && !collapsed;
+  // Whatever had focus when the drawer opened, so Escape can hand focus back to it.
+  const drawerOpenerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    drawerOpenerRef.current = drawerOpen ? (document.activeElement as HTMLElement | null) : null;
+  }, [drawerOpen]);
+
+  function closeDrawer() {
+    const opener = drawerOpenerRef.current;
+    onToggleNavigation();
+    requestAnimationFrame(() => {
+      const target =
+        opener?.isConnected && opener.getClientRects().length > 0 ? opener : toggleRef.current;
+      target?.focus();
+    });
+  }
 
   return (
     <aside
+      ref={asideRef}
       className="atlas-navigation"
       data-collapsed={collapsed}
       onKeyDown={(event) => {
-        if (!view || event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.defaultPrevented) return;
+        if (drawerOpen && event.key === "Tab") {
+          // The drawer is modal on touch layouts: Tab cycles inside it, never behind the backdrop.
+          const focusable = [
+            ...(asideRef.current?.querySelectorAll<HTMLElement>(
+              'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+            ) ?? []),
+          ].filter((element) => element.getClientRects().length > 0);
+          const first = focusable[0];
+          const last = focusable.at(-1);
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+          return;
+        }
+        if (event.key !== "Escape") return;
+        if (drawerOpen) {
+          event.preventDefault();
+          closeDrawer();
+          return;
+        }
+        if (!view) return;
         event.preventDefault();
         onViewChange(null);
         (view === "notes" ? notesRef : searchRef).current?.focus();
@@ -74,6 +118,7 @@ export function WorkspaceNavigation({
           <small>Personal</small>
         </h1>
         <Button
+          ref={toggleRef}
           type="button"
           variant="ghost"
           size="icon"

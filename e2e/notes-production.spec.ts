@@ -127,6 +127,37 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("loading and selection", () => {
+  test("the touch drawer keeps keyboard focus inside and Escape hands it back", async ({
+    page,
+  }) => {
+    await serveNotes(page, [[serverNote, '"v1"']]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    const opener = page.getByRole("button", { name: "Expand navigation", exact: true });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const insideDrawer = () =>
+      page.evaluate("Boolean(document.activeElement?.closest('.atlas-navigation'))");
+    for (let step = 0; step < 12; step++) {
+      await page.keyboard.press("Tab");
+      expect(await insideDrawer(), `Tab ${step + 1} stays in the drawer`).toBe(true);
+    }
+    for (let step = 0; step < 12; step++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await insideDrawer(), `Shift+Tab ${step + 1} stays in the drawer`).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+    await expect(page.locator(".atlas-navigation")).toHaveAttribute("data-collapsed", "true");
+    // Escape in a popover inside the drawer closes only the popover.
+    await opener.click();
+    await page.getByRole("button", { name: /^Account, / }).click();
+    await expect(page.getByRole("dialog", { name: "Account" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Account" })).toHaveCount(0);
+    await expect(page.locator(".atlas-navigation")).toHaveAttribute("data-collapsed", "false");
+  });
+
   test("the touch drawer lists notes in one column", async ({ page }) => {
     const other = { ...serverNote, id: secondId, title: "B" };
     await serveNotes(page, [[serverNote, '"v1"'], [other]]);
