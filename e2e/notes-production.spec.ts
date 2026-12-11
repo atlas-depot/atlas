@@ -330,6 +330,11 @@ test.describe("loading and selection", () => {
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
     await expectEditorContent(source, "Unsaved A must survive");
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("A");
+    // A background autosave of A must not remove the unresolved retry for B.
+    await page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" && response.url().endsWith(`/api/notes/${firstId}`),
+    );
     await page.getByRole("button", { name: "Retry opening", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await expectEditorContent(source, "Original B");
