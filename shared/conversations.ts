@@ -186,6 +186,20 @@ export const conversationSendSchema = z.strictObject({
   activeTurn: activeConversationTurnSchema.nullable(),
   recovery: conversationReadSchema.shape.recovery,
 });
+/**
+ * One event of `GET /api/conversations/:id/stream`. A preview is live, unpersisted model text
+ * for the running turn; the stored answer replaces it. Offset 0 replaces the preview, any other
+ * offset continues it at that length.
+ */
+export const conversationStreamPreviewSchema = z.strictObject({
+  turnId: conversationIdSchema,
+  offset: z.number().int().nonnegative().max(100_000),
+  text: z.string().max(100_000),
+});
+/** finished: read the stored answer. idle: no answer is running. closed: the relay stopped early. */
+export const conversationStreamEndSchema = z.strictObject({
+  reason: z.enum(["finished", "idle", "closed"]),
+});
 export const conversationPageSchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   cursor: z.string().min(1).max(512).optional(),
@@ -198,3 +212,5 @@ export type ConversationList = z.infer<typeof conversationListSchema>;
 export type ConversationHistory = z.infer<typeof conversationHistorySchema>;
 export type ConversationSend = z.infer<typeof conversationSendSchema>;
 export type ConversationPage = z.infer<typeof conversationPageSchema>;
+export type ConversationStreamPreview = z.infer<typeof conversationStreamPreviewSchema>;
+export type ConversationStreamEndReason = z.infer<typeof conversationStreamEndSchema>["reason"];

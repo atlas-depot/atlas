@@ -68,6 +68,7 @@ are removed in bounded batches as subsequent requests arrive.
 | `POST /api/conversations`, `{}` plus UUID `Idempotency-Key` | `201` server-generated conversation |
 | `GET /api/conversations?limit=50&cursor=...` | `200 { conversations, nextCursor }`, newest creation first |
 | `GET /api/conversations/:id` | `200 { conversation, activeTurn, recovery }`, including the current checkpoint when running |
+| `GET /api/conversations/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running answer |
 | `GET /api/conversations/:id/research-requests` | `200 { requests }` with open exact queries, status (`pending`/`approved`), each request's `queryHash`, and expiry |
 | `POST /api/conversations/:id/research-requests/:requestId/approve`, `{ queryHash }` | `200 { status: "approved" }` for the current owner's open (`pending` or `approved`) exact request; replay is idempotent |
 | `POST /api/conversations/:id/research-requests/:requestId/deny`, `{ queryHash }` | `200 { status: "denied" }`, revoking an approved request before execution starts and clearing its payload |
@@ -115,6 +116,30 @@ not counted. Once a slot opens, a read or the maintenance sweep can start the qu
 `GET /api/conversations/:id` continues existing work: it reads the private runtime once,
 saves progress or publishes the finished answer, and starts the next queued inputs. It never
 starts a second run for the same inputs. Runtime trouble does not fail the read.
+
+`GET /api/conversations/:id/stream` relays the running answer's model text as it is written.
+It applies the same authentication and ownership checks as a read and returns `404` for a
+foreign or missing conversation. The stream is read-only: it never saves progress, publishes
+or starts work, so clients keep polling the read route, which stays the source of truth.
+Events use the server-sent events format:
+
+```text
+event: preview
+data: {"turnId":"<uuid>","offset":0,"text":"Meeting at"}
+
+event: end
+data: {"reason":"finished"}
+```
+
+A preview with `offset` 0 replaces the turn's preview text; any other offset continues the
+text the client already holds at that length. A gap means an event was lost: reconnect. The
+`end` reason is `finished` when the runtime settled the answer (read the stored answer now),
+`idle` when no answer is running, or `closed` when the relay stopped early, for example after
+55 seconds, when the answer is not yet bound to a runtime or the runtime cannot stream.
+Comment lines arrive every 15 seconds. The preview is plain model text, never stored and never
+evidence: the published answer, its claims and citations replace it. While previews are relayed,
+the turn's source access is rechecked at least once per second; if it fails, an empty preview
+withdraws the text before the stream ends.
 
 New completed answers include `claimCitations`. Each item gives a half-open UTF-16 range in
 `text` and zero-based indexes into that message's `citations` array. These mappings survive

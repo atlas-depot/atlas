@@ -1,6 +1,9 @@
 import { randomInt } from "node:crypto";
 import type { z } from "zod";
-import type { sendConversationMessageSchema } from "../shared/conversations.ts";
+import type {
+  ConversationStreamEndReason,
+  sendConversationMessageSchema,
+} from "../shared/conversations.ts";
 import {
   resolveAnswer,
   type AnswerObservation,
@@ -16,6 +19,14 @@ import {
   mergeDependencies,
   type ContextCompactor,
 } from "./conversation-context.ts";
+
+/** Live answer text for one owner's running turn, then why the relay ended. */
+export type AnswerStreamEvent =
+  | { type: "preview"; turnId: string; text: string }
+  | { type: "end"; reason: ConversationStreamEndReason };
+
+/** Source access is rechecked at least this often while previews are relayed. */
+const PREVIEW_AUTHORIZATION_MS = 1_000;
 
 type Turns = ReturnType<typeof createConversationTurns>;
 type Cleanup = ReturnType<typeof createConversationCleanupStore>;
@@ -399,6 +410,65 @@ export function createConversationAnswers({
 
     /** Called by reads so a reconnect continues existing work instead of starting more. */
     refresh: advanceQuietly,
+
+    /**
+     * Relays the running turn's live text. Read-only: polling still checkpoints, publishes and
+     * finalizes. A preview is sent only while the turn's sources still authorize its context;
+     * when they stop, an empty preview withdraws the text before the relay ends.
+     */
+    async *follow(
+      owner: string,
+      conversationId: string,
+      signal: AbortSignal,
+    ): AsyncGenerator<AnswerStreamEvent> {
+      const state = await turns.dispatchState(owner, conversationId);
+      if (!state) {
+        yield { type: "end", reason: "idle" };
+        return;
+      }
+      const { turn, inputs } = state;
+      const runtime = runtimeFor(turn.runtimeUrl ?? runtimeUrl);
+      const { sessionId, deliveryId } = turn;
+      if (!sessionId || !deliveryId || !runtime.follow) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      let checkedAt = -Infinity;
+      const authorized = async () => {
+        if (Date.now() - checkedAt < PREVIEW_AUTHORIZATION_MS) return true;
+        if (!(await turns.contextAuthorized(sessionId))) return false;
+        checkedAt = Date.now();
+        return true;
+      };
+      if (!(await authorized())) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      const steerDeliveryIds = inputs.flatMap((input) =>
+        input.steer && input.deliveryId ? [input.deliveryId] : [],
+      );
+      try {
+        for await (const preview of runtime.follow(
+          sessionId,
+          { deliveryId, steerDeliveryIds },
+          signal,
+        )) {
+          if (!(await authorized())) {
+            yield { type: "preview", turnId: turn.id, text: "" };
+            yield { type: "end", reason: "closed" };
+            return;
+          }
+          yield { type: "preview", turnId: turn.id, text: preview.text };
+          if (preview.settled) {
+            yield { type: "end", reason: "finished" };
+            return;
+          }
+        }
+      } catch {
+        // The poll still owns the answer. No content or provider detail is logged.
+      }
+      yield { type: "end", reason: "closed" };
+    },
 
     /** Cancels the active attempt and pauses the queue. Accepted inputs stay queued. */
     async stop(owner: string, conversationId: string) {
