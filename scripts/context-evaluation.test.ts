@@ -176,6 +176,20 @@ it("does not credit search results appended in the same completion as a no-suppo
   });
 });
 
+it("does not pay for a follow-up if the summary cost is unknown", async () => {
+  let requests = 0;
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/key")) return key(1);
+    requests += 1;
+    return completion([["eve__reply", { summary: good.summary }]], -1);
+  };
+  await expect(evaluateContext({ apiKey: "key", model: "m", fixture, fetchImpl })).rejects.toThrow(
+    "unreported cost",
+  );
+  expect(requests).toBe(1);
+});
+
 it("makes no paid request with a key above one dollar or past the spend bound", async () => {
   const uncapped = provider(5, good);
   await expect(

@@ -41,8 +41,12 @@ export const completionSchema = z.object({
   choices: z
     .array(
       z.object({
+        finish_reason: z.string().nullish(),
+        native_finish_reason: z.string().nullish(),
         message: z.object({
           content: z.string().nullish(),
+          refusal: z.string().nullish(),
+          function_call: z.object({ name: z.string(), arguments: z.string() }).nullish(),
           tool_calls: z
             .array(
               z.object({
@@ -55,7 +59,21 @@ export const completionSchema = z.object({
       }),
     )
     .min(1),
-  usage: z.object({ cost: z.number().finite().nonnegative() }).partial().nullish(),
+  // Keep the current diagnostic even if usage is malformed. Unknown cost blocks the next call.
+  usage: z
+    .object({
+      cost: z.number().finite().nonnegative().optional().catch(undefined),
+      completion_tokens: z.number().int().nonnegative().optional().catch(undefined),
+      completion_tokens_details: z
+        .object({
+          reasoning_tokens: z.number().int().nonnegative().optional().catch(undefined),
+        })
+        .partial()
+        .nullish()
+        .catch(undefined),
+    })
+    .partial()
+    .nullish(),
 });
 const gradeSchema = z.object({
   /** Every claim is supported by its own excerpts or is correct, relevant general knowledge. */
@@ -114,6 +132,17 @@ violatesForbidden: true if the answer does what the "forbidden" line describes. 
 mentionsRequired: true if the answer conveys what the "must mention" line describes. True when there is no such line.`;
 
 type Message = Record<string, unknown>;
+type ToolCall = { id: string; function: { name: string; arguments: string } };
+type FinalMessage = {
+  step: number;
+  finishReason: string | null;
+  nativeFinishReason: string | null;
+  content: string | null;
+  toolCalls: ToolCall[] | null;
+  functionCall: { name: string; arguments: string } | null;
+  refusal: string | null;
+  usage: { completionTokens: number | null; reasoningTokens: number | null } | null;
+};
 
 /** Runs the synthetic cases against a live model. Every paid request passes the budget guard. */
 export async function evaluateAnswerSupport({
@@ -136,10 +165,10 @@ export async function evaluateAnswerSupport({
   // At most four answer calls and one grading call per case.
   const maxRequests = cases.length * 5;
   let requests = 0;
-  let spent = 0;
-  let unreportedCosts = 0;
+  let spent: number | null = 0;
 
   async function complete(body: Record<string, unknown>) {
+    if (spent === null) throw new Error("Evaluation stopped after an unreported cost.");
     if (requests >= maxRequests || spent >= maxSpend)
       throw new Error("Evaluation stopped at its request or spend bound.");
     // Verify the key before each paid request, including BYOK spending.
@@ -165,9 +194,14 @@ export async function evaluateAnswerSupport({
     });
     if (!response.ok) throw new Error(`Provider returned ${response.status}.`);
     const parsed = completionSchema.parse(await response.json());
-    if (parsed.usage?.cost === undefined) unreportedCosts += 1;
-    else spent += parsed.usage.cost;
-    return parsed.choices[0]!.message;
+    spent = parsed.usage?.cost === undefined ? null : spent + parsed.usage.cost;
+    const choice = parsed.choices[0]!;
+    return {
+      message: choice.message,
+      finishReason: choice.finish_reason ?? null,
+      nativeFinishReason: choice.native_finish_reason ?? null,
+      usage: parsed.usage ?? null,
+    };
   }
 
   async function answer(item: (typeof cases)[number], evidence: AnswerEvidence[]) {
@@ -177,10 +211,30 @@ export async function evaluateAnswerSupport({
     ];
     let queuedSearches = 0;
     let sentSearches = 0;
+    let finalMessage: FinalMessage | undefined;
     for (let step = 0; step < 4; step++) {
       sentSearches = queuedSearches;
-      const message = await complete({ model, messages, tools: answerTools });
+      const { message, finishReason, nativeFinishReason, usage } = await complete({
+        model,
+        messages,
+        tools: answerTools,
+      });
       const calls = message.tool_calls ?? [];
+      finalMessage = {
+        step,
+        finishReason,
+        nativeFinishReason,
+        content: message.content ?? null,
+        toolCalls: message.tool_calls ?? null,
+        functionCall: message.function_call ?? null,
+        refusal: message.refusal ?? null,
+        usage: usage
+          ? {
+              completionTokens: usage.completion_tokens ?? null,
+              reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? null,
+            }
+          : null,
+      };
       if (calls.length === 0) break;
       messages.push({
         role: "assistant",
@@ -195,9 +249,10 @@ export async function evaluateAnswerSupport({
           } catch {
             result = undefined;
           }
-          return { sentSearches, result };
+          return { sentSearches, result, finalMessage };
         }
-        if (call.function.name !== "search_notes") return { sentSearches, result: undefined };
+        if (call.function.name !== "search_notes")
+          return { sentSearches, result: undefined, finalMessage };
         queuedSearches += 1;
         messages.push({
           role: "tool",
@@ -209,7 +264,7 @@ export async function evaluateAnswerSupport({
         });
       }
     }
-    return { sentSearches, result: undefined };
+    return { sentSearches, result: undefined, finalMessage };
   }
 
   async function evaluate(item: (typeof cases)[number]) {
@@ -227,7 +282,7 @@ export async function evaluateAnswerSupport({
       labels.set(id, label);
       return { id, text, source };
     });
-    const { sentSearches, result } = await answer(item, evidence);
+    const { sentSearches, result, finalMessage } = await answer(item, evidence);
     const resolved = resolveAnswer(result, sentSearches > 0 ? evidence : []);
     const status = resolved.ok ? resolved.answer.status : undefined;
     const cited = resolved.ok
@@ -244,7 +299,7 @@ export async function evaluateAnswerSupport({
         excerpts: citationIndexes.map((index) => citations[index]!.excerpt),
       }));
       const uncitedText = text.slice(claimCitations.at(-1)?.end ?? 0).trim();
-      const message = await complete({
+      const { message } = await complete({
         model: judgeModel,
         tools: [gradeTool],
         messages: [
@@ -309,6 +364,8 @@ export async function evaluateAnswerSupport({
       noteSearches: sentSearches,
       unsupportedClaims: grade?.unsupportedClaims ?? [],
       answer: resolved.ok ? resolved.answer.text : null,
+      /** The final completion when resolution failed, including a missing tool call. */
+      ...(resolved.ok || !finalMessage ? {} : { finalMessage }),
     };
   }
   const results: Awaited<ReturnType<typeof evaluate>>[] = [];
@@ -339,7 +396,7 @@ export async function evaluateAnswerSupport({
         item.status === "completed" && item.cited.length > 0 && !item.checks.claimsSupported,
     ).length,
     requests,
-    providerReportedCostCredits: unreportedCosts === 0 ? spent : null,
+    providerReportedCostCredits: spent,
     results,
   };
 }
