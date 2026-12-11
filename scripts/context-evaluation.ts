@@ -77,10 +77,10 @@ export async function evaluateContext({
   // One call per summary and at most four per follow-up.
   const maxRequests = summaries.length + followUps.length * 4;
   let requests = 0;
-  let spent = 0;
-  let unreportedCosts = 0;
+  let spent: number | null = 0;
 
   async function complete(body: Record<string, unknown>) {
+    if (spent === null) throw new Error("Evaluation stopped after an unreported cost.");
     if (requests >= maxRequests || spent >= maxSpend)
       throw new Error("Evaluation stopped at its request or spend bound.");
     const preflight = await fetchImpl("https://openrouter.ai/api/v1/key", {
@@ -105,8 +105,7 @@ export async function evaluateContext({
     });
     if (!response.ok) throw new Error(`Provider returned ${response.status}.`);
     const parsed = completionSchema.parse(await response.json());
-    if (parsed.usage?.cost === undefined) unreportedCosts += 1;
-    else spent += parsed.usage.cost;
+    spent = parsed.usage?.cost === undefined ? null : spent + parsed.usage.cost;
     return parsed.choices[0]!.message;
   }
   const parse = (value: string | null | undefined) => {
@@ -244,7 +243,7 @@ export async function evaluateContext({
     passed: all.filter((item) => item.passed).length,
     total: all.length,
     requests,
-    providerReportedCostCredits: unreportedCosts === 0 ? spent : null,
+    providerReportedCostCredits: spent,
     summaries: summaryResults,
     followUps: followUpResults,
   };
