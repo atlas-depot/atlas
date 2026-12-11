@@ -801,6 +801,8 @@ export function ChatWorkspace({
 
   useEffect(() => {
     if (!ask || sentAsk.current === ask.id || unsentMessage !== ask.text) return;
+    // A send in flight would drop this Ask; it goes out once the composer is free.
+    if (!enabled || sending || creating || deletingId !== null) return;
     sentAsk.current = ask.id;
     void submitMessage();
   });
@@ -853,7 +855,9 @@ export function ChatWorkspace({
       // Session pauses retain this identity until a current retry confirms acceptance.
       if (pendingSendKeyRef.current?.key === sendKey) pendingSendKeyRef.current = null;
 
-      setUnsentMessage("");
+      // Keep anything written or asked while this send was in flight.
+      const submitted = unsentMessage;
+      setUnsentMessage((current) => (current === submitted ? "" : current));
       const read = {
         conversation: sent.conversation,
         activeTurn: sent.activeTurn,
