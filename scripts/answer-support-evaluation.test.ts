@@ -38,7 +38,15 @@ const completion = (calls: [string, unknown][], cost = 0.01) =>
     usage: { cost },
   });
 const call = (name: string, input: unknown) => completion([[name, input]]);
-const textCompletion = (content: string | null, finishReason = "stop") =>
+const textCompletion = (
+  content: string | null,
+  finishReason = "stop",
+  usage: Record<string, unknown> = {
+    cost: 0.01,
+    completion_tokens: 73,
+    completion_tokens_details: { reasoning_tokens: 0 },
+  },
+) =>
   Response.json({
     choices: [
       {
@@ -47,11 +55,7 @@ const textCompletion = (content: string | null, finishReason = "stop") =>
         message: { content, tool_calls: null, refusal: null },
       },
     ],
-    usage: {
-      cost: 0.01,
-      completion_tokens: 73,
-      completion_tokens_details: { reasoning_tokens: 0 },
-    },
+    usage,
   });
 const malformedReply = (argumentsText: string) =>
   Response.json({
@@ -443,6 +447,26 @@ it("records a legacy function_call instead of dropping it", async () => {
       functionCall: { name: "eve__reply", arguments: '{"status":"completed"}' },
     },
   });
+});
+
+it("keeps evaluating when provider usage values are malformed", async () => {
+  const scripted = provider(1, () => [
+    textCompletion("The planning meeting is at 14:00.", "stop", {
+      cost: null,
+      completion_tokens: null,
+      completion_tokens_details: { reasoning_tokens: 73.5 },
+    }),
+  ]);
+  const report = await run(scripted.fetchImpl);
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    status: "malformed_result",
+    finalMessage: {
+      finishReason: "stop",
+      usage: { completionTokens: null, reasoningTokens: null },
+    },
+  });
+  expect(report.requests).toBe(2);
 });
 
 it("keeps the time-only control next to the partial case", () => {

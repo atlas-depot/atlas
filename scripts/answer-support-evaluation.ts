@@ -59,14 +59,19 @@ export const completionSchema = z.object({
       }),
     )
     .min(1),
+  // Usage only feeds accounting and the captured diagnostic, so a malformed
+  // provider value must degrade to unreported instead of aborting the run.
   usage: z
     .object({
-      cost: z.number().finite().nonnegative(),
-      completion_tokens: z.number().int().nonnegative(),
+      cost: z.number().finite().nonnegative().optional().catch(undefined),
+      completion_tokens: z.number().int().nonnegative().optional().catch(undefined),
       completion_tokens_details: z
-        .object({ reasoning_tokens: z.number().int().nonnegative() })
+        .object({
+          reasoning_tokens: z.number().int().nonnegative().optional().catch(undefined),
+        })
         .partial()
-        .nullish(),
+        .nullish()
+        .catch(undefined),
     })
     .partial()
     .nullish(),
