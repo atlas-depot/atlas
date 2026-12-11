@@ -101,8 +101,16 @@ export function validClaimCitations({
     (previousEnd === text.length || text.slice(previousEnd, previousEnd + 2) === "\n\n")
   );
 }
+/** A short model-generated label. Single line, so it cannot smuggle layout into lists. */
+export const conversationTitleSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .refine((title) => title === title.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(title));
 export const conversationSchema = z.strictObject({
   id: conversationIdSchema,
+  /** Null until the first answer names the conversation. Clients fall back to the date. */
+  title: conversationTitleSchema.nullable().default(null),
   queuePaused: z.boolean(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),

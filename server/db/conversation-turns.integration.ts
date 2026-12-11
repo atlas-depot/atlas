@@ -475,3 +475,28 @@ it("keeps an owned open note on the message and drops another account's note", a
     { text: "And now?", focus: null },
   ]);
 });
+
+it("names a conversation from its first titled answer and never renames it", async () => {
+  const f = await fixture();
+  const answer = async (title?: string) => {
+    const turn = await f.start([(await f.input()).id]);
+    await f.first.finalize(f.owner, f.id, turn.id, {
+      status: "no-support",
+      text: "No support in current notes.",
+      citations: [],
+      expectedVersion: 0,
+      ...(title && { title }),
+    });
+  };
+  const store = createConversationStore(database.other);
+  await answer();
+  expect(await store.read(f.owner, f.id)).toMatchObject({ conversation: { title: null } });
+  await answer("Library meeting");
+  await answer("Something else");
+  expect(await store.read(f.owner, f.id)).toMatchObject({
+    conversation: { title: "Library meeting" },
+  });
+  expect((await store.list(f.owner, { limit: 10 })).conversations).toMatchObject([
+    { id: f.id, title: "Library meeting" },
+  ]);
+});

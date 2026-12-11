@@ -1230,10 +1230,12 @@ export function ChatWorkspace({
     );
   }
 
-  const activeTitle = messages
-    .find((message) => message.sequence === 1 && message.role === "user")
-    ?.text.trim()
-    .slice(0, 120);
+  const activeTitle =
+    activeRead?.conversation.title ??
+    messages
+      .find((message) => message.sequence === 1 && message.role === "user")
+      ?.text.trim()
+      .slice(0, 120);
   const historyToggle = (
     <Button
       ref={attachHistoryToggle}

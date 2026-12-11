@@ -41,6 +41,7 @@ export const conversations = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     ownerId: text("owner_id").notNull(),
+    title: text("title"),
     queuePaused: boolean("queue_paused").notNull().default(false),
     nextSequence: integer("next_sequence").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })

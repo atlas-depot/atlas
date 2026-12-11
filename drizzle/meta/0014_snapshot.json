@@ -1,5 +1,5 @@
 {
-  "id": "346a57e5-1896-4a62-b9e7-76ca7c33300c",
+  "id": "7ccf91d0-4e19-41fe-82db-f197be965e55",
   "prevId": "712afa7d-d67b-4a34-8a2e-27c3f2c01bec",
   "version": "7",
   "dialect": "postgresql",
@@ -1412,12 +1412,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "focus_note_id": {
-          "name": "focus_note_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "claim_citations": {
           "name": "claim_citations",
           "type": "jsonb",
@@ -2170,6 +2164,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "queue_paused": {
           "name": "queue_paused",

@@ -852,7 +852,8 @@ export function NotesWorkspace({
     busyRef.current = true;
     setSaveState("saving");
     setSavingSnapshot(snapshot);
-    setReadFailure(null);
+    // A failed read of another note is still unresolved; keep its retry while this note saves.
+    setReadFailure((current) => (current && current.id !== saved?.note.id ? current : null));
     setDeleteNotice(null);
     let savedId = saved?.note.id;
     try {
