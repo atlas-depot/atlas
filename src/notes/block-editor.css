@@ -22,9 +22,17 @@
  * BlockNote sizes a heading block with --level (3em, 2em, 1.3em). Set the size there, not on
  * the inner h1-h3, so the typed text and its "Heading" placeholder share one size and line box.
  */
-.rich-note-editor .bn-block-content[data-content-type="heading"] {
-  --level: 1.5rem;
+.rich-note-editor
+  .bn-block-content[data-content-type="heading"]:is(
+    :not([data-level]),
+    [data-level="2"],
+    [data-level="3"]
+  ) {
   line-height: 1.3;
+}
+/* BlockNote omits data-level on H1; H4-H6 keep BlockNote's own sizes. */
+.rich-note-editor .bn-block-content[data-content-type="heading"]:not([data-level]) {
+  --level: 1.5rem;
 }
 .rich-note-editor .bn-block-content[data-content-type="heading"][data-level="2"] {
   --level: 1.25rem;

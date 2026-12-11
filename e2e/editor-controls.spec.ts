@@ -270,6 +270,32 @@ for (const scenario of [
     });
   });
 
+test("saved headings keep one size per level, largest first", async ({ page }) => {
+  const heading = (level: number) => ({
+    id: `heading-${level}`,
+    type: "heading" as const,
+    props: { level },
+    content: text(`Heading ${level}`),
+    children: [],
+  });
+  await openDocument(page, [1, 2, 3, 4, 5, 6].map(heading));
+  const sizes: number[] = [];
+  for (const level of [1, 2, 3, 4, 5, 6]) {
+    const block = page.locator(`[data-id="heading-${level}"] .bn-block-content`);
+    await expect(block).toBeVisible();
+    sizes.push(
+      Number(
+        await page.evaluate(
+          `parseFloat(getComputedStyle(document.querySelector('[data-id="heading-${level}"] .bn-block-content')).fontSize)`,
+        ),
+      ),
+    );
+  }
+  for (let index = 1; index < sizes.length; index++) {
+    expect(sizes[index], `H${index + 1} is smaller than H${index}`).toBeLessThan(sizes[index - 1]);
+  }
+});
+
 test("block color checkmarks update immediately and persist", async ({ page }) => {
   // Keep both color sections in view so a pointer action does not scroll the menu's anchor.
   await page.setViewportSize({ width: 1280, height: 900 });
