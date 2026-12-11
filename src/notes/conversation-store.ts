@@ -8,6 +8,8 @@ import {
   conversationReadSchema,
   conversationSchema,
   conversationSendSchema,
+  conversationStreamEndSchema,
+  conversationStreamPreviewSchema,
   createConversationSchema,
   sendConversationMessageSchema,
   type Conversation,
@@ -16,6 +18,7 @@ import {
   type ConversationMessage,
   type ConversationRead,
   type ConversationSend,
+  type ConversationStreamEndReason,
 } from "../../shared/conversations";
 import {
   researchDisclosureDecisionInputSchema,
@@ -49,7 +52,23 @@ export interface ConversationClient {
   regenerate(id: string, turnId: string, key: string): Promise<ConversationRead>;
   stop(id: string): Promise<ConversationRead>;
   resume(id: string): Promise<ConversationRead>;
+  /**
+   * Follows the running answer's live text until the server ends the stream. Resolves with the
+   * end reason, or "closed" when the stream stops early or goes out of sync. Rejects when the
+   * stream cannot open. Polling stays the source of truth either way.
+   */
+  stream?(
+    id: string,
+    options: { signal: AbortSignal; onPreview: (preview: ConversationPreview) => void },
+  ): Promise<ConversationStreamEndReason>;
 }
+
+/** Live, unpersisted model text of a running turn. */
+export type ConversationPreview = { turnId: string; text: string };
+
+/** The server writes a comment at least every 15 seconds. */
+const STREAM_IDLE_MS = 45_000;
+const MAX_PREVIEW = 100_000;
 
 function buildPageQuery(page?: { limit?: number; cursor?: string }): string {
   if (!page) return "";
@@ -67,7 +86,7 @@ function buildPageQuery(page?: { limit?: number; cursor?: string }): string {
 export function createConversationClient(
   request: typeof fetch = globalThis.fetch,
   timeoutMs = 30_000,
-): ConversationClient {
+): Required<ConversationClient> {
   async function sendRequest(path: string, init: RequestInit = {}): Promise<Response> {
     const result = await boundedFetch(
       `/api/conversations${path}`,
@@ -198,6 +217,102 @@ export function createConversationClient(
         method: "POST",
       });
       return conversationReadSchema.parse(await response.json());
+    },
+
+    async stream(id, { signal, onPreview }) {
+      const normalizedId = conversationIdSchema.parse(id);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      const watch = () => {
+        clearTimeout(idle);
+        idle = setTimeout(abort, STREAM_IDLE_MS);
+      };
+      watch();
+      try {
+        const response = await request(`/api/conversations/${normalizedId}/stream`, {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        const type = response.headers.get("Content-Type") ?? "";
+        if (!response.ok || !response.body || !type.startsWith("text/event-stream")) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new NotesRequestError(response.status, "STREAM_UNAVAILABLE");
+        }
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let preview: ConversationPreview = { turnId: "", text: "" };
+        let buffer = "";
+        let event = "";
+        let data: string[] = [];
+        // Applies one event. Returns the end reason, or undefined to keep reading.
+        const apply = (): ConversationStreamEndReason | undefined => {
+          const payload = data.join("\n");
+          const name = event;
+          event = "";
+          data = [];
+          if (name !== "end" && name !== "preview") return undefined;
+          let value: unknown;
+          try {
+            value = JSON.parse(payload);
+          } catch {
+            return "closed";
+          }
+          if (name === "end") {
+            const end = conversationStreamEndSchema.safeParse(value);
+            return end.success ? end.data.reason : "closed";
+          }
+          const next = conversationStreamPreviewSchema.safeParse(value);
+          if (!next.success) return "closed";
+          const { turnId, offset, text } = next.data;
+          if (offset === 0) preview = { turnId, text };
+          else if (turnId === preview.turnId && offset === preview.text.length)
+            preview = { turnId, text: preview.text + text };
+          // A gap means an event was lost: reconnecting restarts from a full preview.
+          else return "closed";
+          return preview.text.length > MAX_PREVIEW ? "closed" : undefined;
+        };
+        try {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) return "closed";
+            watch();
+            buffer += chunk.value;
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            const before = preview;
+            let reason: ConversationStreamEndReason | undefined;
+            for (const raw of lines) {
+              const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+              if (line === "") {
+                if (data.length > 0) reason = apply();
+                else event = "";
+              } else if (!line.startsWith(":")) {
+                const colon = line.indexOf(":");
+                const field = colon < 0 ? line : line.slice(0, colon);
+                const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+                if (field === "event") event = value;
+                else if (field === "data") data.push(value);
+              }
+              if (reason) break;
+            }
+            // One update per network chunk keeps rendering proportional to arrivals.
+            if (preview !== before && preview.turnId) onPreview(preview);
+            if (reason) return reason;
+          }
+        } finally {
+          void reader.cancel().catch(() => undefined);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return "closed";
+        throw error;
+      } finally {
+        clearTimeout(idle);
+        signal.removeEventListener("abort", abort);
+        controller.abort();
+      }
     },
   };
 }

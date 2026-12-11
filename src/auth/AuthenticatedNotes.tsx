@@ -193,6 +193,10 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         verified();
         return conversationClient.resume(...args);
       },
+      stream: async (...args) => {
+        verified();
+        return conversationClient.stream(...args);
+      },
     };
   }, [accountId]);
 

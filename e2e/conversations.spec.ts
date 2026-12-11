@@ -185,6 +185,10 @@ async function setupChat(page: Page) {
       if (method === "GET" && path === `/api/conversations/${conversation.id}/research-requests`) {
         return route.fulfill({ json: { requests: [] } });
       }
+      // A server without live answers: the client keeps polling.
+      if (method === "GET" && path === `/api/conversations/${conversation.id}/stream`) {
+        return route.fulfill({ status: 404, json: {} });
+      }
       if (path.endsWith("/stop")) {
         api.stopCalls += 1;
         api.activeTurn = null;
@@ -1344,6 +1348,67 @@ test("empty and running conversations show only their applicable content", async
   await expect(transcript.getByText("Working…", { exact: true })).toHaveCount(0);
   await stop.click();
   await expect(stop).toHaveCount(0);
+});
+
+const streamPath = `/api/conversations/${conversation.id}/stream`;
+const sse = (...events: Array<[string, object]>) =>
+  events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+
+test("streamed answer text shows while the turn runs and the stored answer replaces it once", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  const turn = { ...running(2), text: "" };
+  api.history = [question(1)];
+  api.activeTurn = turn;
+  api.intercept = async (route) => {
+    if (new URL(route.request().url()).pathname !== streamPath) return false;
+    await route.fulfill({
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      body: sse(
+        ["preview", { turnId: turn.id, offset: 0, text: "Friday morning" }],
+        ["preview", { turnId: turn.id, offset: 14, text: " is free." }],
+      ),
+    });
+    return true;
+  };
+  await openChat(page);
+  const transcript = chat(page).getByRole("region", { name: "Message history" });
+  // The polled checkpoint is still empty, so this text can only come from the stream.
+  await expect(transcript.getByText("Friday morning is free.", { exact: true })).toBeVisible();
+  await expect(transcript.getByText("Working…", { exact: true })).toHaveCount(0);
+
+  api.history.push(answer(2, "Friday morning is free."));
+  api.activeTurn = null;
+  const final = transcript.getByRole("list", { name: "Conversation messages" });
+  await expect(final.getByText("Friday morning is free.", { exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(await transcript.getByText("Friday morning is free.", { exact: true }).count()).toBe(1);
+  await expect(chat(page).getByRole("button", { name: "Stop answer", exact: true })).toHaveCount(0);
+});
+
+test("polling delivers the answer when the stream route fails", async ({ page }) => {
+  const api = await setupChat(page);
+  api.history = [question(1)];
+  api.activeTurn = running(2);
+  const attempted = gate();
+  api.intercept = async (route) => {
+    if (new URL(route.request().url()).pathname !== streamPath) return false;
+    attempted.release();
+    await route.abort("failed");
+    return true;
+  };
+  await openChat(page);
+  await attempted.promise;
+  await expect(chat(page).getByText("Working on turn 2", { exact: true })).toBeVisible();
+
+  api.history.push(answer(2, "Final answer without a stream"));
+  api.activeTurn = null;
+  await expect(chat(page).getByText("Final answer without a stream", { exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(chat(page).getByRole("button", { name: "Stop answer", exact: true })).toHaveCount(0);
 });
 
 test("queue and steer send distinct policies and stop pauses accepted messages until resume", async ({

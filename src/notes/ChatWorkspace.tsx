@@ -41,6 +41,7 @@ import type {
   ConversationCitation,
   ConversationMessage,
   ConversationRead,
+  ConversationStreamEndReason,
 } from "../../shared/conversations";
 import type { NoteSummary } from "../../shared/notes";
 import {
@@ -196,6 +197,13 @@ export function ChatWorkspace({
   const [acting, setActing] = useState(false);
   const [actionFailure, setActionFailure] = useState<string | null>(null);
   const [historyRefreshPending, setHistoryRefreshPending] = useState(false);
+  // Live model text of the running turn. Never stored; the polled turn and the stored
+  // answer stay authoritative.
+  const [livePreview, setLivePreview] = useState<{
+    conversationId: string;
+    turnId: string;
+    text: string;
+  } | null>(null);
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
@@ -247,6 +255,7 @@ export function ChatWorkspace({
     historyCursorRef.current = undefined;
     activeReadRef.current = null;
     setActiveRead(null);
+    setLivePreview(null);
     setMessages([]);
     setMessagesNextCursor(null);
     setHistoryRefreshPending(false);
@@ -504,6 +513,11 @@ export function ChatWorkspace({
   );
 
   const activeTurnRunning = activeRead !== null && activeRead.activeTurn !== null;
+  const activeTurnId = activeRead?.activeTurn?.id ?? null;
+  const refreshActiveConversationRef = useRef(refreshActiveConversation);
+  useEffect(() => {
+    refreshActiveConversationRef.current = refreshActiveConversation;
+  }, [refreshActiveConversation]);
 
   // A running answer only becomes visible through a new read, so keep the active
   // conversation in sync until the server reports a terminal turn.
@@ -526,6 +540,51 @@ export function ChatWorkspace({
     historyRefreshPending,
     refreshActiveConversation,
   ]);
+
+  // Shows the running answer as it is written. Polling above keeps running either way, so a
+  // stream that fails, is refused or is unsupported only leaves the polled text in place.
+  useEffect(() => {
+    if (!enabled || activeConversationId === null || activeTurnId === null || !client.stream)
+      return;
+    const id = activeConversationId;
+    const controller = new AbortController();
+    let retry: number | undefined;
+    let failures = 0;
+    const open = async () => {
+      let received = false;
+      let reason: ConversationStreamEndReason = "closed";
+      try {
+        reason =
+          (await client.stream?.(id, {
+            signal: controller.signal,
+            onPreview: ({ turnId, text }) => {
+              received = true;
+              if (turnId === activeTurnId) setLivePreview({ conversationId: id, turnId, text });
+            },
+          })) ?? "closed";
+      } catch {
+        reason = "closed";
+      }
+      if (controller.signal.aborted) return;
+      if (reason !== "closed") {
+        // The answer settled or nothing runs: read the stored state now instead of waiting.
+        if (turnRefreshBusyRef.current) return;
+        turnRefreshBusyRef.current = true;
+        void refreshActiveConversationRef.current(id).finally(() => {
+          turnRefreshBusyRef.current = false;
+        });
+        return;
+      }
+      failures = received ? 0 : failures + 1;
+      if (failures > 4) return;
+      retry = window.setTimeout(open, received ? 1_000 : 3_000 * 2 ** (failures - 1));
+    };
+    void open();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+    };
+  }, [client, enabled, activeConversationId, activeTurnId]);
 
   function snapshotNoteTitles() {
     setCachedNoteTitles((current) => {
@@ -1027,6 +1086,15 @@ export function ChatWorkspace({
 
   const controlsBusy =
     !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
+  const polledText = activeRead?.activeTurn?.text ?? "";
+  const streamedText =
+    livePreview &&
+    livePreview.conversationId === activeConversationId &&
+    livePreview.turnId === activeTurnId
+      ? livePreview.text
+      : "";
+  // A preview only extends the polled checkpoint. A withdrawn or older preview never hides it.
+  const runningText = streamedText.startsWith(polledText) ? streamedText : polledText;
 
   function openNoteCitation(citation: ConversationCitation, noteTitle: string) {
     const target = createCitationSourceTarget(citation);
@@ -1625,8 +1693,8 @@ export function ChatWorkspace({
                   ) : null}
                   {activeRead.activeTurn ? (
                     <div role="note" className="chat-running-banner">
-                      {activeRead.activeTurn.text.trim() ? (
-                        <p className="chat-running-checkpoint">{activeRead.activeTurn.text}</p>
+                      {runningText.trim() ? (
+                        <p className="chat-running-checkpoint">{runningText}</p>
                       ) : (
                         <span>Working…</span>
                       )}
