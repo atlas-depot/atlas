@@ -136,8 +136,10 @@ text the client already holds at that length. A gap means an event was lost: rec
 `end` reason is `finished` when the runtime settled the answer (read the stored answer now),
 `idle` when no answer is running, or `closed` when the relay stopped early, for example after
 55 seconds, when the answer is not yet bound to a runtime or the runtime cannot stream.
-Comment lines arrive every 15 seconds. The preview is plain model text, never stored and never
-evidence: the published answer, its claims and citations replace it. While previews are relayed,
+Comment lines arrive every 15 seconds. The preview is plain model text and never evidence: the
+published answer, its claims and citations replace it. The stream stores nothing; as before,
+completed model text reaches the read's checkpoint, and a stopped or failed answer keeps that
+text as `incomplete`. While previews are relayed,
 the turn's source access is rechecked at least once per second; if it fails, an empty preview
 withdraws the text before the stream ends.
 

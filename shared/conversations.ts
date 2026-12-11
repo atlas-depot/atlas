@@ -187,8 +187,8 @@ export const conversationSendSchema = z.strictObject({
   recovery: conversationReadSchema.shape.recovery,
 });
 /**
- * One event of `GET /api/conversations/:id/stream`. A preview is live, unpersisted model text
- * for the running turn; the stored answer replaces it. Offset 0 replaces the preview, any other
+ * One event of `GET /api/conversations/:id/stream`. A preview is the running turn's live
+ * model text, relayed without being stored; the published answer replaces it. Offset 0 replaces the preview, any other
  * offset continues it at that length.
  */
 export const conversationStreamPreviewSchema = z.strictObject({

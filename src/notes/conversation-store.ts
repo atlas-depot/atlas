@@ -63,7 +63,7 @@ export interface ConversationClient {
   ): Promise<ConversationStreamEndReason>;
 }
 
-/** Live, unpersisted model text of a running turn. */
+/** Live model text of a running turn, as relayed by the stream. */
 export type ConversationPreview = { turnId: string; text: string };
 
 /** The server writes a comment at least every 15 seconds. */

@@ -197,8 +197,8 @@ export function ChatWorkspace({
   const [acting, setActing] = useState(false);
   const [actionFailure, setActionFailure] = useState<string | null>(null);
   const [historyRefreshPending, setHistoryRefreshPending] = useState(false);
-  // Live model text of the running turn. Never stored; the polled turn and the stored
-  // answer stay authoritative.
+  // Live model text of the running turn, kept only in memory. The polled turn and the
+  // stored answer stay authoritative.
   const [livePreview, setLivePreview] = useState<{
     conversationId: string;
     turnId: string;

@@ -80,7 +80,7 @@ export function createDurableEveAnswerer(
     /**
      * Relays one eve stream lease as a live preview. It reads from the first line so a late
      * reader still sees earlier deltas, never reconnects, and ends when the lease, the session
-     * or the caller's signal ends. Nothing here is persisted.
+     * or the caller's signal ends. The relay itself stores nothing.
      */
     async *follow(
       sessionId: string,

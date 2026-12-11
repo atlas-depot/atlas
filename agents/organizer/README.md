@@ -96,9 +96,9 @@ uses `turnPolicy: "steer"` only for an explicit steer, and reads results from bo
 snapshots. `eve-transport.ts` carries the request code both clients share.
 eve does not stream the reply tool's input, so the answer instructions ask the model to write the
 answer as short plain text first and call the reply tool in the same response. `follow` relays the
-text deltas of one stream lease as a live preview for the API's stream route. The preview is not
-persisted: checkpoints, publication and citations still come from snapshots and the structured
-reply, which replaces it.
+text deltas of one stream lease as a live preview for the API's stream route. The relay stores
+nothing: checkpoints, publication and citations still come from snapshots and the structured
+reply, which replaces the preview.
 
 The `reconcile` schedule also continues answers no reader is polling and retires finished,
 stopped or deleted answer sessions.

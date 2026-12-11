@@ -39,7 +39,7 @@ export type AnswerRuntime = {
   ): Promise<AnswerObservation>;
   retire(sessionId: string): Promise<{ status: "ended" | "expired" }>;
   /**
-   * Live, unpersisted text of a running answer, read until the runtime settles the
+   * Live text of a running answer, relayed without being stored, until the runtime settles the
    * deliveries, its read lease ends or the signal aborts. Runtimes without live reads omit it.
    */
   follow?(
