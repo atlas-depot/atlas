@@ -11,6 +11,7 @@ import { serveEmptyOrganizeWork, serveNotes } from "./notes-editor.ts";
 
 const conversation: Conversation = {
   id: "ca100001-1234-4000-8000-000000000001",
+  title: null,
   queuePaused: false,
   createdAt: "2026-10-28T10:00:00.000Z",
   updatedAt: "2026-10-28T10:00:00.000Z",
