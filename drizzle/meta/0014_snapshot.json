@@ -1,5 +1,5 @@
 {
-  "id": "aca82552-5b23-4b7c-845f-2051991d7892",
+  "id": "7ccf91d0-4e19-41fe-82db-f197be965e55",
   "prevId": "712afa7d-d67b-4a34-8a2e-27c3f2c01bec",
   "version": "7",
   "dialect": "postgresql",
@@ -304,122 +304,6 @@
         "note_drafts_revision_positive": {
           "name": "note_drafts_revision_positive",
           "value": "\"note_drafts\".\"revision\" > 0 AND \"note_drafts\".\"source_revision\" > 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.note_enhancements": {
-      "name": "note_enhancements",
-      "schema": "",
-      "columns": {
-        "note_id": {
-          "name": "note_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "content": {
-          "name": "content",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "based_on_revision": {
-          "name": "based_on_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sources": {
-          "name": "sources",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "generation": {
-          "name": "generation",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "original": {
-          "name": "original",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 1
-        },
-        "edited_at": {
-          "name": "edited_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "note_enhancements_run_idx": {
-          "name": "note_enhancements_run_idx",
-          "columns": [
-            {
-              "expression": "run_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "note_enhancements_note_id_notes_id_fk": {
-          "name": "note_enhancements_note_id_notes_id_fk",
-          "tableFrom": "note_enhancements",
-          "tableTo": "notes",
-          "columnsFrom": ["note_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "note_enhancements_note_id_version_pk": {
-          "name": "note_enhancements_note_id_version_pk",
-          "columns": ["note_id", "version"]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "note_enhancements_positive": {
-          "name": "note_enhancements_positive",
-          "value": "\"note_enhancements\".\"version\" > 0 AND \"note_enhancements\".\"based_on_revision\" > 0 AND \"note_enhancements\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -2280,6 +2164,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "queue_paused": {
           "name": "queue_paused",
