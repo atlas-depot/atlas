@@ -15,6 +15,7 @@ const noteId = "f0a10b01-4b98-4d4a-aabb-000000000001";
 
 const sampleConversation = {
   id: conversationId,
+  title: null,
   queuePaused: false,
   createdAt: "2026-11-10T12:00:00.000Z",
   updatedAt: "2026-11-10T12:05:00.000Z",
@@ -160,6 +161,9 @@ describe("conversation client and presentation helpers", () => {
 
   it("formats conversation labels and distinguishes completed, no-support, and incomplete answers", () => {
     expect(formatConversationLabel(sampleConversation)).toBe("2026-11-10 12:00:00 UTC");
+    expect(formatConversationLabel({ ...sampleConversation, title: "Library meeting" })).toBe(
+      "Library meeting",
+    );
     expect(
       formatConversationLabel({ ...sampleConversation, createdAt: "2026-11-10T12:00:42.000Z" }),
     ).toBe("2026-11-10 12:00:42 UTC");

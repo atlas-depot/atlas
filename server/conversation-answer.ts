@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { conversationTextSchema, type ClaimCitations } from "../shared/conversations.ts";
+import {
+  conversationTextSchema,
+  conversationTitleSchema,
+  type ClaimCitations,
+} from "../shared/conversations.ts";
 import { noteTextSchema } from "../shared/document.ts";
 import {
   answerEvidenceSourceSchema,
@@ -58,6 +62,8 @@ export const answerResultSchema = z
     status: z.enum(["completed", "no-support"]),
     claims: z.array(answerClaimSchema).max(100),
     missingEvidence: conversationTextSchema,
+    // Checked apart from the answer: a bad title is dropped, never a reason to reject the answer.
+    title: z.unknown().optional(),
   })
   .refine(({ status, claims, missingEvidence }) =>
     status === "completed"
@@ -143,8 +149,32 @@ export const answerOutputSchema = {
       enum: ["no-support", "completed"],
       description: "After writing the claims array, use no-support if empty, otherwise completed.",
     },
+    title: {
+      type: "string",
+      maxLength: 200,
+      description:
+        "Only when the message has no conversation context section: a plain 2 to 6 word title naming the topic of the question, in its language, without quotes or final punctuation. Omit it otherwise.",
+    },
   },
 } as const;
+
+/** Keeps a usable title from model output, or nothing. Whitespace collapses to single spaces. */
+export function normalizeConversationTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const collapsed = value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ")
+    .trim()
+    .replace(/^["'\u201c\u2018]+|["'\u201d\u2019.!?:;,]+$/gu, "")
+    .trim();
+  // Cut between characters, not inside an emoji or accent, and stay within the column limit.
+  let title = "";
+  for (const { segment } of new Intl.Segmenter().segment(collapsed)) {
+    if (title.length + segment.length > 80) break;
+    title += segment;
+  }
+  title = title.trim();
+  return conversationTitleSchema.safeParse(title).success ? title : undefined;
+}
 
 /** Stable for one source location and revision, so repeated searches name a passage once. */
 export function evidenceId(source: AnswerEvidenceSource): string {
@@ -200,8 +230,9 @@ export type ResolvedAnswer =
       text: string;
       citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[];
       claimCitations: ClaimCitations;
+      title?: string;
     }
-  | { status: "no-support"; text: string; citations: [] };
+  | { status: "no-support"; text: string; citations: []; title?: string };
 export type AnswerRejection = "malformed_result" | "unknown_source" | "excerpt_mismatch";
 
 /**
@@ -250,7 +281,9 @@ export function resolveAnswer(
   if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";
   if (!conversationTextSchema.safeParse(text).success)
     return { ok: false, reason: "malformed_result" };
+  const title = normalizeConversationTitle(parsed.data.title);
+  const named = title === undefined ? {} : { title };
   return status === "no-support"
-    ? { ok: true, answer: { status, text, citations: [] } }
-    : { ok: true, answer: { status, text, citations, claimCitations } };
+    ? { ok: true, answer: { status, text, citations: [], ...named } }
+    : { ok: true, answer: { status, text, citations, claimCitations, ...named } };
 }
