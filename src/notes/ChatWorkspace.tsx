@@ -101,10 +101,11 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
-  ask = null,
+  ask,
+  onAskStarted,
 }: {
-  /** A question from the note's Ask bar; each new id is sent once in the open conversation. */
-  ask?: { id: number; text: string } | null;
+  ask: { text: string } | undefined;
+  onAskStarted: (ask: { text: string }) => void;
   client: ConversationClient;
   cacheResetToken: number;
   notes: NoteSummary[];
@@ -200,13 +201,7 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
-  // Adopt a new Ask-bar question during render, then send it once it is the composer text.
-  const [adoptedAsk, setAdoptedAsk] = useState(ask?.id ?? null);
-  if (ask && ask.id !== adoptedAsk) {
-    setAdoptedAsk(ask.id);
-    setUnsentMessage(ask.text);
-  }
-  const sentAsk = useRef(ask?.id ?? null);
+  const startedAsk = useRef<typeof ask>(undefined);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -316,6 +311,8 @@ export function ChatWorkspace({
     else if (deleteNotice) newConversationRef.current?.focus();
   }, [deleteFailure, deleteNotice]);
 
+  const controlsBusy =
+    !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
   const hasUnsentInput = unsentMessage.trim().length > 0;
 
   useEffect(() => {
@@ -800,18 +797,19 @@ export function ChatWorkspace({
   }
 
   useEffect(() => {
-    if (!ask || sentAsk.current === ask.id || unsentMessage !== ask.text) return;
-    // A send in flight would drop this Ask; it goes out once the composer is free.
-    if (!enabled || sending || creating || deletingId !== null) return;
-    sentAsk.current = ask.id;
-    void submitMessage();
+    // Each submission has its own identity, even when two questions have identical text.
+    // Leave later questions queued while a previous send needs a manual retry.
+    if (!ask || startedAsk.current === ask || unsentMessage || controlsBusy) return;
+    startedAsk.current = ask;
+    onAskStarted(ask);
+    void submitMessage("queue", ask.text);
   });
 
-  async function submitMessage(policy: "queue" | "steer" = "queue") {
-    const trimmed = unsentMessage.trim();
-    if (!enabledRef.current || trimmed.length === 0 || sending || creating || deletingId !== null) {
+  async function submitMessage(policy: "queue" | "steer" = "queue", text = unsentMessage) {
+    if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
+    setUnsentMessage(text);
     snapshotNoteTitles();
     actionGenerationRef.current += 1;
     setSending(true);
@@ -836,18 +834,18 @@ export function ChatWorkspace({
       const sendKey =
         existingSend &&
         existingSend.conversationId === targetId &&
-        existingSend.text === unsentMessage &&
+        existingSend.text === text &&
         existingSend.policy === policy
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
         conversationId: targetId,
-        text: unsentMessage,
+        text,
         policy,
         key: sendKey,
       };
 
-      const sent = await client.send(targetId, { text: unsentMessage, policy }, sendKey);
+      const sent = await client.send(targetId, { text, policy }, sendKey);
       if (!isCurrentOpenRequest(watchId, targetId)) {
         return;
       }
@@ -855,9 +853,7 @@ export function ChatWorkspace({
       // Session pauses retain this identity until a current retry confirms acceptance.
       if (pendingSendKeyRef.current?.key === sendKey) pendingSendKeyRef.current = null;
 
-      // Keep anything written or asked while this send was in flight.
-      const submitted = unsentMessage;
-      setUnsentMessage((current) => (current === submitted ? "" : current));
+      setUnsentMessage("");
       const read = {
         conversation: sent.conversation,
         activeTurn: sent.activeTurn,
@@ -1042,9 +1038,6 @@ export function ChatWorkspace({
     () => describeConversationRecovery(activeRead?.recovery ?? null),
     [activeRead],
   );
-
-  const controlsBusy =
-    !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
 
   function openNoteCitation(citation: ConversationCitation, noteTitle: string) {
     const target = createCitationSourceTarget(citation);

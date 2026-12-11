@@ -527,7 +527,7 @@ test("a stale send after focus verification retains the same key through a lost 
 });
 
 /** Runs one session re-check, as a window focus does, and waits for it to finish. */
-test("a second Ask during a pending send waits and then goes out", async ({ page }) => {
+test("repeated and distinct Asks during a pending send go out once in order", async ({ page }) => {
   const api = await setupChat(page);
   const firstSend = gate();
   api.afterSend = async (_route, sent) => {
@@ -540,12 +540,14 @@ test("a second Ask during a pending send waits and then goes out", async ({ page
   await askBar.fill("First ask");
   await askBar.press("Enter");
   await expect.poll(() => api.history.map((message) => message.text)).toEqual(["First ask"]);
+  await askBar.fill("First ask");
+  await askBar.press("Enter");
   await askBar.fill("Second ask");
   await askBar.press("Enter");
   firstSend.release();
   await expect
     .poll(() => api.history.map((message) => message.text))
-    .toEqual(["First ask", "Second ask"]);
+    .toEqual(["First ask", "First ask", "Second ask"]);
   await expect(chat(page).getByText("Second ask")).toBeVisible();
   await expect(chat(page).getByRole("textbox", { name: "Message", exact: true })).toHaveValue("");
 });
