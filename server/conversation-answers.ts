@@ -211,13 +211,15 @@ export function createConversationAnswers({
       openingInputs.at(-1)?.focusNoteId,
       composeContext(context.summary, context.recent, composeQuestion(opening)),
     );
-    if (
-      byteSize(question) +
-        inputs
-          .filter((input) => input.steer)
-          .reduce((size, input) => size + byteSize(input.text), 0) >
-      CONTEXT_LIMITS.promptBytes
-    ) {
+    // A steer can arrive after a note switch. Budget the exact text we deliver.
+    const steers = inputs
+      .filter((input) => input.steer)
+      .map((input) => ({ ...input, text: composeFocus(input.focusNoteId, input.text) }));
+    const promptBytes = steers.reduce(
+      (size, input) => size + byteSize(input.text),
+      byteSize(question),
+    );
+    if (promptBytes > CONTEXT_LIMITS.promptBytes) {
       await contexts.recover(owner, conversationId, turn.id, "context_budget");
       await fail(owner, conversationId, turn);
       return undefined;
@@ -259,7 +261,7 @@ export function createConversationAnswers({
       await turns.recordDelivery(owner, conversationId, turn.id, deliveryId);
     }
     const steerDeliveryIds: string[] = [];
-    for (const input of inputs.filter((candidate) => candidate.steer)) {
+    for (const input of steers) {
       if (input.deliveryId) {
         steerDeliveryIds.push(input.deliveryId);
         continue;
