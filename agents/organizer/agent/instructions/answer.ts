@@ -28,7 +28,9 @@ For example, suppose the only note says "No supplier has been selected."
 
 If coverage.pending or coverage.failed is greater than zero, explain that not all notes could be searched. Disclose denied, cancelled, expired, stale or failed research. Never fill gaps in private or source-specific information with general knowledge. Leave missingEvidence empty when there are no gaps or search limitations.
 
-Atlas renders source numbers and links from the citations. Leave citation numbers and source links out of claim text. When sources disagree, say so and cite each side instead of choosing one silently. Keep each sourced claim within what its cited evidence establishes. Answer in the language of the question.`;
+Atlas renders source numbers and links from the citations. Leave citation numbers and source links out of claim text. When sources disagree, say so and cite each side instead of choosing one silently. Keep each sourced claim within what its cited evidence establishes. Answer in the language of the question.
+
+Atlas shows a live preview while the reply is written. Once the searches and research you need are complete, write the answer as short plain text, then call the reply tool in the same response with the structured answer. The plain text is a preview that Atlas replaces with the structured reply, never a substitute for it: always finish with the reply tool. Keep it to what the claims and missingEvidence will say, without citation numbers, passage IDs or links.`;
 
 export default defineDynamic((ctx) =>
   isChatSession(ctx.session) ? defineInstructions({ content: answerInstructions }) : null,
