@@ -449,7 +449,7 @@ it("records a legacy function_call instead of dropping it", async () => {
   });
 });
 
-it("keeps evaluating when provider usage values are malformed", async () => {
+it("keeps the final diagnostic when provider usage values are malformed", async () => {
   const scripted = provider(1, () => [
     textCompletion("The planning meeting is at 14:00.", "stop", {
       cost: null,
@@ -467,6 +467,13 @@ it("keeps evaluating when provider usage values are malformed", async () => {
     },
   });
   expect(report.requests).toBe(2);
+  expect(report.providerReportedCostCredits).toBeNull();
+});
+
+it("does not pay for another search step if the previous cost is unknown", async () => {
+  const scripted = provider(1, () => [completion([["search_notes", { query: "again" }]], -1)]);
+  await expect(run(scripted.fetchImpl)).rejects.toThrow("unreported cost");
+  expect(scripted.sent).toHaveLength(2);
 });
 
 it("keeps the time-only control next to the partial case", () => {

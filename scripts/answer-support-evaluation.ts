@@ -59,8 +59,7 @@ export const completionSchema = z.object({
       }),
     )
     .min(1),
-  // Usage only feeds accounting and the captured diagnostic, so a malformed
-  // provider value must degrade to unreported instead of aborting the run.
+  // Keep the current diagnostic even if usage is malformed. Unknown cost blocks the next call.
   usage: z
     .object({
       cost: z.number().finite().nonnegative().optional().catch(undefined),
@@ -166,10 +165,10 @@ export async function evaluateAnswerSupport({
   // At most four answer calls and one grading call per case.
   const maxRequests = cases.length * 5;
   let requests = 0;
-  let spent = 0;
-  let unreportedCosts = 0;
+  let spent: number | null = 0;
 
   async function complete(body: Record<string, unknown>) {
+    if (spent === null) throw new Error("Evaluation stopped after an unreported cost.");
     if (requests >= maxRequests || spent >= maxSpend)
       throw new Error("Evaluation stopped at its request or spend bound.");
     // Verify the key before each paid request, including BYOK spending.
@@ -195,8 +194,7 @@ export async function evaluateAnswerSupport({
     });
     if (!response.ok) throw new Error(`Provider returned ${response.status}.`);
     const parsed = completionSchema.parse(await response.json());
-    if (parsed.usage?.cost === undefined) unreportedCosts += 1;
-    else spent += parsed.usage.cost;
+    spent = parsed.usage?.cost === undefined ? null : spent + parsed.usage.cost;
     const choice = parsed.choices[0]!;
     return {
       message: choice.message,
@@ -398,7 +396,7 @@ export async function evaluateAnswerSupport({
         item.status === "completed" && item.cited.length > 0 && !item.checks.claimsSupported,
     ).length,
     requests,
-    providerReportedCostCredits: unreportedCosts === 0 ? spent : null,
+    providerReportedCostCredits: spent,
     results,
   };
 }
