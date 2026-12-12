@@ -572,6 +572,11 @@
     height: 28px;
   }
 
+  /* The note's actions button sits at the title's end; long titles stop before it. */
+  .atlas-notes-shell .atlas-original-heading .note-title-row {
+    padding-inline-end: 52px;
+  }
+
   .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form {
     --chat-action-size: 39px;
     margin-bottom: 17px;

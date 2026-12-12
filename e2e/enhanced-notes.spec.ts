@@ -387,6 +387,27 @@ test("a previous version opens read only and Back to current returns to the edit
   expect(state.enhancedPuts).toEqual([]);
 });
 
+for (const width of [1440, 1024, 768, 375]) {
+  test(`a long title never runs under the note actions button at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await serveEnhanced(page, {
+      title: "A deliberately long note title that keeps going well past the actions button",
+    });
+    await openNote(page);
+    const title = await page.getByRole("textbox", { name: "Title", exact: true }).boundingBox();
+    const actions = await page
+      .getByRole("button", { name: "Note actions", exact: true })
+      .boundingBox();
+    expect(title && actions).toBeTruthy();
+    const overlaps =
+      title!.x < actions!.x + actions!.width &&
+      actions!.x < title!.x + title!.width &&
+      title!.y < actions!.y + actions!.height &&
+      actions!.y < title!.y + title!.height;
+    expect(overlaps).toBe(false);
+  });
+}
+
 test("a failed save of My notes never starts a generation", async ({ page }) => {
   const state = await serveEnhanced(page);
   await openNote(page);
