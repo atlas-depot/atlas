@@ -601,6 +601,49 @@ async function openNote(page: Page, title: string) {
   await list.getByRole("button", { name: new RegExp(title) }).click();
 }
 
+test("an Ask offered as a draft keeps the note it was asked from until it is sent or cleared", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await serveNotes(page, [
+    [note, '"v1"'],
+    [otherNote, '"v1"'],
+  ]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/notes/${note.id}`);
+  await openSavedConversation(page);
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  /** An Ask queued behind a draft returns as a draft once the conversation is left. */
+  async function offerAsDraft(text: string) {
+    await composer.fill("Unsent draft");
+    await askBar.fill(text);
+    await askBar.press("Enter");
+    await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+    await page.getByRole("button", { name: "Discard message", exact: true }).click();
+    await expect(composer).toHaveValue(text);
+  }
+
+  await offerAsDraft("Asked in the runbook");
+  await openNote(page, otherNote.title);
+  await expect(title).toHaveValue(otherNote.title);
+  await expect(composer).toHaveAccessibleDescription("Answer leads with Runbook");
+  await composer.fill("");
+  await expect(composer).toHaveAccessibleDescription("Answer leads with Deploy log");
+
+  await offerAsDraft("Asked in the deploy log");
+  await openNote(page, note.title);
+  await expect(title).toHaveValue(note.title);
+  await composer.fill("Asked in the deploy log, edited");
+  await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(composer).toBeEmpty();
+  await composer.fill("Follow-up");
+  await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(composer).toBeEmpty();
+  expect(api.sendFocus).toEqual([otherNote.id, note.id]);
+});
+
 test("chat on a phone names the note an answer leads with and can answer without it", async ({
   page,
 }) => {

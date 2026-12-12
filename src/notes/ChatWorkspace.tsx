@@ -91,6 +91,12 @@ type Ask = { text: string; focusNoteId: string | undefined };
 /** The note an answer leads with: its saved revision, even while the editor has unsaved edits. */
 type FocusNote = { id: string; title: string; unsaved: boolean };
 
+/**
+ * Unsent composer text. An Ask offered as a draft keeps the note it was asked from, edited or
+ * not, until the text is cleared or sent.
+ */
+type ComposerDraft = { text: string; askedFrom?: { noteId: string | undefined } };
+
 export function ChatWorkspace({
   client,
   cacheResetToken,
@@ -217,13 +223,23 @@ export function ChatWorkspace({
   } | null>(null);
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
-  const [unsentMessage, setUnsentMessage] = useState("");
+  const [composer, setComposer] = useState<ComposerDraft>({ text: "" });
+  const unsentMessage = composer.text;
   /** "Answer without this note" holds for the note open when it was chosen. */
   const [focusDismissal, setFocusDismissal] = useState<{ openNoteId: string | undefined } | null>(
     null,
   );
   if (focusDismissal && focusDismissal.openNoteId !== focusNote?.id) setFocusDismissal(null);
-  const nextFocus = focusDismissal ? undefined : focusNote;
+  /** The note a draft's answer leads with. Only a note that still exists is named or sent. */
+  const resolveFocus = (draft: ComposerDraft): FocusNote | undefined => {
+    if (!draft.askedFrom) return focusDismissal ? undefined : focusNote;
+    const id = draft.askedFrom.noteId;
+    if (id === undefined) return undefined;
+    if (id === focusNote?.id) return focusNote;
+    const summary = notes.find((note) => note.id === id);
+    return summary ? { id, title: summary.title, unsaved: false } : undefined;
+  };
+  const nextFocus = resolveFocus(composer);
   const focusLineId = useId();
   const startedAsk = useRef<Ask | undefined>(undefined);
   /** Counts the times the open conversation was left, so a queued Ask can tell it was asked elsewhere. */
@@ -871,7 +887,7 @@ export function ChatWorkspace({
     setPendingSwitch(null);
     setCompactHistoryOpen(false);
     if (compactHistoryOpen) chatHeadingRef.current?.focus();
-    setUnsentMessage("");
+    setComposer({ text: "" });
     pendingSendKeyRef.current = null;
     conversationLeftRef.current += 1;
     if (target.kind === "open") {
@@ -921,22 +937,30 @@ export function ChatWorkspace({
 
   /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
   function offerAskAsDraft(ask: Ask) {
-    setUnsentMessage(ask.text);
+    setComposer({ text: ask.text, askedFrom: { noteId: ask.focusNoteId } });
+  }
+
+  /** Clearing the text drops the note an offered Ask was asked from. */
+  function editComposer(text: string) {
+    setComposer((current) => (text ? { ...current, text } : { text: "" }));
   }
 
   /** Answer the next message without the open note, until another note opens. */
   function dismissFocus() {
     setFocusDismissal({ openNoteId: focusNote?.id });
+    setComposer((current) => ({ text: current.text }));
     composerRef.current?.focus();
   }
 
   async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
-    const text = input?.text ?? unsentMessage;
-    const noteId = input ? input.focusNoteId : nextFocus?.id;
+    // A failed Ask stays in the composer with its note, so a manual retry repeats it exactly.
+    const draft = input ? { text: input.text, askedFrom: { noteId: input.focusNoteId } } : composer;
+    const { text } = draft;
+    const noteId = resolveFocus(draft)?.id;
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
-    setUnsentMessage(text);
+    setComposer(draft);
     snapshotNoteTitles();
     actionGenerationRef.current += 1;
     setSending(true);
@@ -986,7 +1010,7 @@ export function ChatWorkspace({
       // Session pauses retain this identity until a current retry confirms acceptance.
       if (pendingSendKeyRef.current?.key === sendKey) pendingSendKeyRef.current = null;
 
-      setUnsentMessage("");
+      setComposer({ text: "" });
       const read = {
         conversation: sent.conversation,
         activeTurn: sent.activeTurn,
@@ -1138,7 +1162,7 @@ export function ChatWorkspace({
       invalidateActive();
       selectConversation(null);
       clearHistory();
-      setUnsentMessage("");
+      setComposer({ text: "" });
       pendingSendKeyRef.current = null;
       setActionFailure(null);
     }
@@ -1846,7 +1870,7 @@ export function ChatWorkspace({
               value={unsentMessage}
               disabled={composerDisabled}
               aria-describedby={nextFocus ? focusLineId : undefined}
-              onChange={(event) => setUnsentMessage(event.target.value)}
+              onChange={(event) => editComposer(event.target.value)}
               onKeyDown={(event) => {
                 // Enter sends, Shift+Enter adds a line. Skip while an IME is composing text.
                 if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing)
