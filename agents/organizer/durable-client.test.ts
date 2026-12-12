@@ -772,6 +772,29 @@ await test("a body written as text without the structured reply is still the dra
   assert.equal(textOnly.status, "draft");
   if (textOnly.status === "draft") assert.equal(textOnly.draft.markdown, "# Kept source facts");
 
+  // Live runs also wrote the structured reply itself as text. It is the reply, not a body.
+  const serialized = (value: object) =>
+    failedTurn(finished).map((item) =>
+      item.type === "content.completed"
+        ? event({ ...item, data: { ...item.data, value: JSON.stringify(value) } })
+        : item,
+    );
+  const asText = await fixture({
+    events: [consumed, ...serialized({ title: "Plan", markdown: "## Steps" })],
+  }).adapter.inspect(reference);
+  assert.equal(asText.status, "draft");
+  if (asText.status === "draft")
+    assert.deepEqual(
+      { title: asText.draft.title, markdown: asText.draft.markdown },
+      { title: "Plan", markdown: "## Steps" },
+    );
+  assert.deepEqual(
+    await fixture({ events: [consumed, ...serialized({ markdown: 1 })] }).adapter.inspect(
+      reference,
+    ),
+    { status: "failed", reason: "invalid_draft", usage: { complete: false } },
+  );
+
   const truncated = failedTurn(finished).map((value) =>
     value.type === "model.settled"
       ? event({ ...value, data: { ...value.data, finishReason: "length" } })
@@ -813,14 +836,20 @@ await test("a draft preview relays only its own delivery's text until that deliv
       data: { deliveryId: "delivery-1", turnId: "turn-1", outcome: "handled" },
     }) +
     delta("turn-1", "late", "never read");
+  // A reply written as text instead of the tool call is never shown.
+  const serializedBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", '{"title":"Plan",') +
+    delta("turn-1", "body", '"markdown":"## Steps"}');
   const adapter = createDurableEveOrganizer({
     baseUrl: "https://organizer.example.com",
     serviceToken,
   });
   // The eve reader uses the global fetch, so the stream body is scripted there for this read.
   const original = globalThis.fetch;
+  let stream = body;
   globalThis.fetch = async () =>
-    new Response(body, {
+    new Response(stream, {
       headers: { "content-type": "application/x-ndjson", "x-eve-stream-version": "27" },
     });
   try {
@@ -832,6 +861,11 @@ await test("a draft preview relays only its own delivery's text until that deliv
       { text: "## Plan\n- Book flights", settled: false },
       { text: "## Plan\n- Book flights", settled: true },
     ]);
+    stream = serializedBody;
+    const hidden = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      hidden.push(preview.text);
+    assert.deepEqual(hidden, ["", ""]);
   } finally {
     globalThis.fetch = original;
   }

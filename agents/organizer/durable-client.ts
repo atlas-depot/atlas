@@ -135,8 +135,10 @@ export function createDurableEveOrganizer({
           .stream({ startIndex: 0, reconnect: false, signal });
         for await (const event of events) {
           if (!preview.read(event)) continue;
-          yield preview.current();
-          if (preview.current().settled) return;
+          const current = preview.current();
+          // A reply serialized as text is not a body. Show nothing rather than raw JSON.
+          yield current.text.trimStart().startsWith("{") ? { ...current, text: "" } : current;
+          if (current.settled) return;
         }
       } catch {
         if (signal.aborted) return;
@@ -418,6 +420,22 @@ function observeDraft(
       text.push(part.data.value);
     } else {
       return { status: "failed", reason: "invalid_draft" };
+    }
+  }
+  // The model sometimes writes the structured reply itself as text instead of calling the
+  // reply tool. That text is the reply, never a Markdown body.
+  const written = text.join("\n").trim();
+  if (!proposal && written.startsWith("{")) {
+    let value: unknown;
+    try {
+      value = JSON.parse(written);
+    } catch {
+      /* Not a serialized reply: an ordinary body that starts with a brace. */
+    }
+    if (value !== undefined) {
+      const parsed = draftProposalSchema.safeParse(value);
+      if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
+      proposal = parsed.data;
     }
   }
   const completedAt = Date.parse(turn.meta.at);
