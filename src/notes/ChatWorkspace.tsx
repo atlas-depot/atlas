@@ -101,10 +101,11 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
-  ask,
+  asks,
   onAskStarted,
 }: {
-  ask: { text: string } | undefined;
+  /** Questions asked from the note, oldest first. */
+  asks: readonly { text: string }[];
   onAskStarted: (ask: { text: string }) => void;
   client: ConversationClient;
   cacheResetToken: number;
@@ -201,7 +202,10 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
-  const startedAsk = useRef<typeof ask>(undefined);
+  const startedAsk = useRef<{ text: string } | undefined>(undefined);
+  /** Counts the times the open conversation was left, so a queued Ask can tell it was asked elsewhere. */
+  const conversationLeftRef = useRef(0);
+  const askOriginRef = useRef(new WeakMap<{ text: string }, number>());
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -278,6 +282,8 @@ export function ChatWorkspace({
 
   /** Keeps the selection ref in step with state so async completions can never act on a stale target. */
   function selectConversation(id: string | null) {
+    const previous = activeConversationIdRef.current;
+    if (previous !== null && previous !== id) conversationLeftRef.current += 1;
     activeConversationIdRef.current = id;
     setActiveConversationId(id);
   }
@@ -770,6 +776,7 @@ export function ChatWorkspace({
     if (compactHistoryOpen) chatHeadingRef.current?.focus();
     setUnsentMessage("");
     pendingSendKeyRef.current = null;
+    conversationLeftRef.current += 1;
     if (target.kind === "open") {
       void openConversation(target.id);
     } else {
@@ -799,11 +806,26 @@ export function ChatWorkspace({
   useEffect(() => {
     // Each submission has its own identity, even when two questions have identical text.
     // Leave later questions queued while a previous send needs a manual retry.
+    for (const queued of asks) {
+      if (!askOriginRef.current.has(queued)) {
+        askOriginRef.current.set(queued, conversationLeftRef.current);
+      }
+    }
+    const ask = asks[0];
     if (!ask || startedAsk.current === ask || unsentMessage || controlsBusy) return;
     startedAsk.current = ask;
     onAskStarted(ask);
+    if (askOriginRef.current.get(ask) !== conversationLeftRef.current) {
+      offerAskAsDraft(ask);
+      return;
+    }
     void submitMessage("queue", ask.text);
   });
+
+  /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
+  function offerAskAsDraft(ask: { text: string }) {
+    setUnsentMessage(ask.text);
+  }
 
   async function submitMessage(policy: "queue" | "steer" = "queue", text = unsentMessage) {
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {

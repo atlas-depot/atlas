@@ -552,6 +552,26 @@ test("repeated and distinct Asks during a pending send go out once in order", as
   await expect(chat(page).getByRole("textbox", { name: "Message", exact: true })).toHaveValue("");
 });
 
+test("an Ask queued behind a draft is not sent to a conversation opened afterwards", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openChat(page);
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Unsent draft");
+  const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await askBar.fill("Asked in the first conversation");
+  await askBar.press("Enter");
+
+  await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Discard message", exact: true }).click();
+
+  await expect(composer).toHaveValue("Asked in the first conversation");
+  expect(api.createKeys).toHaveLength(1);
+  expect(api.sendKeys).toHaveLength(0);
+});
+
 async function recheckSession(page: Page) {
   const session = gate();
   const sessionStarted = gate();
