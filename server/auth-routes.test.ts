@@ -89,6 +89,36 @@ describe("public authentication routes", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("restarts a sign-in opened on another host at the configured origin, once", async () => {
+    const startLogin = vi.fn<BrowserAuth["startLogin"]>(async () => ({
+      url: "https://auth.example.test/authorize?state=state_fixture",
+      transactionCookie,
+    }));
+    const app = createTestApp(fakeBrowserAuth({ startLogin }));
+    const login = (path: string, headers: Record<string, string>) => app.request(path, { headers });
+
+    const foreign = await login(`/api/auth/login?returnTo=${encodeURIComponent("/notes/x")}`, {
+      "X-Forwarded-Host": "other.example.test",
+    });
+    expect(foreign.status).toBe(302);
+    expect(foreign.headers.get("Location")).toBe(
+      `${appOrigin}/api/auth/login?canonical=1&returnTo=%2Fnotes%2Fx`,
+    );
+    // No transaction starts on a host that cannot finish it.
+    expect(foreign.headers.get("Set-Cookie")).toBeNull();
+    expect(startLogin).not.toHaveBeenCalled();
+
+    for (const [path, headers] of [
+      ["/api/auth/login", { "X-Forwarded-Host": "app.example.test" }],
+      ["/api/auth/login", { Host: "127.0.0.1:3001" }],
+      // A proxy that hides the browser's host must not loop.
+      ["/api/auth/login?canonical=1", { "X-Forwarded-Host": "other.example.test" }],
+    ] as const) {
+      const response = await login(path, headers);
+      expect(response.headers.get("Location")).toContain("https://auth.example.test/authorize");
+    }
+  });
+
   it("carries a safe note path through login and the callback", async () => {
     const returnTo = "/notes/11111111-1111-4111-8111-111111111111";
     const startLogin = vi.fn<BrowserAuth["startLogin"]>(async () => ({
