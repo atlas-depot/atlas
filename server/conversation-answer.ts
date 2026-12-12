@@ -38,7 +38,19 @@ export type AnswerRuntime = {
     deliveries: { deliveryId: string; steerDeliveryIds: readonly string[] },
   ): Promise<AnswerObservation>;
   retire(sessionId: string): Promise<{ status: "ended" | "expired" }>;
+  /**
+   * Live text of a running answer, relayed without being stored, until the runtime settles the
+   * deliveries, its read lease ends or the signal aborts. Runtimes without live reads omit it.
+   */
+  follow?(
+    sessionId: string,
+    deliveries: { deliveryId: string; steerDeliveryIds: readonly string[] },
+    signal: AbortSignal,
+  ): AsyncIterable<AnswerPreview>;
 };
+
+/** Model text a later checkpoint would hold, plus the part still being written. */
+export type AnswerPreview = { text: string; settled: boolean };
 
 const passageIdSchema = z.string().regex(/^p_[0-9a-f]{16}$/);
 const citationSchema = z.strictObject({

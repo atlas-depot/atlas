@@ -159,6 +159,60 @@ describe("conversation client and presentation helpers", () => {
     await expect(client.list()).rejects.toEqual(new NotesRequestError(503, "SERVICE_UNAVAILABLE"));
   });
 
+  it("reassembles streamed previews from events split across network chunks", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      `: open\n\nevent: preview\ndata: {"turnId":"${turnId}","off`,
+      `set":0,"text":"Meeting at"}\n\nevent: pre`,
+      `view\ndata: {"turnId":"${turnId}","offset":10,"text":" the caf`,
+      `é"}\n`,
+      `\n: keepalive\n\nevent: end\ndata: {"reason":"finished"}\n\n`,
+    ].map((chunk) => encoder.encode(chunk));
+    // The network can also cut between the two bytes of "é".
+    chunks.splice(3, 1, chunks[3]!.slice(0, 1), chunks[3]!.slice(1));
+    const fakeFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              const chunk = chunks.shift();
+              if (chunk) controller.enqueue(chunk);
+              else controller.close();
+            },
+          }),
+          { headers: { "Content-Type": "text/event-stream; charset=utf-8" } },
+        ),
+    );
+    const previews: string[] = [];
+    const reason = await createConversationClient(fakeFetch).stream(conversationId, {
+      signal: new AbortController().signal,
+      onPreview: (preview) => previews.push(`${preview.turnId}:${preview.text}`),
+    });
+    expect(reason).toBe("finished");
+    expect(previews).toEqual([`${turnId}:Meeting at`, `${turnId}:Meeting at the café`]);
+  });
+
+  it("ends a stream whose preview does not continue the received text", async () => {
+    const frames = [
+      `event: preview\ndata: {"turnId":"${turnId}","offset":0,"text":"Meeting"}\n\n`,
+      `event: preview\ndata: {"turnId":"${turnId}","offset":3,"text":"ting at"}\n\n`,
+      'event: end\ndata: {"reason":"finished"}\n\n',
+    ];
+    const fakeFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(frames.join(""), {
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        }),
+    );
+    const previews: string[] = [];
+    const reason = await createConversationClient(fakeFetch).stream(conversationId, {
+      signal: new AbortController().signal,
+      onPreview: (preview) => previews.push(preview.text),
+    });
+    expect(reason).toBe("closed");
+    expect(previews).toEqual(["Meeting"]);
+  });
+
   it("formats conversation labels and distinguishes completed, no-support, and incomplete answers", () => {
     expect(formatConversationLabel(sampleConversation)).toBe("2026-11-10 12:00:00 UTC");
     expect(formatConversationLabel({ ...sampleConversation, title: "Library meeting" })).toBe(

@@ -14,6 +14,7 @@ import {
 } from "../shared/conversations.ts";
 import type { AuthEnv } from "./auth.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
+import { answerEventStream } from "./conversation-stream.ts";
 import {
   researchDisclosureDecisionInputSchema,
   researchDisclosureDecisionSchema,
@@ -50,6 +51,24 @@ export function createConversationRoutes(
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);
     }
+  });
+  routes.get("/:id/stream", async (c) => {
+    if (!store || !answers) return c.json(unavailable(), 503);
+    const id = conversationIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) return c.json(invalid(), 400);
+    const owner = c.get("user").userId;
+    try {
+      if (!(await store.read(owner, id.data))) return c.json(notFound(), 404);
+    } catch (error) {
+      reportStorageFailure(c, error);
+      return c.json(unavailable(), 503);
+    }
+    c.header("Content-Type", "text/event-stream; charset=utf-8");
+    c.header("Cache-Control", "no-store");
+    c.header("X-Accel-Buffering", "no");
+    return c.body(
+      answerEventStream((signal) => answers.follow(owner, id.data, signal), c.req.raw.signal),
+    );
   });
   for (const decision of ["approve", "deny"] as const)
     routes.post(`/:id/research-requests/:requestId/${decision}`, async (c) => {

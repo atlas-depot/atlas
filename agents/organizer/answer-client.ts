@@ -7,6 +7,7 @@ import {
   readSearchEvidence,
   type AnswerEvidence,
   type AnswerObservation,
+  type AnswerPreview,
   type AnswerRuntime,
 } from "../../server/conversation-answer.ts";
 import {
@@ -76,6 +77,32 @@ export function createDurableEveAnswerer(
       }
     },
 
+    /**
+     * Relays one eve stream lease as a live preview. It reads from the first line so a late
+     * reader still sees earlier deltas, never reconnects, and ends when the lease, the session
+     * or the caller's signal ends. The relay itself stores nothing.
+     */
+    async *follow(
+      sessionId: string,
+      deliveries: AnswerDeliveries,
+      signal: AbortSignal,
+    ): AsyncIterable<AnswerPreview> {
+      const preview = createAnswerPreview(deliveries);
+      try {
+        const events = transport.reader.sessions
+          .attach(sessionIdSchema.parse(sessionId))
+          .stream({ startIndex: 0, reconnect: false, signal });
+        for await (const event of events) {
+          if (!preview.read(event)) continue;
+          yield preview.current();
+          if (preview.current().settled) return;
+        }
+      } catch {
+        if (signal.aborted) return;
+        throw new Error("Answer preview could not be read. Existing work was not cancelled.");
+      }
+    },
+
     async retire(sessionId: string): Promise<{ status: "ended" | "expired" }> {
       try {
         return await transport.retire(sessionId, "Atlas retired this answer");
@@ -83,6 +110,76 @@ export function createDurableEveAnswerer(
         throw new Error("Answer retirement is unconfirmed. Retry cleanup without a new run.");
       }
     },
+  };
+}
+
+const deltaSchema = z.object({
+  partId: z.string(),
+  kind: z.string().optional(),
+  delta: z.string(),
+});
+const completedTextSchema = z.object({
+  partId: z.string(),
+  kind: z.literal("text"),
+  value: z.string(),
+});
+
+/**
+ * Folds eve stream events into the text a later snapshot would checkpoint, plus the part
+ * still being written. Only the announcing delta of a part names its turn and kind, so later
+ * deltas are placed by part ID. Completed text replaces what streamed, as in observeAnswer.
+ */
+export function createAnswerPreview({ deliveryId, steerDeliveryIds }: AnswerDeliveries) {
+  const ids = [deliveryId, ...steerDeliveryIds];
+  const turnIds = new Set<string>();
+  const settled = new Set<string>();
+  const parts = new Map<string, { turnId: string; text: string; completed: boolean }>();
+  let finished = false;
+  let state: AnswerPreview = { text: "", settled: false };
+  const render = (): AnswerPreview => ({
+    text: [...parts.values()]
+      .filter((part) => turnIds.has(part.turnId) && (part.completed || part.text))
+      .map((part) => part.text)
+      .join("\n")
+      .slice(0, MAX_TEXT),
+    settled: finished || ids.every((id) => settled.has(id)),
+  });
+  return {
+    /** Returns whether the preview changed. */
+    read(event: SessionStreamEvent): boolean {
+      if (event.type === "delivery.consumed" && ids.includes(event.data.deliveryId))
+        turnIds.add(event.data.turnId);
+      else if (event.type === "delivery.settled" && ids.includes(event.data.deliveryId)) {
+        if (event.data.outcome !== "handled") finished = true;
+        settled.add(event.data.deliveryId);
+      } else if (event.type === "session.ended") finished = true;
+      else if (event.type === "content.delta") {
+        const delta = deltaSchema.safeParse(event.data);
+        if (!delta.success) return false;
+        const part = parts.get(delta.data.partId);
+        if (part && !part.completed) part.text += delta.data.delta;
+        else if (!part && delta.data.kind === "text" && event.scope?.turnId)
+          parts.set(delta.data.partId, {
+            turnId: event.scope.turnId,
+            text: delta.data.delta,
+            completed: false,
+          });
+      } else if (event.type === "content.completed" && event.scope?.turnId) {
+        const part = completedTextSchema.safeParse(event.data);
+        if (part.success)
+          parts.set(part.data.partId, {
+            turnId: event.scope.turnId,
+            text: part.data.value,
+            completed: true,
+          });
+        else parts.delete(event.data.partId);
+      } else return false;
+      const next = render();
+      if (next.text === state.text && next.settled === state.settled) return false;
+      state = next;
+      return true;
+    },
+    current: () => state,
   };
 }
 
