@@ -94,16 +94,22 @@ export const noteEditProposalSchema = z.strictObject({
 });
 export type NoteEditProposal = z.infer<typeof noteEditProposalSchema>;
 
-/** The outcome of a review, for the chat record only. It grants and proves nothing. */
+/**
+ * The outcome of a review, for the chat record only. It grants and proves nothing. `applied`
+ * means at least one change was accepted, `dismissed` that every change was rejected, and
+ * `pending` reopens a review whose accepted changes were all undone.
+ */
 export const noteEditReviewSchema = z
   .strictObject({
-    status: z.enum(["applied", "dismissed"]),
+    status: z.enum(["pending", "applied", "dismissed"]),
     accepted: reviewCount,
     rejected: reviewCount,
   })
   .refine(
     ({ status, accepted, rejected }) =>
-      accepted + rejected <= NOTE_EDIT_LIMITS.operations && (status === "applied") === accepted > 0,
+      accepted + rejected <= NOTE_EDIT_LIMITS.operations &&
+      (status === "applied") === accepted > 0 &&
+      (status !== "pending" || rejected === 0),
   );
 export type NoteEditReview = z.infer<typeof noteEditReviewSchema>;
 

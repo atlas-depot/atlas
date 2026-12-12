@@ -3,6 +3,7 @@ import {
   conversationHistorySchema,
   conversationIdSchema,
   conversationListSchema,
+  conversationMessageSchema,
   conversationOperationKeySchema,
   conversationPageSchema,
   conversationReadSchema,
@@ -26,6 +27,11 @@ import {
   researchDisclosureRequestsSchema,
   type ResearchDisclosureRequest,
 } from "../../shared/research";
+import {
+  noteEditReviewSchema,
+  type NoteEditReview,
+  type NoteSelection,
+} from "../../shared/note-edits";
 import { boundedFetch } from "../lib/http";
 import { NotesRequestError } from "./notes-store";
 
@@ -46,9 +52,24 @@ export interface ConversationClient {
   delete(id: string): Promise<void>;
   send(
     id: string,
-    input: { text: string; policy?: "queue" | "steer"; focusNoteId?: string },
+    input: {
+      text: string;
+      policy?: "queue" | "steer";
+      focusNoteId?: string;
+      /** Blocks of the focus note the user selected as the scope of a requested change. */
+      selection?: NoteSelection;
+    },
     key: string,
   ): Promise<ConversationSend>;
+  /**
+   * Records how the user's review of a proposal ended, for the chat record only. It never
+   * writes the note: accepted text is saved through the note API.
+   */
+  reviewNoteEdit?(
+    id: string,
+    messageId: string,
+    review: NoteEditReview,
+  ): Promise<AssistantConversationMessage>;
   regenerate(id: string, turnId: string, key: string): Promise<ConversationRead>;
   stop(id: string): Promise<ConversationRead>;
   resume(id: string): Promise<ConversationRead>;
@@ -191,6 +212,19 @@ export function createConversationClient(
         body: JSON.stringify(payload),
       });
       return conversationSendSchema.parse(await response.json());
+    },
+
+    async reviewNoteEdit(id, messageId, review) {
+      const conversation = conversationIdSchema.parse(id);
+      const message = conversationIdSchema.parse(messageId);
+      const response = await sendRequest(`/${conversation}/messages/${message}/note-edit`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(noteEditReviewSchema.parse(review)),
+      });
+      const parsed = conversationMessageSchema.parse(await response.json());
+      if (parsed.role !== "assistant") throw new Error("Unexpected review response.");
+      return parsed;
     },
 
     async regenerate(id, turnId, key) {
@@ -337,9 +371,13 @@ export function describeAssistantMessageState(
 ): AssistantAnswerPresentation {
   if (message.status === "completed") {
     return {
-      badge: message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
-        ? "Answer"
-        : "Supported answer",
+      // A reply that only proposes changes to a note makes no claim to support.
+      badge:
+        message.noteEdit && !message.claimCitations?.length
+          ? "Suggested changes"
+          : message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
+            ? "Answer"
+            : "Supported answer",
       warning: null,
       emptyFallback: null,
       isComplete: true,

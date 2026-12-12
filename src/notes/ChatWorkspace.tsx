@@ -49,7 +49,9 @@ import {
   type AssistantConversationMessage,
   type ConversationClient,
 } from "./conversation-store";
+import type { NoteEditProposal, NoteSelection } from "../../shared/note-edits";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { NoteEditStatus } from "./NoteEditStatus";
 import { ResearchRequests } from "./ResearchRequests";
 import { classifyFailure } from "./editor-state";
 import {
@@ -86,7 +88,19 @@ function mergeConversationMessages(
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
-type Ask = { text: string; focusNoteId: string | undefined };
+type Ask = {
+  text: string;
+  focusNoteId: string | undefined;
+  /** Blocks of the focus note the user selected as the scope of a requested change. */
+  selection?: NoteSelection;
+};
+
+/** A proposal carried by an answer of the open conversation, oldest first when listed. */
+export type ChatNoteEdit = {
+  conversationId: string;
+  messageId: string;
+  proposal: NoteEditProposal;
+};
 
 export function ChatWorkspace({
   client,
@@ -107,7 +121,16 @@ export function ChatWorkspace({
   focusNoteId,
   asks,
   onAskStarted,
+  noteEditReviews,
+  onNoteEditsChange,
+  onReviewNoteEdit,
 }: {
+  /** Review outcomes of this session, newer than the loaded history, by message. */
+  noteEditReviews?: Readonly<Record<string, NoteEditProposal>>;
+  /** Reports the proposals of the open conversation whenever they change. */
+  onNoteEditsChange?: (edits: ChatNoteEdit[]) => void;
+  /** The user asks to review a pending proposal in its note. */
+  onReviewNoteEdit?: (edit: ChatNoteEdit) => void;
   focusNoteId?: string;
   /** Questions asked from the note, oldest first. */
   asks: readonly Ask[];
@@ -302,11 +325,32 @@ export function ChatWorkspace({
     setActiveConversationId(id);
   }
 
+  // The note workspace shows a pending proposal inside its note; chat only reports them.
+  useEffect(() => {
+    if (!onNoteEditsChange) return;
+    onNoteEditsChange(
+      activeConversationId === null
+        ? []
+        : messages.flatMap((message) =>
+            message.role === "assistant" && message.noteEdit
+              ? [
+                  {
+                    conversationId: activeConversationId,
+                    messageId: message.id,
+                    proposal: message.noteEdit,
+                  },
+                ]
+              : [],
+          ),
+    );
+  }, [messages, activeConversationId, onNoteEditsChange]);
+
   const pendingSendKeyRef = useRef<{
     conversationId: string | null;
     text: string;
     policy: "queue" | "steer";
     focusNoteId: string | undefined;
+    selection: string;
     key: string;
   } | null>(null);
   const pendingCreateKeyRef = useRef<string | null>(null);
@@ -916,6 +960,8 @@ export function ChatWorkspace({
   async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
     const text = input?.text ?? unsentMessage;
     const noteId = input ? input.focusNoteId : focusNoteId;
+    const selection = noteId ? input?.selection : undefined;
+    const selectionKey = JSON.stringify(selection?.blockIds ?? null);
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
@@ -946,7 +992,8 @@ export function ChatWorkspace({
         existingSend.conversationId === targetId &&
         existingSend.text === text &&
         existingSend.policy === policy &&
-        existingSend.focusNoteId === noteId
+        existingSend.focusNoteId === noteId &&
+        existingSend.selection === selectionKey
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
@@ -954,12 +1001,18 @@ export function ChatWorkspace({
         text,
         policy,
         focusNoteId: noteId,
+        selection: selectionKey,
         key: sendKey,
       };
 
       const sent = await client.send(
         targetId,
-        { text, policy, ...(noteId ? { focusNoteId: noteId } : {}) },
+        {
+          text,
+          policy,
+          ...(noteId ? { focusNoteId: noteId } : {}),
+          ...(selection ? { selection } : {}),
+        },
         sendKey,
       );
       if (!isCurrentOpenRequest(watchId, targetId)) {
@@ -1691,6 +1744,27 @@ export function ChatWorkspace({
                                 )}
                               </ul>
                             ) : null}
+                            {message.status === "completed" && message.noteEdit ? (
+                              <NoteEditStatus
+                                proposal={noteEditReviews?.[message.id] ?? message.noteEdit}
+                                noteTitle={
+                                  notes.find(
+                                    (note) =>
+                                      note.id.toLowerCase() ===
+                                      message.noteEdit?.noteId.toLowerCase(),
+                                  )?.title ?? null
+                                }
+                                disabled={!enabled || !onReviewNoteEdit}
+                                onReview={() =>
+                                  message.noteEdit &&
+                                  onReviewNoteEdit?.({
+                                    conversationId: activeRead.conversation.id,
+                                    messageId: message.id,
+                                    proposal: message.noteEdit,
+                                  })
+                                }
+                              />
+                            ) : null}
                             {message.status === "completed" &&
                               message.citations.some(
                                 (citation) =>
@@ -1794,6 +1868,8 @@ export function ChatWorkspace({
               ref={composerRef}
               id={composerId}
               className="chat-composer-input"
+              // Note review shortcuts also work from here while a review is open.
+              data-review-shortcuts=""
               onDragOver={allowNoteCopy}
               rows={1}
               maxLength={100_000}

@@ -47,7 +47,14 @@ import { SignInLink } from "@/auth/SignInLink";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 import { markNoteSelection } from "./note-text-drag";
-import { ChatWorkspace } from "./ChatWorkspace";
+import { ChatWorkspace, type ChatNoteEdit } from "./ChatWorkspace";
+import type { NoteEditReviewRequest, PendingNoteEdits } from "./BlockNoteEditor";
+import { PendingReviewBar } from "./PendingReviewBar";
+import {
+  NOTE_EDIT_LIMITS,
+  type NoteEditProposal,
+  type NoteEditReview,
+} from "../../shared/note-edits";
 import type { ConversationClient } from "./conversation-store";
 import { NoteSearchWorkspace } from "./NoteSearchWorkspace";
 import type { NoteSearchClient } from "./note-search-store";
@@ -249,7 +256,22 @@ export function NotesWorkspace({
     setWasDesktop(desktop);
     if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
   }
-  const [asks, setAsks] = useState<{ text: string; focusNoteId: string | undefined }[]>([]);
+  const [asks, setAsks] = useState<
+    { text: string; focusNoteId: string | undefined; selection?: { blockIds: string[] } }[]
+  >([]);
+  /** Blocks the next Ask is limited to, chosen with "Ask Atlas to edit" in this editor. */
+  const [askSelection, setAskSelection] = useState<{ editor: number; blockIds: string[] } | null>(
+    null,
+  );
+  // Proposals of the open conversation, the one under review in the note, and what the user
+  // did with reviewed ones in this session.
+  const [chatNoteEdits, setChatNoteEdits] = useState<ChatNoteEdit[]>([]);
+  const [requestedReview, setRequestedReview] = useState<string | null>(null);
+  const [review, setReview] = useState<
+    (ChatNoteEdit & { editor: number; request: NoteEditReviewRequest }) | null
+  >(null);
+  const [pendingNoteEdits, setPendingNoteEdits] = useState<PendingNoteEdits | null>(null);
+  const [noteEditReviews, setNoteEditReviews] = useState<Record<string, NoteEditProposal>>({});
   const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const [navExpanded, setNavExpanded] = useState<boolean | null>(null);
   const navCollapsed = !(navExpanded ?? desktop);
@@ -346,6 +368,37 @@ export function NotesWorkspace({
     () => !editorValid || hasUnsavedChanges(draft, saved?.note ?? null),
     [draft, saved, editorValid],
   );
+  // The proposal to review in the open note: the one the user asked for in chat, else the
+  // newest for this note. Only a pending one enters the note; any other state stays in chat.
+  const reviewCandidate = useMemo(() => {
+    const openId = saved?.note.id.toLowerCase();
+    if (!openId) return null;
+    const forNote = chatNoteEdits.filter((edit) => edit.proposal.noteId.toLowerCase() === openId);
+    const chosen = forNote.find((edit) => edit.messageId === requestedReview) ?? forNote.at(-1);
+    return chosen && (noteEditReviews[chosen.messageId] ?? chosen.proposal).state === "pending"
+      ? chosen
+      : null;
+  }, [chatNoteEdits, noteEditReviews, requestedReview, saved?.note.id]);
+  if (
+    reviewCandidate &&
+    saved &&
+    (review?.messageId !== reviewCandidate.messageId || review.editor !== editorKey)
+  ) {
+    const { messageId, proposal } = reviewCandidate;
+    setReview({
+      ...reviewCandidate,
+      editor: editorKey,
+      request: {
+        key: messageId,
+        noteId: proposal.noteId,
+        operations: proposal.operations,
+        // Decided once, here. A note with unsaved edits or a newer saved revision is not the
+        // text Atlas read, so the proposal is shown as out of date and cannot be accepted.
+        moved: dirty || saved.etag !== proposal.baseVersion,
+      },
+    });
+  }
+  const reviewing = (pendingNoteEdits?.changes.length ?? 0) > 0;
   const valid = useMemo(() => {
     if (!editorValid || draft === null) return false;
     // A block document enters the draft only after blockNoteDocumentSchema accepted it: the
@@ -964,6 +1017,84 @@ export function NotesWorkspace({
     deleteOpen,
     save,
   ]);
+
+  const scopedBlocks = askSelection?.editor === editorKey ? askSelection.blockIds : null;
+  function askAtlasToEdit(blockIds: string[]) {
+    if (blockIds.length === 0) return;
+    setAskSelection({
+      editor: editorKey,
+      blockIds: blockIds.slice(0, NOTE_EDIT_LIMITS.selectionBlocks),
+    });
+    requestAnimationFrame(() => askInputRef.current?.focus());
+  }
+
+  /**
+   * Sends a question or a change request from the note. Atlas reads the saved note, so unsaved
+   * edits are saved first: a proposal written against older text would arrive out of date.
+   */
+  async function askFromNote(text: string) {
+    const selection = scopedBlocks ? { blockIds: scopedBlocks } : undefined;
+    setAskSelection(null);
+    const current = saved && dirty ? ((await save()) ?? saved) : saved;
+    setAsks((queued) => [
+      ...queued,
+      { text, focusNoteId: current?.note.id, ...(current && selection ? { selection } : {}) },
+    ]);
+    openChat();
+  }
+
+  /** From chat: show a pending proposal in its note, opening the note when needed. */
+  function reviewNoteEditInNote(edit: ChatNoteEdit) {
+    setRequestedReview(edit.messageId);
+    // The review bar lives beside the note, which a touch layout or fullscreen chat covers.
+    if (!desktop) setChatOpen(false);
+    else setChatPresentation("sidebar");
+    if (edit.proposal.noteId.toLowerCase() !== saved?.note.id.toLowerCase())
+      requestOpenLinkedNote(edit.proposal.noteId);
+    else requestAnimationFrame(() => pendingNoteEdits?.focusEditor());
+  }
+
+  // Tell chat what became of the proposal under review. This is bookkeeping for the chat
+  // record: the note itself is written only by the save path, under the note's If-Match.
+  const reviewReports = useRef<{ sent: Record<string, string>; queue: Promise<unknown> }>({
+    sent: {},
+    queue: Promise.resolve(),
+  });
+  useEffect(() => {
+    if (
+      !conversations?.reviewNoteEdit ||
+      !review ||
+      review.editor !== editorKey ||
+      pendingNoteEdits?.proposalKey !== review.messageId
+    )
+      return;
+    const { accepted, rejected, changes } = pendingNoteEdits;
+    const outcome: NoteEditReview =
+      accepted > 0
+        ? { status: "applied", accepted, rejected }
+        : changes.length === 0
+          ? { status: "dismissed", accepted: 0, rejected }
+          : { status: "pending", accepted: 0, rejected: 0 };
+    const key = JSON.stringify(outcome);
+    const reports = reviewReports.current;
+    const { conversationId, messageId, proposal } = review;
+    if (
+      (reports.sent[messageId] ??
+        JSON.stringify({ status: "pending", accepted: 0, rejected: 0 })) === key
+    )
+      return;
+    reports.sent[messageId] = key;
+    setNoteEditReviews((current) => ({
+      ...current,
+      [messageId]: { ...proposal, state: outcome.status, accepted, rejected: outcome.rejected },
+    }));
+    // In order: a later outcome must not be overtaken by an earlier one still in flight. The
+    // chat record is advisory, so a failed report is dropped: the note is unaffected and chat
+    // keeps showing what the user did in this session.
+    reports.queue = reports.queue
+      .then(() => conversations.reviewNoteEdit?.(conversationId, messageId, outcome))
+      .catch(() => undefined);
+  }, [conversations, review, editorKey, pendingNoteEdits]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2054,6 +2185,15 @@ export function NotesWorkspace({
                       onHistoryChange={setNoteHistory}
                       onValidityChange={setEditorValid}
                       onOpenNoteLink={requestOpenLinkedNote}
+                      noteId={saved?.note.id}
+                      proposal={review?.editor === editorKey ? review.request : undefined}
+                      onPendingEditsChange={setPendingNoteEdits}
+                      onAskAtlasToEdit={
+                        // Only blocks of a saved block document can be named to Atlas.
+                        saved && canShowChat && typeof draft.content !== "string"
+                          ? askAtlasToEdit
+                          : undefined
+                      }
                     />
                   </Suspense>
                   {!valid && (
@@ -2086,14 +2226,13 @@ export function NotesWorkspace({
                 </CardContent>
               </Card>
             )}
-            {(draft || saved) && canShowChat && !(chatOpen && !desktop) && (
+            {(draft || saved) && canShowChat && !(chatOpen && !desktop) && !reviewing && (
               <NoteAskBar
                 inputRef={askInputRef}
                 disabled={!requestsEnabled || writeBlocked}
-                onAsk={(text) => {
-                  setAsks((current) => [...current, { text, focusNoteId: saved?.note.id }]);
-                  openChat();
-                }}
+                selectionCount={scopedBlocks?.length ?? 0}
+                onClearSelection={() => setAskSelection(null)}
+                onAsk={(text) => void askFromNote(text)}
                 leading={
                   !desktop &&
                   search && (
@@ -2133,8 +2272,12 @@ export function NotesWorkspace({
             )}
           </div>
         </div>
+        {reviewing && pendingNoteEdits && <PendingReviewBar edits={pendingNoteEdits} />}
         {canShowChat && (
           <ChatWorkspace
+            noteEditReviews={noteEditReviews}
+            onNoteEditsChange={setChatNoteEdits}
+            onReviewNoteEdit={reviewNoteEditInNote}
             focusNoteId={saved?.note.id}
             asks={asks}
             onAskStarted={(ask) =>

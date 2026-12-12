@@ -123,7 +123,8 @@ describe("conversation HTTP boundary", () => {
     for (const body of [
       { status: "applied", accepted: 0, rejected: 1 },
       { status: "dismissed", accepted: 1, rejected: 0 },
-      { status: "pending", accepted: 0, rejected: 0 },
+      { status: "pending", accepted: 0, rejected: 1 },
+      { status: "stale", accepted: 0, rejected: 0 },
       { status: "applied", accepted: 1, rejected: 0, noteId: "other" },
     ])
       expect((await put(body)).status).toBe(400);
