@@ -79,14 +79,26 @@ export function NoteSearchWorkspace({
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [outcome, setOutcome] = useState<SearchOutcome | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  /** An instant outcome holds word matches only; its empty state is not an answer yet. */
+  const [outcomeMode, setOutcomeMode] = useState<"instant" | "full">("full");
+  /** A meaning-based search started by typing is scheduled or running for this query. */
+  const [pendingFullQuery, setPendingFullQuery] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    message: string;
+    query: string;
+    /** Started by typing, so word matches already shown for the query stay visible. */
+    background: boolean;
+  } | null>(null);
   const [resultTitles, setResultTitles] = useState<Record<string, string>>({});
   const requestIdRef = useRef(0);
   const inFlightIdRef = useRef(0);
   const enabledRef = useRef(enabled);
   const instantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastFullQueryRef = useRef<string | null>(null);
+  /** The trimmed query typing last scheduled searches for; null once they were cancelled. */
+  const targetQueryRef = useRef<string | null>("");
+  /** The query whose full result is on screen, so returning to it needs no new request. */
+  const fullOutcomeQueryRef = useRef<string | null>(null);
 
   function cancelScheduledSearches() {
     if (instantTimerRef.current) clearTimeout(instantTimerRef.current);
@@ -100,7 +112,10 @@ export function NoteSearchWorkspace({
     if (!enabled) {
       requestIdRef.current += 1;
       inFlightIdRef.current = 0;
-      void Promise.resolve().then(() => setSearching(false));
+      void Promise.resolve().then(() => {
+        setSearching(false);
+        setPendingFullQuery(null);
+      });
     }
   }, [enabled]);
 
@@ -126,8 +141,9 @@ export function NoteSearchWorkspace({
   }, [loadNoteSummary, notes, outcome]);
 
   /**
-   * The latest request wins. A background search (while typing) never replaces visible
-   * results with an error; only a search the user asked for reports failures.
+   * The latest request wins. A failed word-only search keeps the visible results, since the
+   * full search follows. A failed full search reports a retryable error; when typing started
+   * it, word matches already shown for the query stay visible below the error.
    */
   async function runSearch(
     rawQuery: string,
@@ -136,7 +152,6 @@ export function NoteSearchWorkspace({
   ) {
     const trimmed = rawQuery.trim();
     if (!enabledRef.current || trimmed.length === 0) return;
-    if (mode === "full") lastFullQueryRef.current = trimmed;
 
     const titles = Object.fromEntries(
       notes.map((note) => [note.id, note.title.trim() || "Untitled note"]),
@@ -145,7 +160,10 @@ export function NoteSearchWorkspace({
     inFlightIdRef.current = requestId;
     setSubmittedQuery(trimmed);
     setSearching(!background);
-    if (!background) setFailure(null);
+    if (!background) {
+      setFailure(null);
+      setPendingFullQuery(null);
+    }
 
     try {
       const response = await client.search(trimmed, undefined, mode);
@@ -154,8 +172,11 @@ export function NoteSearchWorkspace({
       }
       const result = describeSearchOutcome(trimmed, response);
       setOutcome(result);
+      setOutcomeMode(mode);
+      fullOutcomeQueryRef.current = mode === "full" ? trimmed : null;
       setResultTitles(titles);
       setFailure(null);
+      if (mode === "full") setPendingFullQuery(null);
 
       const knownNoteIds = new Set(notes.map((note) => note.id));
       const missingNoteIds = [
@@ -171,16 +192,14 @@ export function NoteSearchWorkspace({
       if (classifyFailure(error) === "unauthenticated") {
         setOutcome(null);
         setFailure(null);
+        setPendingFullQuery(null);
         setSearching(false);
         onUnauthenticated();
         return;
       }
-      if (background) {
-        // Let the next explicit search retry the meaning-based ranking.
-        if (mode === "full") lastFullQueryRef.current = null;
-        return;
-      }
-      setFailure(searchFailureMessage(error));
+      if (mode === "instant") return;
+      setPendingFullQuery(null);
+      setFailure({ message: searchFailureMessage(error), query: trimmed, background });
     } finally {
       if (inFlightIdRef.current === requestId) {
         inFlightIdRef.current = 0;
@@ -192,27 +211,36 @@ export function NoteSearchWorkspace({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     cancelScheduledSearches();
+    targetQueryRef.current = query.trim();
     void runSearch(query);
   }
 
   function handleQueryChange(value: string) {
     setQuery(value);
-    cancelScheduledSearches();
     const trimmed = value.trim();
-    if (!trimmed) {
+    // Surrounding whitespace does not change the search already scheduled or shown.
+    if (trimmed === targetQueryRef.current) return;
+    cancelScheduledSearches();
+    targetQueryRef.current = trimmed;
+    if (!trimmed || trimmed === fullOutcomeQueryRef.current) {
       requestIdRef.current += 1;
       inFlightIdRef.current = 0;
-      lastFullQueryRef.current = null;
       setSearching(false);
-      setOutcome(null);
+      setPendingFullQuery(null);
       setFailure(null);
+      // Returning to the query whose full result is still shown keeps that result.
+      if (!trimmed) {
+        fullOutcomeQueryRef.current = null;
+        setOutcome(null);
+      }
       return;
     }
+    setPendingFullQuery(trimmed);
     instantTimerRef.current = setTimeout(() => {
       void runSearch(trimmed, "instant", true);
     }, INSTANT_SEARCH_DELAY_MS);
     fullTimerRef.current = setTimeout(() => {
-      if (lastFullQueryRef.current !== trimmed) void runSearch(trimmed, "full", true);
+      void runSearch(trimmed, "full", true);
     }, FULL_SEARCH_DELAY_MS);
   }
 
@@ -227,6 +255,19 @@ export function NoteSearchWorkspace({
   const trimmedQuery = query.trim();
   const retryQuery = trimmedQuery.length > 0 ? trimmedQuery : submittedQuery;
   const isSearching = searching && enabled;
+  const keepsWordMatches =
+    failure?.background === true &&
+    outcome?.query === failure.query &&
+    outcome.candidates.length > 0;
+  const showOutcome = outcome !== null && (failure === null || keepsWordMatches);
+  // No word matched yet, but the meaning-based search for the same query has not answered.
+  const awaitingFullSearch =
+    enabled &&
+    failure === null &&
+    outcomeMode === "instant" &&
+    outcome?.query === trimmedQuery &&
+    outcome.candidates.length === 0 &&
+    pendingFullQuery === trimmedQuery;
 
   return (
     <section aria-label="Search notes" className="note-search-workspace">
@@ -253,16 +294,18 @@ export function NoteSearchWorkspace({
         </Button>
       </form>
 
-      {isSearching || (!failure && outcome && outcome.query !== trimmedQuery) ? (
+      {isSearching ||
+      awaitingFullSearch ||
+      (!failure && outcome && outcome.query !== trimmedQuery) ? (
         <p className="note-search-query-summary" aria-live="polite">
-          {isSearching ? "Searching…" : `Results for “${outcome?.query}”`}
+          {isSearching || awaitingFullSearch ? "Searching…" : `Results for “${outcome?.query}”`}
         </p>
       ) : null}
 
       {failure ? (
         <div className="note-search-feedback">
           <p role="alert" className="note-search-error">
-            {failure}
+            {failure.message}
           </p>
           {retryQuery ? (
             <Button
@@ -277,9 +320,9 @@ export function NoteSearchWorkspace({
         </div>
       ) : null}
 
-      {!failure && outcome ? (
+      {showOutcome ? (
         <div className="note-search-results" data-search-outcome={outcome.kind} aria-live="polite">
-          {outcome.coverageNotice ? (
+          {outcome.coverageNotice && !failure ? (
             <div className="note-search-feedback">
               <p role="note" className="note-search-notice">
                 {outcome.coverageNotice}
@@ -297,7 +340,7 @@ export function NoteSearchWorkspace({
             </div>
           ) : null}
 
-          {outcome.emptyMessage ? (
+          {outcome.emptyMessage && outcomeMode === "full" ? (
             <div className="note-search-feedback">
               <p role="note" className="note-search-empty">
                 {outcome.emptyMessage}
