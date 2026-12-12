@@ -13,6 +13,16 @@ export async function expectEditorContent(editor: Locator, expected: string | Re
   else await expect.poll(actual).toMatch(expected);
 }
 
+/**
+ * Put the caret after a block's last character. Block content is a flex row whose inline
+ * content is only as wide as its text, so click the empty space at the row's right edge.
+ */
+export async function clickBlockEnd(block: Locator) {
+  const box = await block.boundingBox();
+  if (!box) throw new Error("The block is not visible.");
+  await block.click({ position: { x: box.width - 2, y: box.height / 2 } });
+}
+
 /** Exact visible text plus the versioned JSON envelope, independent of generated block IDs. */
 export function paragraphDocument(text: string) {
   return expect.objectContaining({

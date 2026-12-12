@@ -1,4 +1,5 @@
 import {
+  clickBlockEnd,
   openNoteDeleteDialog,
   expectReadOnlyNoteActions,
   serveEmptyOrganizeWork,
@@ -380,9 +381,7 @@ test.describe("loading and selection", () => {
     expect(await page.evaluate("window.atlasInjected")).toBeUndefined();
     expect(saves).toEqual([]);
 
-    const heading = editor.getByRole("heading", { level: 2 });
-    const box = await heading.boundingBox();
-    await heading.click({ position: { x: (box?.width ?? 0) - 4, y: (box?.height ?? 0) / 2 } });
+    await clickBlockEnd(editor.locator('[data-content-type="heading"]'));
     await page.keyboard.type(" edited");
     await expect.poll(() => saves.length).toBe(1);
     const texts: string[] = [];

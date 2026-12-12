@@ -1,4 +1,9 @@
-import { openNoteDeleteDialog, expectEditorContent, paragraphDocument } from "./notes-editor.ts";
+import {
+  clickBlockEnd,
+  openNoteDeleteDialog,
+  expectEditorContent,
+  paragraphDocument,
+} from "./notes-editor.ts";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { noteListSchema, noteSchema } from "../shared/notes.ts";
@@ -393,9 +398,7 @@ test("a legacy Markdown note opens rich from the real API and stays a string unt
   });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const heading = editor.getByRole("heading", { name: "Evaluation set" });
-  const box = await heading.boundingBox();
-  await heading.click({ position: { x: (box?.width ?? 0) - 4, y: (box?.height ?? 0) / 2 } });
+  await clickBlockEnd(editor.locator('[data-content-type="heading"]').first());
   await page.keyboard.type(" v2");
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByRole("status")).toHaveText("Saved");
