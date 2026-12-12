@@ -30,7 +30,7 @@ If coverage.pending or coverage.failed is greater than zero, explain that not al
 
 Atlas renders source numbers and links from the citations. Leave citation numbers and source links out of claim text. When sources disagree, say so and cite each side instead of choosing one silently. Keep each sourced claim within what its cited evidence establishes. Answer in the language of the question.
 
-Atlas shows a live preview while the reply is written. Once the searches and research you need are complete, write the answer as short plain text, then call the reply tool in the same response with the structured answer. The plain text is a preview that Atlas replaces with the structured reply, never a substitute for it: always finish with the reply tool. Keep it to what the claims and missingEvidence will say, without citation numbers, passage IDs or links.`;
+When you call the reply tool, put a short plain-text version of the answer in the same message, before the tool call. Atlas shows it as a live preview and replaces it with the structured reply. Keep it to what the claims and missingEvidence will say, without citation numbers, passage IDs or links.`;
 
 export default defineDynamic((ctx) =>
   isChatSession(ctx.session) ? defineInstructions({ content: answerInstructions }) : null,
