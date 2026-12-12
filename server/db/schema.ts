@@ -128,23 +128,34 @@ export const noteCreateRequests = pgTable(
   (table) => [primaryKey({ columns: [table.ownerId, table.key] })],
 );
 
-/** Content-free rolling admission history, shared by all API processes. */
-export const noteSearchAdmissions = pgTable(
-  "note_search_admissions",
-  {
-    ownerId: text("owner_id").primaryKey(),
-    admittedAt: timestamp("admitted_at", { withTimezone: true, mode: "string" })
-      .array()
-      .notNull()
-      .default(sql`ARRAY[]::timestamptz[]`),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    index("note_search_admissions_expiry_idx").on(table.expiresAt),
-    check("note_search_admissions_bounded", sql`cardinality(${table.admittedAt}) <= 20`),
-  ],
+/** Content-free rolling admission history, shared by all API processes; one table per budget. */
+function searchAdmissionTable(name: string, limit: number) {
+  return pgTable(
+    name,
+    {
+      ownerId: text("owner_id").primaryKey(),
+      admittedAt: timestamp("admitted_at", { withTimezone: true, mode: "string" })
+        .array()
+        .notNull()
+        .default(sql`ARRAY[]::timestamptz[]`),
+      expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" })
+        .notNull()
+        .defaultNow(),
+    },
+    (table) => [
+      index(`${name}_expiry_idx`).on(table.expiresAt),
+      check(`${name}_bounded`, sql`cardinality(${table.admittedAt}) <= ${sql.raw(String(limit))}`),
+    ],
+  );
+}
+
+export type SearchAdmissionTable = ReturnType<typeof searchAdmissionTable>;
+/** Searches that call the embedding provider. */
+export const noteSearchAdmissions = searchAdmissionTable("note_search_admissions", 20);
+/** Word-only searches sent while the user types. */
+export const noteInstantSearchAdmissions = searchAdmissionTable(
+  "note_instant_search_admissions",
+  30,
 );
 
 export const organizeRuns = pgTable(

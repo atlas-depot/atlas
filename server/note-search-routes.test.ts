@@ -12,6 +12,7 @@ const request = (body: unknown) => ({
 function fixture(authenticated = true) {
   const embed = vi.fn().mockResolvedValue(vector);
   const admit = vi.fn<SearchAdmission>().mockResolvedValue({ allowed: true });
+  const admitInstant = vi.fn<SearchAdmission>().mockResolvedValue({ allowed: true });
   const candidates = vi.fn<NoteSearchService["candidates"]>().mockResolvedValue({
     passages: [],
     coverage: { ready: 0, pending: 1, failed: 0 },
@@ -20,8 +21,9 @@ function fixture(authenticated = true) {
     search: { candidates },
     embedSearch: embed,
     admitSearch: admit,
+    admitInstantSearch: admitInstant,
   });
-  return { app, embed, candidates, admit };
+  return { app, embed, candidates, admit, admitInstant };
 }
 
 describe("authenticated note search", () => {
@@ -75,8 +77,8 @@ describe("authenticated note search", () => {
     expect(admit).not.toHaveBeenCalled();
   });
 
-  it("searches while typing without the embedding provider or its admission budget", async () => {
-    const { app, embed, candidates, admit } = fixture();
+  it("searches while typing on its own budget, without the embedding provider", async () => {
+    const { app, embed, candidates, admit, admitInstant } = fixture();
     const response = await app.request(
       "/api/note-search",
       request({ query: "atl", mode: "instant" }),
@@ -90,6 +92,27 @@ describe("authenticated note search", () => {
     );
     expect(embed).not.toHaveBeenCalled();
     expect(admit).not.toHaveBeenCalled();
+    expect(admitInstant).toHaveBeenCalledExactlyOnceWith("verified-owner");
+  });
+
+  it("denies typing searches over their budget before storage and fails closed", async () => {
+    const { app, candidates, admitInstant } = fixture();
+    admitInstant.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 4 });
+    const limited = await app.request(
+      "/api/note-search",
+      request({ query: "atl", mode: "instant" }),
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("4");
+    expect(await limited.text()).toContain("RATE_LIMITED");
+    admitInstant.mockRejectedValueOnce(new Error("private admission detail"));
+    const unavailable = await app.request(
+      "/api/note-search",
+      request({ query: "atl", mode: "instant" }),
+    );
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).not.toContain("private admission detail");
+    expect(candidates).not.toHaveBeenCalled();
   });
 
   it("falls back to word matches when embedding fails and hides storage details", async () => {

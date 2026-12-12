@@ -41,8 +41,8 @@ Responses never include the owner ID or the internal revision. `origin` appears 
 
 ## Note search
 
-`POST /api/note-search` accepts `{ query, limit? }` for a verified user. After trimming, query
-must contain 1-500 characters; limit defaults to 5 and must be 1-10. The server derives note
+`POST /api/note-search` accepts `{ query, limit?, mode? }` for a verified user. After trimming,
+query must contain 1-500 characters; limit defaults to 5 and must be 1-10. The server derives note
 ownership from authentication and uses the same Qwen query encoding profile as the note index.
 Client-supplied owner, note, vector and model fields are rejected.
 
@@ -60,6 +60,11 @@ the preceding 60 seconds across API processes. Rejected requests return `429 RAT
 `Retry-After` and make no provider call. Provider failures consume admission. Missing or failed
 admission storage returns `503` rather than allowing an uncounted call. Expired owner counters
 are removed in bounded batches as subsequent requests arrive.
+
+`mode: "instant"` returns word matches only, with `semantic: "skipped"`, for search while typing.
+It never calls the embedding provider and uses a separate budget of 30 requests per user in the
+preceding 10 seconds, admitted the same way. The client keeps its last results when a typing
+search is rejected.
 
 ## Conversations
 
