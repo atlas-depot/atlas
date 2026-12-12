@@ -8,6 +8,8 @@ import type { OrganizeClient } from "./organize-store";
 
 const POLL_MS = 1_500;
 const SAVE_DELAY_MS = 650;
+/** Server failures in a row after which publishing a finished run stops and reports. */
+const PUBLISH_ATTEMPTS = 4;
 export const MAX_INSTRUCTION_LENGTH = 100_000;
 
 type Version = NoteEnhancements["versions"][number];
@@ -303,6 +305,7 @@ export function useEnhancedNote({
     setRuns((previous) => previous.filter((run) => run.runId !== runId));
   }, []);
 
+  const publishFailures = useRef(new Map<string, number>());
   const failRun = useCallback(
     (run: Generation, message: string) => {
       finishRun(run.runId);
@@ -326,7 +329,22 @@ export function useEnhancedNote({
           update({ phase: state.phase, stalled: state.stalled === true });
         } else if (state.status === "draft") {
           update({ phase: "publishing", stalled: false });
-          const published = await client.enhance(run.runId);
+          let published: NoteEnhancement;
+          try {
+            published = await client.enhance(run.runId);
+          } catch (cause) {
+            // A publish the server cannot complete would otherwise show "Finishing..." forever.
+            const failures = (publishFailures.current.get(run.runId) ?? 0) + 1;
+            publishFailures.current.set(run.runId, failures);
+            const exhausted =
+              cause instanceof NotesRequestError &&
+              cause.status >= 500 &&
+              failures >= PUBLISH_ATTEMPTS;
+            if (!exhausted) throw cause;
+            if (alive.current)
+              failRun(run, "Atlas could not enhance these notes. Your notes are unchanged.");
+            return;
+          }
           if (!alive.current) return;
           finishRun(run.runId);
           if (noteIdRef.current === published.noteId) {

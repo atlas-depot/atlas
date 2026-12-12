@@ -440,6 +440,29 @@ test("a failed generation says so and Try again publishes", async ({ page }) => 
   expect(state.enhanceCalls).toHaveLength(1);
 });
 
+test("a publish the server keeps failing stops with an error instead of retrying forever", async ({
+  page,
+}) => {
+  await serveEnhanced(page);
+  let attempts = 0;
+  await page.route("**/api/organize-runs/*/enhance", (route) => {
+    attempts++;
+    return route.fulfill(failure(503, "UNAVAILABLE"));
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  await expect(enhancedRegion(page).getByRole("alert")).toContainText(
+    "Atlas could not enhance these notes. Your notes are unchanged.",
+    { timeout: 15_000 },
+  );
+  const stopped = attempts;
+  expect(stopped).toBe(4);
+  // Two more poll intervals pass without another attempt.
+  await page.waitForTimeout(3_500);
+  expect(attempts).toBe(stopped);
+});
+
 test("a running generation reconnects after reload and Cancel never publishes", async ({
   page,
 }) => {

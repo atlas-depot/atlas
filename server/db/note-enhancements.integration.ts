@@ -244,6 +244,20 @@ it("edits only the current version under If-Match and records the hand edit", as
   expect(history.find((item) => item.version === 1)?.editedAt).toBe(saved.editedAt);
 });
 
+it("keeps Enhanced text that is valid JSON as text", async () => {
+  const f = await fixture();
+  const first = await f.enhance();
+  // A model once wrote its whole reply as JSON text; reading it back as an object broke publishing.
+  const content = '{"title":"Plan","markdown":"## Steps"}';
+  const edited = await f.request(`/notes/${f.noteId}/enhanced`, {
+    method: "PUT",
+    headers: { "If-Match": first.etag },
+    body: JSON.stringify({ content }),
+  });
+  expect(edited.status).toBe(200);
+  expect((await f.read()).body).toMatchObject({ current: { content } });
+});
+
 it(`keeps the last ${ENHANCEMENT_VERSION_LIMIT} versions and deletes them with the note`, async () => {
   const f = await fixture();
   for (let index = 0; index <= ENHANCEMENT_VERSION_LIMIT; index += 1) await f.enhance();
