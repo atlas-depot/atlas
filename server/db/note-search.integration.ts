@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import {
+  blockNoteDocumentSchema,
+  noteContentPlainText,
+  type NoteContent,
+} from "../../shared/document.ts";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_FINGERPRINT } from "../../shared/embedding.ts";
 import { projectNotePassages } from "../passages.ts";
 import * as projection from "../passages.ts";
@@ -68,7 +73,7 @@ it("searches only owned, current passages and removes edited or deleted evidence
   const own = await published(owner, "My private search evidence.");
   await published(foreign, "Another account's secret.");
   const search = createNoteSearchStore(database.db);
-  const first = await search.candidates(owner, vector());
+  const first = await search.candidates(owner, { query: "", vector: vector() });
   expect(first.passages.map((item) => item.text)).toEqual(["My private search evidence."]);
   expect(first.passages[0].source.noteId).toBe(own.note.id);
   expect(first.passages[0].score).toBeCloseTo(1);
@@ -82,14 +87,14 @@ it("searches only owned, current passages and removes edited or deleted evidence
       })
     ).status,
   ).toBe("saved");
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 0, pending: 1, failed: 0 },
   });
   expect(await createNoteStore(database.other).delete(owner, own.note.id, 2)).toEqual({
     status: "deleted",
   });
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 0, pending: 0, failed: 0 },
   });
@@ -112,12 +117,12 @@ it("rejects mismatched index profile and tampered source references", async () =
       },
     })
     .where(eq(notePassages.noteId, note.note.id));
-  expect((await search.candidates(owner, vector())).passages).toEqual([]);
+  expect((await search.candidates(owner, { query: "", vector: vector() })).passages).toEqual([]);
   await database.db
     .update(noteIndexes)
     .set({ fingerprint: "obsolete-profile" })
     .where(eq(noteIndexes.noteId, note.note.id));
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 0, pending: 1, failed: 0 },
   });
@@ -130,7 +135,9 @@ it("revalidates the live source even when a stored revision was not advanced", a
     .update(notes)
     .set({ content: "Changed without an index update." })
     .where(eq(notes.id, note.note.id));
-  expect(await createNoteSearchStore(database.db).candidates(owner, vector())).toEqual({
+  expect(
+    await createNoteSearchStore(database.db).candidates(owner, { query: "", vector: vector() }),
+  ).toEqual({
     passages: [],
     coverage: { ready: 1, pending: 0, failed: 0 },
   });
@@ -153,7 +160,11 @@ it("ranks bounded candidates and reports failed indexing separately", async () =
     .update(noteIndexIntents)
     .set({ failureCode: "provider_unavailable" })
     .where(eq(noteIndexIntents.noteId, failed.note.id));
-  const result = await createNoteSearchStore(database.db).candidates(owner, vector(), 1);
+  const result = await createNoteSearchStore(database.db).candidates(
+    owner,
+    { query: "", vector: vector() },
+    1,
+  );
   expect(result.passages.map((item) => item.text)).toEqual(["Closest evidence."]);
   expect(result.coverage).toEqual({ ready: 2, pending: 0, failed: 1 });
 });
@@ -161,12 +172,12 @@ it("ranks bounded candidates and reports failed indexing separately", async () =
 it("distinguishes a complete empty index from unfinished coverage", async () => {
   const owner = randomUUID();
   const search = createNoteSearchStore(database.db);
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 0, pending: 0, failed: 0 },
   });
   await published(owner, "");
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 1, pending: 0, failed: 0 },
   });
@@ -175,7 +186,7 @@ it("distinguishes a complete empty index from unfinished coverage", async () => 
     content: "A future passage.",
     createdAt: "2026-11-09T10:00:00.000Z",
   });
-  expect(await search.candidates(owner, vector())).toEqual({
+  expect(await search.candidates(owner, { query: "", vector: vector() })).toEqual({
     passages: [],
     coverage: { ready: 1, pending: 1, failed: 0 },
   });
@@ -200,7 +211,10 @@ it("counts current processing and failed revisions without counting another owne
     .update(noteIndexIntents)
     .set({ failureCode: "provider_unavailable" })
     .where(eq(noteIndexIntents.noteId, failed.note.id));
-  expect((await createNoteSearchStore(database.db).candidates(owner, vector())).coverage).toEqual({
+  expect(
+    (await createNoteSearchStore(database.db).candidates(owner, { query: "", vector: vector() }))
+      .coverage,
+  ).toEqual({
     ready: 1,
     pending: 1,
     failed: 1,
@@ -215,7 +229,11 @@ it("overfetches and skips invalid top passages while retaining a later safe cand
     .update(notePassages)
     .set({ text: "Tampered private text." })
     .where(eq(notePassages.noteId, invalid.note.id));
-  const result = await createNoteSearchStore(database.db).candidates(owner, vector(), 1);
+  const result = await createNoteSearchStore(database.db).candidates(
+    owner,
+    { query: "", vector: vector() },
+    1,
+  );
   expect(result.passages.map((item) => item.text)).toEqual(["Still safe to return."]);
   expect(result.passages[0].source.noteId).toBe(valid.note.id);
   expect(result.coverage).toEqual({ ready: 2, pending: 0, failed: 0 });
@@ -245,7 +263,10 @@ it.each(["edit", "delete"])(
       await writerGate;
     });
     await writerEntered;
-    const search = createNoteSearchStore(database.db).candidates(owner, vector());
+    const search = createNoteSearchStore(database.db).candidates(owner, {
+      query: "",
+      vector: vector(),
+    });
     try {
       const deadline = Date.now() + 5_000;
       let waiting = false;
@@ -282,7 +303,7 @@ it.each([
       fixtures.push({ id: note.note.id, texts });
     }
     const observed = observedSearch();
-    const result = await observed.search.candidates(owner, vector(), limit);
+    const result = await observed.search.candidates(owner, { query: "", vector: vector() }, limit);
     const expected = fixtures
       .sort((a, b) => a.id.localeCompare(b.id))
       .flatMap((note) => note.texts)
@@ -314,7 +335,7 @@ it("reuses source validation across rejected windows and still returns later ran
     })
     .where(eq(notePassages.noteId, valid.note.id));
   const observed = observedSearch();
-  const result = await observed.search.candidates(owner, vector(), 2);
+  const result = await observed.search.candidates(owner, { query: "", vector: vector() }, 2);
   expect(result.passages.map((passage) => passage.text)).toEqual(["Valid first.", "Valid second."]);
   expect(observed.project).toHaveBeenCalledTimes(2);
   expect(observed.queries.filter((query) => query.includes("for share"))).toHaveLength(2);
@@ -322,7 +343,190 @@ it("reuses source validation across rejected windows and still returns later ran
 
 it("does not load sources for an empty candidate set", async () => {
   const observed = observedSearch();
-  expect((await observed.search.candidates(randomUUID(), vector())).passages).toEqual([]);
+  expect(
+    (await observed.search.candidates(randomUUID(), { query: "", vector: vector() })).passages,
+  ).toEqual([]);
   expect(observed.project).not.toHaveBeenCalled();
   expect(observed.queries.filter((query) => query.includes("for share"))).toHaveLength(0);
+});
+
+it("limits a note-scoped search to that note and never widens it to another account", async () => {
+  const owner = randomUUID();
+  const open = await published(owner, "Onat prepares the deck.");
+  await published(owner, "Talha prepares the deck.");
+  const foreign = await published(randomUUID(), "Another account's deck owner.");
+  const search = createNoteSearchStore(database.db);
+  for (const input of [
+    { query: "deck", vector: vector() },
+    { query: "deck", vector: null },
+    { query: "", vector: vector() },
+  ]) {
+    const scoped = await search.candidates(owner, input, 5, open.note.id);
+    expect(scoped.passages.map((item) => item.text)).toEqual(["Onat prepares the deck."]);
+    expect(scoped.coverage.ready).toBe(1);
+    const other = await search.candidates(owner, input, 5, foreign.note.id);
+    expect(other.passages).toEqual([]);
+    expect(other.coverage.ready).toBe(0);
+  }
+});
+
+it("finds owned notes by word prefix before and after edits, without an index", async () => {
+  const owner = randomUUID();
+  const notesStore = createNoteStore(database.db);
+  const created = await notesStore.create(owner, {
+    title: "Launch plan",
+    content: "First line.\n\nThe Atlas demo is on Friday.",
+    createdAt: "2026-12-10T10:00:00.000Z",
+  });
+  await notesStore.create(randomUUID(), {
+    title: "Atlas secret",
+    content: "Another account's Atlas note.",
+    createdAt: "2026-12-10T10:00:00.000Z",
+  });
+  const search = createNoteSearchStore(database.db);
+
+  const typed = await search.candidates(owner, { query: "atl", vector: null });
+  expect(typed.passages).toEqual([
+    expect.objectContaining({
+      text: "The Atlas demo is on Friday.",
+      score: null,
+      match: "lexical",
+      source: expect.objectContaining({ noteId: created.note.id }),
+    }),
+  ]);
+  expect(typed.coverage).toEqual({ ready: 0, pending: 1, failed: 0 });
+
+  expect(
+    (
+      await notesStore.update(owner, created.note.id, 1, {
+        title: "Launch plan",
+        content: "Moved to Monday.",
+      })
+    ).status,
+  ).toBe("saved");
+  expect((await search.candidates(owner, { query: "atlas", vector: null })).passages).toEqual([]);
+  expect(
+    (await search.candidates(owner, { query: "monday", vector: null })).passages.map(
+      (item) => item.source.version,
+    ),
+  ).toEqual([JSON.stringify(`${created.note.id}:2`)]);
+  // A title-only match points at the note's first passage.
+  expect(
+    (await search.candidates(owner, { query: "launch", vector: null })).passages.map(
+      (item) => item.text,
+    ),
+  ).toEqual(["Moved to Monday."]);
+});
+
+it("fuses a passage found by both rankings into one result", async () => {
+  const owner = randomUUID();
+  await published(owner, "Quarterly budget review.");
+  const result = await createNoteSearchStore(database.db).candidates(owner, {
+    query: "budget",
+    vector: vector(),
+  });
+  expect(result.passages).toEqual([
+    expect.objectContaining({ text: "Quarterly budget review.", match: "both" }),
+  ]);
+  expect(result.passages[0].score).toBeCloseTo(1);
+});
+
+it("requires every query word so question filler does not match unrelated notes", async () => {
+  const owner = randomUUID();
+  await createNoteStore(database.db).create(owner, {
+    title: "Garden",
+    content: "Tomatoes grow in the sun.",
+    createdAt: "2026-12-10T10:00:00.000Z",
+  });
+  const search = createNoteSearchStore(database.db);
+  expect(
+    (await search.candidates(owner, { query: "Do koalas sleep in trees?", vector: null })).passages,
+  ).toEqual([]);
+  expect(
+    (await search.candidates(owner, { query: "tomatoes su", vector: null })).passages,
+  ).toHaveLength(1);
+});
+
+it("derives the same plain text in Postgres as noteContentPlainText", async () => {
+  const text = (value: string, styles = {}) => ({ type: "text", text: value, styles });
+  const documents = [
+    "# Markdown\n\n**At**las stays one word.",
+    {
+      format: "blocknote",
+      schemaVersion: 1,
+      blocks: [
+        {
+          id: "split",
+          type: "paragraph",
+          props: {},
+          content: [text("At"), text("las", { bold: true }), text(" demo 😀")],
+          children: [
+            {
+              id: "child",
+              type: "checkListItem",
+              props: { checked: false },
+              content: [
+                text("See "),
+                { type: "link", href: "https://example.test/plan", content: [text("plan")] },
+              ],
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "table",
+          type: "table",
+          props: {},
+          content: {
+            type: "tableContent",
+            columnWidths: [null, null],
+            rows: [
+              {
+                cells: [
+                  [text("Com"), text("pact", { italic: true })],
+                  { type: "tableCell", props: {}, content: [text("Structured")] },
+                ],
+              },
+            ],
+          },
+          children: [],
+        },
+      ],
+    },
+  ] as NoteContent[];
+  for (const content of documents) {
+    const result = await database.db.execute<{ text: string }>(
+      sql`SELECT note_search_text(${JSON.stringify(content)}::jsonb) AS text`,
+    );
+    expect(result.rows[0].text).toBe(noteContentPlainText(content));
+  }
+});
+
+it("matches a word split across styled spans", async () => {
+  const owner = randomUUID();
+  await createNoteStore(database.db).create(owner, {
+    title: "Styled",
+    content: blockNoteDocumentSchema.parse({
+      format: "blocknote",
+      schemaVersion: 1,
+      blocks: [
+        {
+          id: "styled",
+          type: "paragraph",
+          props: {},
+          content: [
+            { type: "text", text: "At", styles: {} },
+            { type: "text", text: "las launch", styles: { bold: true } },
+          ],
+          children: [],
+        },
+      ],
+    }),
+    createdAt: "2026-12-10T10:00:00.000Z",
+  });
+  const result = await createNoteSearchStore(database.db).candidates(owner, {
+    query: "atlas",
+    vector: null,
+  });
+  expect(result.passages.map((item) => item.match)).toEqual(["lexical"]);
 });

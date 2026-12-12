@@ -38,10 +38,15 @@ describe("authenticated note search", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toEqual({
       candidates: [],
+      semantic: "included",
       coverage: { ready: 0, pending: 1, failed: 0 },
     });
     expect(embed).toHaveBeenCalledExactlyOnceWith("Where is the meeting?");
-    expect(candidates).toHaveBeenCalledExactlyOnceWith("verified-owner", vector, 3);
+    expect(candidates).toHaveBeenCalledExactlyOnceWith(
+      "verified-owner",
+      { query: "Where is the meeting?", vector },
+      3,
+    );
     expect(admit).toHaveBeenCalledExactlyOnceWith("verified-owner");
   });
 
@@ -70,12 +75,32 @@ describe("authenticated note search", () => {
     expect(admit).not.toHaveBeenCalled();
   });
 
-  it("distinguishes sanitized embedding and storage failures", async () => {
+  it("searches while typing without the embedding provider or its admission budget", async () => {
+    const { app, embed, candidates, admit } = fixture();
+    const response = await app.request(
+      "/api/note-search",
+      request({ query: "atl", mode: "instant" }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ semantic: "skipped" });
+    expect(candidates).toHaveBeenCalledExactlyOnceWith(
+      "verified-owner",
+      { query: "atl", vector: null },
+      5,
+    );
+    expect(embed).not.toHaveBeenCalled();
+    expect(admit).not.toHaveBeenCalled();
+  });
+
+  it("falls back to word matches when embedding fails and hides storage details", async () => {
     const { app, embed, candidates } = fixture();
     embed.mockRejectedValueOnce(new Error("private provider detail"));
     const provider = await app.request("/api/note-search", request({ query: "x" }));
-    expect(provider.status).toBe(503);
-    expect(await provider.text()).toContain("Search embedding is unavailable.");
+    expect(provider.status).toBe(200);
+    const body = await provider.text();
+    expect(body).toContain('"semantic":"unavailable"');
+    expect(body).not.toContain("private provider detail");
+    expect(candidates).toHaveBeenLastCalledWith("verified-owner", { query: "x", vector: null }, 5);
     candidates.mockRejectedValueOnce(new Error("private storage detail"));
     const storage = await app.request("/api/note-search", request({ query: "x" }));
     expect(storage.status).toBe(503);
@@ -107,7 +132,7 @@ describe("authenticated note search", () => {
     embed.mockRejectedValueOnce(new Error("provider failed"));
     admit.mockResolvedValueOnce({ allowed: true });
     admit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 60 });
-    expect((await app.request("/api/note-search", request({ query: "x" }))).status).toBe(503);
+    expect((await app.request("/api/note-search", request({ query: "x" }))).status).toBe(200);
     expect((await app.request("/api/note-search", request({ query: "x" }))).status).toBe(429);
     expect(admit).toHaveBeenCalledTimes(2);
     expect(embed).toHaveBeenCalledTimes(1);

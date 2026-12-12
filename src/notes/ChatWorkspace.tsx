@@ -85,6 +85,8 @@ function mergeConversationMessages(
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
+type Ask = { text: string; focusNoteId: string | undefined };
+
 export function ChatWorkspace({
   client,
   cacheResetToken,
@@ -101,12 +103,14 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
+  focusNoteId,
   asks,
   onAskStarted,
 }: {
+  focusNoteId?: string;
   /** Questions asked from the note, oldest first. */
-  asks: readonly { text: string }[];
-  onAskStarted: (ask: { text: string }) => void;
+  asks: readonly Ask[];
+  onAskStarted: (ask: Ask) => void;
   client: ConversationClient;
   cacheResetToken: number;
   notes: NoteSummary[];
@@ -202,10 +206,10 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
-  const startedAsk = useRef<{ text: string } | undefined>(undefined);
+  const startedAsk = useRef<Ask | undefined>(undefined);
   /** Counts the times the open conversation was left, so a queued Ask can tell it was asked elsewhere. */
   const conversationLeftRef = useRef(0);
-  const askOriginRef = useRef(new WeakMap<{ text: string }, number>());
+  const askOriginRef = useRef(new WeakMap<Ask, number>());
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -292,6 +296,7 @@ export function ChatWorkspace({
     conversationId: string | null;
     text: string;
     policy: "queue" | "steer";
+    focusNoteId: string | undefined;
     key: string;
   } | null>(null);
   const pendingCreateKeyRef = useRef<string | null>(null);
@@ -819,15 +824,17 @@ export function ChatWorkspace({
       offerAskAsDraft(ask);
       return;
     }
-    void submitMessage("queue", ask.text);
+    void submitMessage("queue", ask);
   });
 
   /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
-  function offerAskAsDraft(ask: { text: string }) {
+  function offerAskAsDraft(ask: Ask) {
     setUnsentMessage(ask.text);
   }
 
-  async function submitMessage(policy: "queue" | "steer" = "queue", text = unsentMessage) {
+  async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
+    const text = input?.text ?? unsentMessage;
+    const noteId = input ? input.focusNoteId : focusNoteId;
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
@@ -857,17 +864,23 @@ export function ChatWorkspace({
         existingSend &&
         existingSend.conversationId === targetId &&
         existingSend.text === text &&
-        existingSend.policy === policy
+        existingSend.policy === policy &&
+        existingSend.focusNoteId === noteId
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
         conversationId: targetId,
         text,
         policy,
+        focusNoteId: noteId,
         key: sendKey,
       };
 
-      const sent = await client.send(targetId, { text, policy }, sendKey);
+      const sent = await client.send(
+        targetId,
+        { text, policy, ...(noteId ? { focusNoteId: noteId } : {}) },
+        sendKey,
+      );
       if (!isCurrentOpenRequest(watchId, targetId)) {
         return;
       }
