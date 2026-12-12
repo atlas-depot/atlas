@@ -40,8 +40,8 @@ function comparable(value: unknown): unknown {
   );
 }
 
-/** Generated text may change Markdown spelling, but not its supported content.
- * Legacy notes use the separate, stricter source-preservation path.
+/** Generated text may change Markdown spelling, but not its supported content. Only then does
+ * a draft convert to blocks on open; otherwise it keeps its string until edited, like a note.
  */
 export function canImportGeneratedMarkdown(source: string, roundtrip: string): boolean {
   try {

@@ -1,7 +1,4 @@
 /* The editor shares the page surface; menus retain their own floating layer. */
-.note-detail[data-editor-mode="rich"] {
-  grid-template-columns: minmax(0, 1fr);
-}
 .rich-note-editor {
   min-width: 0;
   overflow-wrap: anywhere;
