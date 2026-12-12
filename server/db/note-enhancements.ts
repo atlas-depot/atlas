@@ -27,12 +27,18 @@ export const enhancementTag = (row: Pick<Row, "noteId" | "version" | "revision">
 const words = (text: string) => text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * The organizer proposes a title and often repeats it as the first heading. The note already
- * shows its title, so a leading heading with the same words is dropped.
+ * The organizer proposes a title and often repeats it, or the note's title, as the first
+ * heading. Enhanced is shown under the note's own title, so a leading heading with the same
+ * words as either is dropped.
  */
-export function withoutRepeatedTitle(markdown: string, title: string): string {
+export function withoutRepeatedTitle(
+  markdown: string,
+  titles: readonly (string | undefined)[],
+): string {
   const match = /^\s*#{1,2}[ \t]+([^\n]*)\n?/.exec(markdown);
-  if (!match || words(match[1]!) !== words(title)) return markdown;
+  if (!match) return markdown;
+  const heading = words(match[1]!);
+  if (!titles.some((title) => title !== undefined && words(title) === heading)) return markdown;
   const rest = markdown.slice(match[0].length).replace(/^\s*\n/, "");
   return rest.trim() ? rest : markdown;
 }
@@ -129,7 +135,7 @@ export function createNoteEnhancementStore(db: Database) {
             noteId: note.id,
             version,
             runId: id,
-            content: withoutRepeatedTitle(result.markdown, result.title ?? note.title),
+            content: withoutRepeatedTitle(result.markdown, [note.title, result.title]),
             basedOnRevision: run.sourceRevision,
             sources: result.sources,
             generation: result.generation,

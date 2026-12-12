@@ -71,7 +71,8 @@ async function fixture() {
       return {
         status: "draft",
         draft: {
-          title: "Weekly sync",
+          // The organizer proposes its own title but opens with the note's title.
+          title: "Search rollout",
           markdown: `# Weekly sync\n\n- Version ${generated}: ship search, then titles.`,
           sources: [],
         },
@@ -137,7 +138,7 @@ it("publishes a run as the note's Enhanced layer without touching the note, once
     basedOnRevision: 1,
     stale: false,
     editedAt: null,
-    // The repeated title heading is dropped; the note already shows its title.
+    // The heading repeating the note's title is dropped; Enhanced is shown under that title.
     content: "- Version 1: ship search, then titles.",
   });
   expect(await f.enhance(runId)).toEqual(first);
@@ -306,8 +307,10 @@ it("does not publish a request run, which has no note to enhance", async () => {
   expect((await f.request(`/organize-runs/${runId}/enhance`, { method: "POST" })).status).toBe(409);
 });
 
-it("drops only a leading heading that repeats the title", () => {
-  expect(withoutRepeatedTitle("## weekly  SYNC\n\nBody", "Weekly sync")).toBe("Body");
-  expect(withoutRepeatedTitle("# Other\n\nBody", "Weekly sync")).toBe("# Other\n\nBody");
-  expect(withoutRepeatedTitle("# Weekly sync", "Weekly sync")).toBe("# Weekly sync");
+it("drops only a leading heading that repeats the note's or the proposed title", () => {
+  const titles = ["Weekly sync", "Search rollout"];
+  expect(withoutRepeatedTitle("## weekly  SYNC\n\nBody", titles)).toBe("Body");
+  expect(withoutRepeatedTitle("# Search rollout\n\nBody", titles)).toBe("Body");
+  expect(withoutRepeatedTitle("# Other\n\nBody", titles)).toBe("# Other\n\nBody");
+  expect(withoutRepeatedTitle("# Weekly sync", titles)).toBe("# Weekly sync");
 });

@@ -237,4 +237,4 @@ Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-n
 | `GET /api/notes/:id/enhanced/versions/:version` | `200` one retained version; `?include=original` adds the run's input snapshot |
 | `PUT /api/notes/:id/enhanced`, `{ content }` plus `If-Match` | `200` the edited current version with `editedAt` set. `412` when the ETag is not the current version's |
 
-A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading heading that repeats the proposed title. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.
+A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading heading that repeats the note's title or the proposed title, since Enhanced is shown under the note's title. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.
