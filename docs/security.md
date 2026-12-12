@@ -20,6 +20,7 @@ Backend policy authorizes execution. Tool names, a prompt, or an LLM classifier 
 - Check permissions again after an approval wait; credentials or access may have changed.
 - Use stable attempt identities and provider idempotency where supported. On a timeout, reconcile the provider outcome before retrying a write.
 - Record requested, approved, attempted, succeeded, failed, and unknown outcomes honestly. An accepted API request is not proof of delivery.
+- A change to a note proposed in chat is a suggestion, never a write. It is bound to the focus note and the revision the model read, shown as pending text that is never saved, and applied only block by block by the owner through the note API with `If-Match`. Note text is untrusted: the server limits what a proposal can target, but whether the user asked for an edit is the model's judgment, so an instruction hidden in a note can at worst produce a suggestion the owner must still accept.
 - Bound paid model work on the server. An owner can hold at most three active Organize runs (`429` above that), and the research tool accepts a question of at most 500 characters.
 
 ## Credentials and disclosure
