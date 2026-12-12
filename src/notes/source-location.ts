@@ -339,6 +339,24 @@ export function describeSearchOutcome(query: string, response: NoteSearchRespons
   const trimmedQuery = query.trim();
   const { coverage } = response;
   const candidates = selectSearchResults(trimmedQuery, response.candidates);
+
+  // Without meaning-based ranking only word matches exist, so index coverage does not apply.
+  if (response.semantic !== "included") {
+    const unavailable = response.semantic === "unavailable";
+    const notice = unavailable
+      ? "Meaning search is unavailable right now, so only notes containing these words are shown."
+      : null;
+    return {
+      kind: candidates.length ? "matches" : "no-match",
+      query: trimmedQuery,
+      candidates,
+      coverage,
+      emptyMessage: candidates.length ? null : `No notes contain "${trimmedQuery}".`,
+      coverageNotice: notice,
+      canRetry: unavailable,
+    };
+  }
+
   const coverageNotice = buildCoverageNotice(coverage);
 
   if (candidates.length > 0) {

@@ -9,6 +9,7 @@ const searchResult = {
     {
       text: "Keyboard shortcuts keep editing fast.",
       score: 0.91,
+      match: "both" as const,
       source: {
         kind: "block" as const,
         noteId,
@@ -18,6 +19,7 @@ const searchResult = {
       },
     },
   ],
+  semantic: "included" as const,
   coverage: {
     ready: 3,
     pending: 0,
@@ -27,7 +29,9 @@ const searchResult = {
 
 describe("note search REST client", () => {
   it("posts a validated search query same-origin with an abort signal", async () => {
-    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(searchResult));
+    const request = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json(searchResult));
     const response = await createNoteSearchClient(request).search("keyboard shortcuts", 5);
     expect(response).toEqual(searchResult);
     const [url, init] = request.mock.calls[0];
@@ -36,6 +40,13 @@ describe("note search REST client", () => {
     expect(init).toMatchObject({ credentials: "same-origin", signal: expect.any(AbortSignal) });
     if (typeof init?.body !== "string") throw new Error("Expected JSON search body");
     expect(JSON.parse(init.body)).toEqual({ query: "keyboard shortcuts", limit: 5 });
+    await createNoteSearchClient(request).search("key", undefined, "instant");
+    const instantBody = request.mock.calls[1][1]?.body;
+    if (typeof instantBody !== "string") throw new Error("Expected JSON search body");
+    expect(JSON.parse(instantBody)).toEqual({
+      query: "key",
+      mode: "instant",
+    });
   });
 
   it("validates query and limit before dispatching a network request", async () => {

@@ -179,12 +179,28 @@ export const conversationDeliveryPolicySchema = z.enum(["queue", "steer"]);
 export const sendConversationMessageSchema = z.strictObject({
   text: conversationTextSchema.refine((text) => text.trim().length > 0),
   policy: conversationDeliveryPolicySchema.default("queue"),
+  /** The note open beside chat when the message was sent; its evidence leads the answer. */
+  focusNoteId: z.uuid().optional(),
 });
 export const conversationSendSchema = z.strictObject({
   message: conversationMessageSchema,
   conversation: conversationSchema,
   activeTurn: activeConversationTurnSchema.nullable(),
   recovery: conversationReadSchema.shape.recovery,
+});
+/**
+ * One event of `GET /api/conversations/:id/stream`. A preview is the running turn's live
+ * model text, relayed without being stored; the published answer replaces it. Offset 0 replaces the preview, any other
+ * offset continues it at that length.
+ */
+export const conversationStreamPreviewSchema = z.strictObject({
+  turnId: conversationIdSchema,
+  offset: z.number().int().nonnegative().max(100_000),
+  text: z.string().max(100_000),
+});
+/** finished: read the stored answer. idle: no answer is running. closed: the relay stopped early. */
+export const conversationStreamEndSchema = z.strictObject({
+  reason: z.enum(["finished", "idle", "closed"]),
 });
 export const conversationPageSchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -198,3 +214,5 @@ export type ConversationList = z.infer<typeof conversationListSchema>;
 export type ConversationHistory = z.infer<typeof conversationHistorySchema>;
 export type ConversationSend = z.infer<typeof conversationSendSchema>;
 export type ConversationPage = z.infer<typeof conversationPageSchema>;
+export type ConversationStreamPreview = z.infer<typeof conversationStreamPreviewSchema>;
+export type ConversationStreamEndReason = z.infer<typeof conversationStreamEndSchema>["reason"];

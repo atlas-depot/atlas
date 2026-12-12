@@ -77,11 +77,14 @@ const placeCue =
 const voltageQuestion = /\b(?:(?:what|which)\b.*\bvoltage|kac volt|gerilimi (?:ne|kac))\b/;
 const voltageAmount = /\b\d+(?:[.,]\d+)?\s*(?:mv|kv|v|volts?)\b/;
 
-/** Screen ranked passages for note search display. Keep the retrieval order for those shown. */
-export function selectSearchResults<T extends { score: number; text: string }>(
-  query: string,
-  candidates: readonly T[],
-): T[] {
+/**
+ * Screen ranked passages for note search display. Keep the retrieval order for those shown.
+ * A passage that contains a query term is always shown; the similarity floor and the
+ * evidence heuristics below only screen passages found by meaning alone.
+ */
+export function selectSearchResults<
+  T extends { score: number | null; text: string; match: "lexical" | "semantic" | "both" },
+>(query: string, candidates: readonly T[]): T[] {
   const normalizedQuery = normalize(query);
   const requestedDays = weekdays.filter((day) => day.test(normalizedQuery));
   const asksDate = dateQuestion.test(normalizedQuery);
@@ -99,7 +102,10 @@ export function selectSearchResults<T extends { score: number; text: string }>(
       : null;
 
   if (!asksDate && !requestedDays.length && !evidencePatterns.length) {
-    return candidates.filter(({ score }) => score >= minimumSearchDisplaySimilarity);
+    return candidates.filter(
+      ({ score, match }) =>
+        match !== "semantic" || (score !== null && score >= minimumSearchDisplaySimilarity),
+    );
   }
 
   const topicText = [
@@ -114,8 +120,9 @@ export function selectSearchResults<T extends { score: number; text: string }>(
     (term) => !genericQuestionTerms.has(term),
   );
 
-  return candidates.filter(({ score, text }, index) => {
-    if (score < minimumSearchDisplaySimilarity) return false;
+  return candidates.filter(({ score, text, match }, index) => {
+    if (match !== "semantic") return true;
+    if (score === null || score < minimumSearchDisplaySimilarity) return false;
     const passage = normalize(text);
     if (
       asksDate &&

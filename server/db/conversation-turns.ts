@@ -54,6 +54,7 @@ type Database = ReturnType<typeof openDatabase>["db"];
 const inputSchema = z.strictObject({
   text: conversationTextSchema.refine((text) => text.trim().length > 0),
   policy: z.enum(["queue", "steer"]).default("queue"),
+  focusNoteId: z.uuid().optional(),
 });
 /** One owner may hold this many running answers across all conversations. */
 export const MAX_RUNNING_TURNS_PER_OWNER = 3;
@@ -257,7 +258,12 @@ export function createConversationTurns(db: Database) {
     ) {
       const input = inputSchema.parse(value);
       const operation = conversationIdSchema.parse(operationId);
-      const payloadHash = conversationPayloadHash([input.text, input.policy]);
+      // Focus joins the hash only when sent, so replays of earlier messages keep their hash.
+      const payloadHash = conversationPayloadHash(
+        input.focusNoteId === undefined
+          ? [input.text, input.policy]
+          : [input.text, input.policy, input.focusNoteId],
+      );
       await expireConversationAdmissions(db);
       return db.transaction(async (tx) => {
         const parent = await lockOwnedConversation(tx, owner, conversationId);
@@ -293,6 +299,13 @@ export function createConversationTurns(db: Database) {
         const joined = running ? await turnInputs(tx, running.id) : [];
         // Refuse rather than quietly queue a steer the running attempt cannot take.
         if (joined.length >= MAX_TURN_INPUTS) return { status: "policy_unsupported" as const };
+        // A note the owner cannot read is dropped, not refused: sending must not reveal it.
+        const [focus] = input.focusNoteId
+          ? await tx
+              .select({ id: notes.id })
+              .from(notes)
+              .where(and(eq(notes.id, input.focusNoteId), eq(notes.ownerId, parent.ownerId)))
+          : [];
         const admission = await admitConversationInput(tx, owner);
         if (!admission.allowed)
           return {
@@ -309,6 +322,7 @@ export function createConversationTurns(db: Database) {
             role: "user",
             deliveryPolicy: input.policy,
             text: input.text,
+            focusNoteId: focus?.id ?? null,
           })
           .returning();
         await tx
@@ -419,6 +433,7 @@ export function createConversationTurns(db: Database) {
           .select({
             id: conversationMessages.id,
             text: conversationMessages.text,
+            focusNoteId: conversationMessages.focusNoteId,
             steer: conversationTurnInputs.steer,
             deliveryId: conversationTurnInputs.deliveryId,
           })

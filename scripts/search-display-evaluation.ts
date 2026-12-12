@@ -171,7 +171,11 @@ export async function replaySearchDisplay(
         candidates.filter(({ score }) => score >= cutoff),
       ),
       display: summarize(examples, ({ query, candidates }) =>
-        selectSearchResults(query, candidates),
+        // The archived cases are semantic rankings, so they take the semantic display rules.
+        selectSearchResults(
+          query,
+          candidates.map((candidate) => ({ ...candidate, match: "semantic" as const })),
+        ),
       ),
     };
   }

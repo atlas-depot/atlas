@@ -6,16 +6,20 @@ import type { NotePassage } from "../../shared/passages.ts";
 export const noteSearchInputSchema = z.object({
   query: searchQuerySchema,
   limit: z.number().int().min(1).max(10).optional(),
+  /** Search one note, such as the note open beside chat. Still limited to the owner's notes. */
+  noteId: z.uuid().optional(),
 });
 
 type Dependencies = {
   /** Owner of the running attempt bound to this runtime session, from Atlas storage. */
   ownerOfSession: (sessionId: string) => Promise<string | undefined>;
+  signal?: AbortSignal;
   embed: (query: string) => Promise<number[]>;
   candidates: (
     ownerId: string,
-    vector: number[],
+    query: { query: string; vector: number[] | null },
     limit: number,
+    noteId?: string,
   ) => Promise<{
     passages: NotePassage[];
     coverage: { ready: number; pending: number; failed: number };
@@ -35,11 +39,19 @@ type Dependencies = {
 export async function searchOwnedNotes(
   sessionId: string,
   input: z.infer<typeof noteSearchInputSchema>,
-  { ownerOfSession, embed, candidates, record }: Dependencies,
+  { ownerOfSession, embed, candidates, record, signal }: Dependencies,
 ) {
   const owner = await ownerOfSession(sessionId);
   if (!owner) throw new Error("Note search is not available for this session.");
-  const result = await candidates(owner, await embed(input.query), input.limit ?? 5);
+  const vector = await embed(input.query).catch(() => null);
+  // A provider failure can fall back to lexical matches. A cancelled turn must stop.
+  signal?.throwIfAborted();
+  const result = await candidates(
+    owner,
+    { query: input.query, vector },
+    input.limit ?? 5,
+    input.noteId,
+  );
   const output = {
     passages: result.passages.map(({ text, source }) => ({
       id: evidenceId(source),
@@ -47,6 +59,7 @@ export async function searchOwnedNotes(
       source,
     })),
     coverage: result.coverage,
+    ...(vector === null ? { semantic: "unavailable" } : {}),
   };
   // Lineage is saved before the model sees a passage, cited later or not.
   const sources = output.passages.map(({ source }) => ({

@@ -42,20 +42,26 @@ it.each([
     true,
   ],
 ] as const)("screens the explicit detail in %s", (query, text, expected) => {
-  expect(selectSearchResults(query, [{ text, score: 0.9 }])).toHaveLength(expected ? 1 : 0);
+  expect(
+    selectSearchResults(query, [{ text, score: 0.9, match: "semantic" as const }]),
+  ).toHaveLength(expected ? 1 : 0);
 });
 
 it.each(["roof maintenance", "What time is the roof inspection?"])(
   "applies the inclusive calibrated score floor for %s",
   (query) => {
     const text = "The roof inspection is at 17:00.";
-    const candidates = [0.35, 0.349].map((score) => ({ text, score }));
+    const candidates = [0.35, 0.349].map((score) => ({ text, score, match: "semantic" as const }));
     expect(selectSearchResults(query, candidates)).toEqual([candidates[0]]);
   },
 );
 
 it("shows a weekday location paraphrase below a higher-scoring passage with no location", () => {
-  const lunch = { text: "Lunch is on Friday at noon.", score: 0.7 };
-  const review = { text: "The design review is on Friday at 09:30 in room B12.", score: 0.546 };
+  const lunch = { text: "Lunch is on Friday at noon.", score: 0.7, match: "semantic" as const };
+  const review = {
+    text: "The design review is on Friday at 09:30 in room B12.",
+    score: 0.546,
+    match: "semantic" as const,
+  };
   expect(selectSearchResults("Where is the Friday critique?", [lunch, review])).toEqual([review]);
 });
