@@ -324,28 +324,19 @@
 .atlas-note-modes {
   --mode-outline: color-mix(in srgb, var(--muted-foreground) 20%, var(--border));
   display: flex;
-  width: 154px;
   border-radius: 999px;
   background: var(--atlas-nav);
   box-shadow: inset 0 0 0 1px var(--mode-outline);
 }
 
 .atlas-note-modes button {
-  flex: 0 0 44px;
-  justify-content: flex-start;
-  gap: 6px;
   border-radius: inherit;
   color: var(--muted-foreground);
   font-size: 12px;
   padding-inline: 13px;
 }
 
-.atlas-note-modes button:last-child {
-  flex-direction: row-reverse;
-}
-
 .atlas-note-modes [aria-pressed="true"] {
-  flex: 1;
   background: light-dark(var(--background), var(--atlas-selected));
   box-shadow: inset 0 0 0 1px var(--mode-outline);
   color: var(--foreground);
@@ -353,8 +344,74 @@
 
 .atlas-notes-shell[data-note-mode="enhanced"]
   .note-detail:has(.ai-draft-panel:not([hidden]))
-  :is(.atlas-edited, .atlas-original-actions, .atlas-original-heading, .atlas-original-editor) {
+  :is(
+    .atlas-edited,
+    .atlas-original-actions,
+    .atlas-original-heading,
+    .atlas-original-editor,
+    .enhanced-note
+  ) {
   display: none;
+}
+
+/* The Enhanced layer: status in one quiet line, then the text in the note's own editor. */
+.enhanced-note {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  /* Same footprint as the note editor, so switching views never moves the Ask bar. */
+  min-height: 26rem;
+}
+
+.enhanced-note-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 28px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.enhanced-note-line[data-empty] {
+  display: none;
+}
+
+.enhanced-note-line [role="alert"] {
+  color: var(--foreground);
+}
+
+.enhanced-note-quiet {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.enhanced-note-empty {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding-block: 8px;
+}
+
+.enhanced-note-body:empty {
+  display: none;
+}
+
+.enhanced-instruction {
+  display: grid;
+  gap: 6px;
+}
+
+.enhanced-regenerate-dialog input[data-slot="input"] {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.note-actions-menu .note-actions-caret {
+  margin-inline-start: auto;
 }
 
 .atlas-notes-shell .note-actions-anchor {
@@ -510,7 +567,7 @@
     height: 32px;
   }
 
-  .atlas-notes-shell .atlas-note-modes button {
+  .atlas-notes-shell :is(.atlas-note-modes, .enhanced-note-line) button {
     min-height: 28px;
     height: 28px;
   }

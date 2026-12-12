@@ -10,7 +10,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { NoteDraft } from "../../shared/drafts";
@@ -22,10 +21,8 @@ import { formatNoteTimestamp } from "./note-metadata";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
 
-type Run = { runId: string; noteId: string | null; input?: RunInput; attempt?: number };
-type RunInput =
-  | { kind: "request"; text: string }
-  | { kind: "note"; noteId: string; instruction?: string };
+type Run = { runId: string; input?: RunInput; attempt?: number };
+type RunInput = { kind: "request"; text: string };
 
 const MAX_INPUT_LENGTH = 100_000;
 
@@ -36,24 +33,25 @@ function focusWhenOpened(input: { current: HTMLElement | null }) {
   });
 }
 
+/**
+ * Drafts from a request ("New draft from request") and AI drafts of a note made before
+ * Enhanced became a layer of the note. A note's own generations belong to its Enhanced layer.
+ */
 export function OrganizeWorkspace({
   source,
-  selectionKey,
   mode = "enhanced",
   enabled,
-  canStart,
-  prepareSource,
+  requestToken = 0,
   onSaved,
   onCheckNotes,
   client,
 }: {
   client: OrganizeClient;
   source: NoteSnapshot | null;
-  selectionKey?: number;
   mode?: "plain" | "enhanced";
   enabled: boolean;
-  canStart: boolean;
-  prepareSource: () => Promise<NoteSnapshot | undefined>;
+  /** Each increment opens the request composer and focuses it. */
+  requestToken?: number;
   onSaved: (note: NoteSnapshot) => void;
   onCheckNotes: () => Promise<void>;
 }) {
@@ -67,10 +65,7 @@ export function OrganizeWorkspace({
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [startingInput, setStartingInput] = useState<RunInput["kind"] | null>(null);
-  const starting = startingInput !== null;
-  const [instruction, setInstruction] = useState("");
-  const [instructionOpen, setInstructionOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [requestText, setRequestText] = useState("");
   const [requestComposerOpen, setRequestComposerOpen] = useState(false);
   const [restoringRunId, setRestoringRunId] = useState<string | null>(null);
@@ -81,12 +76,8 @@ export function OrganizeWorkspace({
   // Each failed run owns its replacement key, independent of the current composer.
   const pendingStarts = useRef(new Map<string, { key: string; text: string; etag?: string }>());
   const recoveryListVersion = useRef(0);
-  const previousSourceId = useRef<string | null>(source?.note.id ?? null);
-  const previousSelectionKey = useRef<number | undefined>(selectionKey);
-  const sourceIdRef = useRef<string | null>(source?.note.id ?? null);
   const requestTextRef = useRef(requestText);
   const requestInputRef = useRef<HTMLTextAreaElement>(null);
-  const instructionInputRef = useRef<HTMLInputElement>(null);
   const focusAfterReplace = useRef(false);
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
@@ -102,21 +93,13 @@ export function OrganizeWorkspace({
       alive.current = false;
     };
   }, []);
+  const openedToken = useRef(requestToken);
   useEffect(() => {
-    const nextId = source?.note.id ?? null;
-    sourceIdRef.current = nextId;
-    const selectionChanged =
-      selectionKey !== undefined && selectionKey !== previousSelectionKey.current;
-    if (selectionChanged || (previousSourceId.current && nextId !== previousSourceId.current)) {
-      setInstruction("");
-      setInstructionOpen(false);
-      pendingStarts.current.delete("note");
-    } else if (nextId !== previousSourceId.current) {
-      pendingStarts.current.delete("note");
-    }
-    previousSourceId.current = nextId;
-    previousSelectionKey.current = selectionKey;
-  }, [source?.note.id, selectionKey]);
+    if (requestToken === openedToken.current) return;
+    openedToken.current = requestToken;
+    setRequestComposerOpen(true);
+    focusWhenOpened(requestInputRef);
+  }, [requestToken]);
 
   const refreshRecoverableRequests = useCallback(async () => {
     if (!enabledRef.current) return;
@@ -138,13 +121,17 @@ export function OrganizeWorkspace({
       const result = await client.list({ includeRequests: true });
       if (!alive.current) return;
       // Recovery is a snapshot, not authority to erase newer local handles.
+      // Runs of a saved note are Enhanced generations; the note's Enhanced layer follows them.
       setRuns((current) => [
         ...current,
-        ...result.runs.filter(
-          (run) =>
-            !finishedRuns.current.has(run.runId) &&
-            !current.some((item) => item.runId === run.runId),
-        ),
+        ...result.runs
+          .filter(
+            (run) =>
+              run.noteId === null &&
+              !finishedRuns.current.has(run.runId) &&
+              !current.some((item) => item.runId === run.runId),
+          )
+          .map(({ runId }) => ({ runId })),
       ]);
       // Missing remote records may have unsaved local edits. Keep their panels
       // until an explicit save/discard; their own reads explain expiry/deletion.
@@ -183,81 +170,10 @@ export function OrganizeWorkspace({
       ...current.filter((item) => item.runId !== runId && item.runId !== retryOf?.runId),
       {
         runId,
-        noteId: input.kind === "note" ? input.noteId : null,
         input,
         attempt: retryOf?.runId === runId ? (retryOf.attempt ?? 0) + 1 : 0,
       },
     ]);
-  }
-
-  async function start(activeInstruction: string, retryOf?: Run) {
-    if (startingRef.current || !enabled || !loaded || !canStart) return;
-    const scope = retryOf?.runId ?? "note";
-    if (activeInstruction.length > MAX_INPUT_LENGTH) {
-      setFailure("Organize instructions must be 100,000 characters or fewer.");
-      return;
-    }
-    startingRef.current = true;
-    setStartingInput("note");
-    setFailure(null);
-    setNotice(null);
-    const hasInstruction = activeInstruction.trim().length > 0;
-    try {
-      const snapshot = await prepareSource();
-      if (!snapshot || !alive.current || !enabledRef.current) return;
-      let result: { runId: string; status: "accepted" | "cleanup_pending" };
-      if (hasInstruction) {
-        result = await client.startRun(
-          { kind: "note", noteId: snapshot.note.id, instruction: activeInstruction },
-          startKey(scope, activeInstruction, snapshot.etag),
-          snapshot.etag,
-        );
-        pendingStarts.current.delete(scope);
-      } else {
-        result = await client.start(snapshot.note.id, snapshot.etag);
-      }
-      if (alive.current) {
-        acceptRun(
-          result.runId,
-          {
-            kind: "note",
-            noteId: snapshot.note.id,
-            instruction: hasInstruction ? activeInstruction : undefined,
-          },
-          retryOf,
-        );
-      }
-    } catch (cause) {
-      if (!alive.current) return;
-      // 412: the saved note revision is stale. 409: an AI draft for this note already exists.
-      const kind = classifyFailure(cause);
-      if (cause instanceof NotesRequestError && cause.status === 429) {
-        pendingStarts.current.delete(scope);
-        setFailure("Too many organize runs are in progress. Finish or cancel one, then try again.");
-      } else if (kind === "conflict") {
-        pendingStarts.current.delete(scope);
-        setFailure(
-          "The saved note changed before Organize started. Reload or compare the latest note, then try again.",
-        );
-      } else if (kind === "creation-conflict") {
-        pendingStarts.current.delete(scope);
-        await recover();
-        setFailure("Save or discard the existing AI draft before organizing this note again.");
-      } else {
-        if (cause instanceof NotesRequestError && [400, 404, 422, 428].includes(cause.status)) {
-          pendingStarts.current.delete(scope);
-        }
-        // The start may have reached the server. Recover its owned handle rather
-        // than assuming failure and blindly issuing another generation request.
-        await recover();
-        setFailure(
-          "Could not confirm Organize started. Reconnect to check the existing work before retrying.",
-        );
-      }
-    } finally {
-      startingRef.current = false;
-      if (alive.current) setStartingInput(null);
-    }
   }
 
   async function startRequest(submitted = requestText, retryOf?: Run) {
@@ -268,7 +184,7 @@ export function OrganizeWorkspace({
       return;
     }
     startingRef.current = true;
-    setStartingInput("request");
+    setStarting(true);
     setFailure(null);
     setNotice(null);
     const requestSourceId = retryOf ? requestDraftScopes[retryOf.runId] : source?.note.id;
@@ -307,7 +223,7 @@ export function OrganizeWorkspace({
       }
     } finally {
       startingRef.current = false;
-      if (alive.current) setStartingInput(null);
+      if (alive.current) setStarting(false);
     }
   }
 
@@ -345,18 +261,9 @@ export function OrganizeWorkspace({
 
   const handleRunFailed = useCallback(
     (savedInput?: RunInput) => {
-      if (savedInput?.kind === "request") {
+      if (savedInput) {
         setRequestText((current) => (current.length === 0 ? savedInput.text : current));
         setRequestComposerOpen(true);
-      } else if (
-        savedInput?.kind === "note" &&
-        savedInput.instruction &&
-        sourceIdRef.current === savedInput.noteId
-      ) {
-        setInstruction((current) =>
-          current.length === 0 ? (savedInput.instruction ?? "") : current,
-        );
-        setInstructionOpen(true);
       }
       void refreshRecoverableRequests();
     },
@@ -371,16 +278,8 @@ export function OrganizeWorkspace({
       setDrafts((current) => [...current.filter((item) => item.id !== draft.id), draft]);
   }, []);
 
-  const selectedPending =
-    source &&
-    (runs.some((run) => run.noteId === source.note.id) ||
-      drafts.some((draft) => draft.source?.noteId === source.note.id));
-  const activeInstruction = instructionOpen ? instruction : "";
-  const instructionTooLong = activeInstruction.length > MAX_INPUT_LENGTH;
   const requestTooLong = requestText.length > MAX_INPUT_LENGTH;
   const requestSubmittable = requestText.trim().length > 0 && !requestTooLong;
-  const generationUnavailable = !enabled || !loaded || starting;
-  const noteGenerationUnavailable = generationUnavailable || !canStart || !!selectedPending;
   const currentNoteId = source?.note.id ?? null;
   const visibleDraftIds = new Set(
     drafts
@@ -400,75 +299,6 @@ export function OrganizeWorkspace({
       aria-label="Organize notes"
       hidden={mode === "plain"}
     >
-      {!reviewingDraft && (
-        <div className="organize-toolbar">
-          <div className="organize-generate-actions">
-            <Button
-              size="sm"
-              disabled={noteGenerationUnavailable || instructionTooLong}
-              onClick={() => void start(activeInstruction)}
-            >
-              {startingInput === "note" ? "Starting..." : "Generate draft"}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={noteGenerationUnavailable}
-              aria-expanded={instructionOpen}
-              aria-controls="organize-instruction-fields"
-              onClick={() => {
-                setInstructionOpen(!instructionOpen);
-                if (!instructionOpen) focusWhenOpened(instructionInputRef);
-              }}
-            >
-              {instructionOpen ? "Hide instruction" : "Add instruction"}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={generationUnavailable}
-              aria-expanded={requestComposerOpen}
-              aria-controls="organize-request-composer"
-              onClick={() => {
-                setRequestComposerOpen(!requestComposerOpen);
-                if (!requestComposerOpen) focusWhenOpened(requestInputRef);
-              }}
-            >
-              {requestComposerOpen ? "Hide request" : "Draft from request"}
-            </Button>
-          </div>
-          <div
-            id="organize-instruction-fields"
-            className="organize-instruction-field"
-            hidden={!instructionOpen}
-          >
-            <Label htmlFor="organize-instruction">Organize instruction (optional)</Label>
-            <Input
-              ref={instructionInputRef}
-              id="organize-instruction"
-              value={instruction}
-              disabled={noteGenerationUnavailable}
-              placeholder="e.g., Summarize the decisions and open questions"
-              onChange={(event) => {
-                pendingStarts.current.delete("note");
-                setInstruction(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !instructionTooLong) {
-                  event.preventDefault();
-                  void start(activeInstruction);
-                }
-              }}
-            />
-            {instructionTooLong && (
-              <p role="alert">Use 100,000 characters or fewer for the instruction.</p>
-            )}
-          </div>
-        </div>
-      )}
-
       <form
         id="organize-request-composer"
         className="organize-request-form space-y-2"
@@ -507,7 +337,15 @@ export function OrganizeWorkspace({
               !enabled || !loaded || starting || restoringRunId !== null || !requestSubmittable
             }
           >
-            {startingInput === "request" ? "Starting..." : "Create draft"}
+            {starting ? "Starting..." : "Create draft"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setRequestComposerOpen(false)}
+          >
+            Hide request
           </Button>
         </div>
       </form>
@@ -603,12 +441,7 @@ export function OrganizeWorkspace({
       {notice && <p role="status">{notice}</p>}
       {runs.map((run) => {
         const input = run.input;
-        const retry =
-          !starting && input?.kind === "request"
-            ? () => void startRequest(input.text, run)
-            : !starting && input?.kind === "note" && source?.note.id === input.noteId && canStart
-              ? () => void start(input.instruction ?? "", run)
-              : undefined;
+        const retry = !starting && input ? () => void startRequest(input.text, run) : undefined;
         return (
           <RunPanel
             key={`${run.runId}:${run.attempt ?? 0}`}
@@ -816,9 +649,7 @@ function RunPanel({
                 ? "This generation expired or is no longer available."
                 : state.status === "failed" && state.reason === "cleanup_failed"
                   ? "Cleanup is pending. Your original is unchanged."
-                  : run.noteId === null
-                    ? "Generation failed. Your request text is preserved."
-                    : "Generation failed. Your original is unchanged.";
+                  : "Generation failed. Your request text is preserved.";
   const failing = failedRead || state?.status === "failed";
   const terminal =
     state?.status === "cancelled" ||
@@ -831,9 +662,6 @@ function RunPanel({
         <p role="status">{failing ? null : progress}</p>
         <p role="alert">{failing ? progress : null}</p>
       </div>
-      {terminal && !run.input && run.noteId && (
-        <p>Dismiss this run and enter your instruction again to start a new draft.</p>
-      )}
       {state?.status === "running" && state.stalled && (
         <p>No recent progress. You can keep waiting or cancel.</p>
       )}
