@@ -1,7 +1,6 @@
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { canImportGeneratedMarkdown } from "./generated-markdown";
-import { findMarkdownTableDelimiterWarnings } from "./markdown-table-diagnostics";
-import { findMarkdownSourceBlock } from "./markdown-source-location";
+import { convertLegacyMarkdown, findLegacySourceBlock } from "./legacy-markdown";
 import { noteSchema as schema } from "./editor-schema";
 import { noteSyntaxHighlighting } from "./code-theme";
 import { createCodePasteHandler } from "./code-detection";
@@ -11,8 +10,6 @@ import { BlockNoteEditor as CoreEditor } from "@blocknote/core";
 import { useCreateBlockNote, useEditorState } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/shadcn";
 import { redoDepth, redoNoScroll, undoDepth, undoNoScroll } from "@tiptap/pm/history";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   blockNoteDocumentSchema,
   canonicalNoteContent,
@@ -38,8 +35,6 @@ const createMarkdownParser = () => CoreEditor.create({ schema, links });
 let markdownParser: ReturnType<typeof createMarkdownParser> | undefined;
 const getMarkdownParser = () => (markdownParser ??= createMarkdownParser());
 
-type EditorMode = "loading" | "rich" | "source";
-
 export type NoteEditorHistory = {
   undo: (() => void) | null;
   redo: (() => void) | null;
@@ -52,7 +47,6 @@ type EditorProps = {
   highlightedBlockId?: string;
   highlightedRange?: { startOffset: number; endOffset: number };
   onChange: (content: NoteContent) => void;
-  onModeChange: (mode: EditorMode) => void;
   onValidityChange: (valid: boolean) => void;
   onHistoryChange?: (history: NoteEditorHistory | null) => void;
   onOpenNoteLink?: (noteId: string) => void;
@@ -69,163 +63,63 @@ export function BlockNoteEditor(props: EditorProps) {
   );
 }
 
+/**
+ * Legacy Markdown always opens in the rich editor. The stored string stays unchanged until
+ * an edit is saved; constructs the editor cannot represent remain as literal text.
+ */
 function MarkdownNoteEditor(props: EditorProps & { source: string }) {
-  const contentId = useId();
-  const warningId = useId();
-  const [source, setSource] = useState(props.source);
-  // Keep typing responsive on large notes; the warning can settle one render later.
-  const deferredSource = useDeferredValue(source);
-  const tableWarnings = useMemo(
-    () => findMarkdownTableDelimiterWarnings(deferredSource),
-    [deferredSource],
-  );
-  const sourceRef = useRef<HTMLTextAreaElement>(null);
   const [converted] = useState(() => {
-    try {
-      const parser = getMarkdownParser();
-      const blocks = parser.tryParseMarkdownToBlocks(props.source);
-      const roundtrip = parser.blocksToMarkdownLossy(blocks);
-      // User-authored legacy notes retain exact spelling. Generated drafts may
-      // normalize Markdown syntax only when their complete supported AST survives.
-      const preservesContent = props.importGeneratedMarkdown
-        ? canImportGeneratedMarkdown(props.source, roundtrip)
-        : roundtrip.replace(/\n+$/, "") === props.source.replace(/\n+$/, "");
-      if (!preservesContent) return null;
-      return blockNoteDocumentSchema.parse({ format: "blocknote", schemaVersion: 1, blocks });
-    } catch {
-      return null;
-    }
+    const parser = getMarkdownParser();
+    const conversion = convertLegacyMarkdown(props.source, (markdown) =>
+      parser.tryParseMarkdownToBlocks(markdown),
+    );
+    const parsed = blockNoteDocumentSchema.safeParse({
+      format: "blocknote",
+      schemaVersion: 1,
+      blocks: conversion.blocks,
+    });
+    // A note beyond the document bounds still opens with all of its text. Editing it then
+    // reports the existing validation error instead of saving an invalid document.
+    const document = parsed.success
+      ? parsed.data
+      : ({
+          format: "blocknote",
+          schemaVersion: 1,
+          blocks: conversion.blocks,
+        } as unknown as BlockNoteDocument);
+    // Generated drafts convert on open only when their complete supported syntax tree
+    // survives. Any other draft keeps its Markdown string until an edit, like a note.
+    const importable =
+      props.importGeneratedMarkdown === true &&
+      parsed.success &&
+      canImportGeneratedMarkdown(props.source, parser.blocksToMarkdownLossy(parsed.data.blocks));
+    return { conversion, document, importable };
   });
-  const { onModeChange, onHistoryChange } = props;
-  useEffect(() => {
-    if (!converted) {
-      onModeChange("source");
-      onHistoryChange?.(null);
-    }
-  }, [converted, onModeChange, onHistoryChange]);
   const startOffset = props.highlightedRange?.startOffset;
   const endOffset = props.highlightedRange?.endOffset;
-  useEffect(() => {
-    const textarea = sourceRef.current;
-    if (
-      !textarea ||
-      startOffset === undefined ||
-      endOffset === undefined ||
-      !Number.isInteger(startOffset) ||
-      !Number.isInteger(endOffset) ||
-      startOffset < 0 ||
-      endOffset <= startOffset ||
-      endOffset > textarea.value.length
-    )
-      return;
-    textarea.setSelectionRange(startOffset, endOffset);
-    textarea.focus({ preventScroll: true });
-    // Measure the wrapped prefix with the textarea's own typography. Selection APIs
-    // do not scroll a textarea, and counting newlines fails for wrapped mobile text.
-    const mirror = document.createElement("textarea");
-    const style = getComputedStyle(textarea);
-    for (const property of [
-      "font",
-      "line-height",
-      "letter-spacing",
-      "padding",
-      "border",
-      "box-sizing",
-      "white-space",
-      "overflow-wrap",
-      "tab-size",
-    ]) {
-      mirror.style.setProperty(property, style.getPropertyValue(property));
-    }
-    Object.assign(mirror.style, {
-      position: "fixed",
-      visibility: "hidden",
-      width: `${textarea.clientWidth}px`,
-      height: "0",
-      minHeight: "0",
-      fieldSizing: "fixed",
-    });
-    mirror.value = textarea.value.slice(0, startOffset);
-    document.body.append(mirror);
-    textarea.scrollTop = Math.max(0, mirror.scrollHeight - textarea.clientHeight / 3);
-    mirror.remove();
-    textarea.scrollIntoView({ block: "center" });
-  }, [startOffset, endOffset]);
-  const mappedBlockId = useMemo(() => {
-    if (!converted || startOffset === undefined || endOffset === undefined) return undefined;
-    return findMarkdownSourceBlock(
-      props.source,
-      converted.blocks,
-      { startOffset, endOffset },
-      (blocks) => getMarkdownParser().blocksToMarkdownLossy(blocks),
-    );
-  }, [converted, props.source, startOffset, endOffset]);
-  if (converted)
-    return (
-      <>
-        {props.highlightedRange && !mappedBlockId ? (
-          <p role="note">
-            This passage cannot be highlighted in the current view. Its retrieved excerpt is shown
-            above.
-          </p>
-        ) : null}
-        <RichDocumentEditor
-          {...props}
-          highlightedBlockId={mappedBlockId ?? props.highlightedBlockId}
-          initialContent={props.importGeneratedMarkdown ? converted : props.initialContent}
-          importedFromMarkdown={props.importGeneratedMarkdown}
-          document={converted}
-        />
-      </>
-    );
-  const citedRangeAttr = props.highlightedRange
-    ? `${props.highlightedRange.startOffset}-${props.highlightedRange.endOffset}`
-    : undefined;
+  const mappedBlockId = useMemo(
+    () =>
+      startOffset === undefined || endOffset === undefined
+        ? undefined
+        : findLegacySourceBlock(converted.conversion, props.source, { startOffset, endOffset }),
+    [converted, props.source, startOffset, endOffset],
+  );
   return (
-    <div className="space-y-2" data-cited-range={citedRangeAttr}>
-      <Label htmlFor={contentId}>Markdown source</Label>
-      <p className="text-sm text-muted-foreground">
-        Source mode preserves this Markdown without conversion.
-      </p>
-      {tableWarnings.length > 0 && (
-        <div
-          id={warningId}
-          role="note"
-          data-test="markdown-table-warning"
-          className="space-y-1 rounded-md border-y border-r border-l-4 border-amber-300 border-l-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:border-l-amber-400 dark:bg-amber-950/40 dark:text-amber-100"
-        >
-          {tableWarnings.map((warning, index) => (
-            <div
-              key={`${warning.headerCells}-${warning.delimiterCells}-${index}`}
-              className="space-y-1"
-            >
-              <p>{warning.summary}</p>
-              <p>
-                {warning.suggestionLabel}{" "}
-                <code className="rounded border border-amber-300 bg-amber-100 px-1 py-0.5 font-mono text-[0.95em] text-amber-950 dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-50">
-                  {warning.suggestedRow}
-                </code>
-              </p>
-            </div>
-          ))}
-        </div>
-      )}
-      <Textarea
-        ref={sourceRef}
-        id={contentId}
-        value={source}
-        maxLength={100_000}
-        rows={6}
-        className="note-source max-h-[60vh]"
-        data-cited-range={citedRangeAttr}
-        aria-describedby={tableWarnings.length > 0 ? warningId : undefined}
-        readOnly={props.disabled}
-        onChange={(event) => {
-          setSource(event.target.value);
-          props.onChange(event.target.value);
-        }}
+    <>
+      {props.highlightedRange && !mappedBlockId ? (
+        <p role="note">
+          This passage cannot be highlighted in the current view. Its retrieved excerpt is shown
+          above.
+        </p>
+      ) : null}
+      <RichDocumentEditor
+        {...props}
+        highlightedBlockId={mappedBlockId ?? props.highlightedBlockId}
+        initialContent={converted.importable ? converted.document : props.initialContent}
+        importedFromMarkdown={converted.importable}
+        document={converted.document}
       />
-    </div>
+    </>
   );
 }
 
@@ -236,7 +130,6 @@ function RichDocumentEditor({
   highlightedBlockId,
   highlightedRange,
   onChange,
-  onModeChange,
   onValidityChange,
   onHistoryChange,
   onOpenNoteLink,
@@ -284,7 +177,6 @@ function RichDocumentEditor({
 
   const lastDocument = useRef(JSON.stringify(editor.document));
   const initialDocument = useRef(canonicalNoteContent(document));
-  useEffect(() => onModeChange("rich"), [onModeChange]);
   const publishedImport = useRef(false);
   useEffect(() => {
     if (importedFromMarkdown && !publishedImport.current) {
