@@ -208,7 +208,14 @@
 .atlas-navigation .atlas-nav-locked {
   min-height: 34px;
   color: var(--muted-foreground);
-  cursor: default;
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.atlas-navigation .atlas-nav-locked .atlas-nav-lock {
+  width: 12px;
+  height: 12px;
+  margin-inline-start: auto;
 }
 
 .atlas-nav-item[data-current="true"],
@@ -596,6 +603,11 @@
     inset: calc(100% + 7px) 10px auto;
     width: auto;
     max-height: 65dvh;
+  }
+
+  /* The open notes or search panel must cover the sticky note actions (z-index 45). */
+  .atlas-notes-shell .atlas-navigation:has(> .atlas-navigator:not([hidden])) {
+    z-index: 46;
   }
 
   .atlas-notes-shell > .workspace-header {

@@ -1765,6 +1765,14 @@ export function ChatWorkspace({
               value={unsentMessage}
               disabled={!enabled || sending || creating || deletingId !== null}
               onChange={(event) => setUnsentMessage(event.target.value)}
+              onKeyDown={(event) => {
+                // Enter sends, Shift+Enter adds a line. Skip while an IME is composing text.
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing)
+                  return;
+                event.preventDefault();
+                if (controlsBusy || !hasUnsentInput) return;
+                event.currentTarget.form?.requestSubmit();
+              }}
             />
             <div className="chat-composer-actions">
               {activeRead?.activeTurn ? (
