@@ -22,7 +22,7 @@ import {
 import { createConversationStore } from "./conversations.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import { createConversationContextStore, lockContextSources } from "./conversation-contexts.ts";
-import type { ContextCompactor } from "../conversation-context.ts";
+import { CONTEXT_LIMITS, type ContextCompactor } from "../conversation-context.ts";
 import { setupIndexTestDatabase } from "./index-test-database.ts";
 import { createNoteStore, noteTag } from "./notes.ts";
 import { notes as noteRows } from "./schema.ts";
@@ -285,6 +285,36 @@ it("adds an explicit steer to the running answer instead of queueing or starting
     citations: [],
   });
   expect(f.fake.calls.submit).toHaveLength(1);
+});
+
+it("targets the note open at steer time even after switching away from the opening note", async () => {
+  const f = await fixture();
+  const a = await f.note("First", "Monday");
+  const b = await f.note("Second", "Tuesday");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Which day?", focusNoteId: a.noteId });
+  await f.second.send(f.owner, f.id, randomUUID(), {
+    text: "Use this note",
+    policy: "steer",
+    focusNoteId: b.noteId,
+  });
+  expect(f.fake.calls.submit[0]?.message).toContain(a.noteId);
+  const message = f.fake.calls.steer[0]?.message;
+  expect(message).toContain(b.noteId);
+  expect(message).not.toContain(a.noteId);
+  expect(message).toMatch(/Use this note$/);
+});
+
+it("counts the steer focus instruction before sending a prompt at the byte limit", async () => {
+  const f = await fixture();
+  const note = await f.note("Focus", "Monday");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "A" });
+  await f.second.send(f.owner, f.id, randomUUID(), {
+    text: "B".repeat(CONTEXT_LIMITS.promptBytes - 1),
+    policy: "steer",
+    focusNoteId: note.noteId,
+  });
+  expect(f.fake.calls.steer).toHaveLength(0);
+  expect((await f.store.read(f.owner, f.id))?.recovery?.reason).toBe("context_budget");
 });
 
 it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {

@@ -216,15 +216,31 @@ async function openChat(page: Page) {
   await openSavedConversation(page);
 }
 
-async function openSavedConversation(page: Page) {
+/** Opens chat from the navigation; on touch layouts the launcher sits in the menu drawer. */
+async function launchChat(page: Page) {
   const launcher = page.getByRole("button", { name: "Open chat", exact: true });
-  await expect(launcher.or(chat(page))).toBeVisible();
-  if (await launcher.isVisible()) await launcher.click();
+  const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(launcher.or(menu).first()).toBeVisible();
+  if (!(await launcher.isVisible())) await menu.click();
+  await launcher.click();
+  await expect(chat(page)).toBeVisible();
+}
+
+/** The selected conversation is open once history has closed and controls are idle. */
+async function expectConversationOpen(page: Page) {
+  await expect(
+    chat(page).locator("header").getByRole("button", { name: "Conversation history" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    chat(page).getByRole("button", { name: "New conversation", exact: true }),
+  ).toBeEnabled();
+}
+
+async function openSavedConversation(page: Page) {
+  if (!(await chat(page).isVisible())) await launchChat(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: label, exact: true }).click();
-  await expect(
-    chat(page).getByRole("button", { name: "Delete conversation", exact: true }),
-  ).toBeEnabled();
+  await expectConversationOpen(page);
 }
 
 const figureSixSources = [
@@ -315,9 +331,6 @@ for (const [layout, width, height] of [
     ];
 
     await openChat(page);
-    if (layout === "desktop") {
-      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
-    }
     await expect(chat(page).getByRole("list", { name: "Answer citations" })).toHaveCount(0);
     for (const [index, { claim, title }] of figureSixSources.entries()) {
       const paragraph = chat(page).locator(".chat-claim").filter({ hasText: claim });
@@ -421,9 +434,6 @@ for (const [layout, width] of [
       },
     ];
     await openChat(page);
-    if (layout === "desktop") {
-      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
-    }
 
     for (const text of [standalone, general]) {
       const paragraph = chat(page).locator(".chat-claim").filter({ hasText: text });
@@ -521,6 +531,51 @@ test("a stale send after focus verification retains the same key through a lost 
 });
 
 /** Runs one session re-check, as a window focus does, and waits for it to finish. */
+test("repeated and distinct Asks during a pending send go out once in order", async ({ page }) => {
+  const api = await setupChat(page);
+  const firstSend = gate();
+  api.afterSend = async (_route, sent) => {
+    if (sent.message.text === "First ask") await firstSend.promise;
+    return false;
+  };
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await askBar.fill("First ask");
+  await askBar.press("Enter");
+  await expect.poll(() => api.history.map((message) => message.text)).toEqual(["First ask"]);
+  await askBar.fill("First ask");
+  await askBar.press("Enter");
+  await askBar.fill("Second ask");
+  await askBar.press("Enter");
+  firstSend.release();
+  await expect
+    .poll(() => api.history.map((message) => message.text))
+    .toEqual(["First ask", "First ask", "Second ask"]);
+  await expect(chat(page).getByText("Second ask")).toBeVisible();
+  await expect(chat(page).getByRole("textbox", { name: "Message", exact: true })).toHaveValue("");
+});
+
+test("an Ask queued behind a draft is not sent to a conversation opened afterwards", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openChat(page);
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Unsent draft");
+  const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await askBar.fill("Asked in the first conversation");
+  await askBar.press("Enter");
+
+  await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Discard message", exact: true }).click();
+
+  await expect(composer).toHaveValue("Asked in the first conversation");
+  expect(api.createKeys).toHaveLength(1);
+  expect(api.sendKeys).toHaveLength(0);
+});
+
 async function recheckSession(page: Page) {
   const session = gate();
   const sessionStarted = gate();
@@ -556,6 +611,7 @@ test("an open dropped by focus verification shows a retry instead of a hidden se
     return false;
   };
   await page.goto("/");
+  await launchChat(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: label, exact: true }).click();
   await readStarted.promise;
@@ -594,6 +650,7 @@ test("a replayed create key never adopts a conversation that was used since", as
     return false;
   };
   await page.goto("/");
+  await launchChat(page);
   const newConversation = chat(page).getByRole("button", { name: "New conversation", exact: true });
   await newConversation.click();
   await createStarted.promise;
@@ -630,6 +687,7 @@ test("opening reads before history and catches up to a newly published answer pa
     return false;
   };
   await page.goto("/");
+  await launchChat(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: label, exact: true }).click();
   await started.promise;
@@ -762,6 +820,7 @@ for (const operation of ["new", "send"] as const) {
       return false;
     };
     await page.goto("/");
+    await launchChat(page);
     if (operation === "send")
       await chat(page).getByLabel("Message", { exact: true }).fill("Draft after create conflict");
     const button = chat(page).getByRole("button", {
@@ -772,10 +831,7 @@ for (const operation of ["new", "send"] as const) {
     await expect(chat(page).getByRole("alert")).toBeVisible();
     await button.click();
     await expect(chat(page).getByRole("alert")).toHaveCount(0);
-    if (operation === "new")
-      await expect(
-        chat(page).getByRole("button", { name: "Delete conversation", exact: true }),
-      ).toBeEnabled();
+    if (operation === "new") await expectConversationOpen(page);
     else await expect(chat(page).getByLabel("Message", { exact: true })).toBeEmpty();
     expect(createKeys).toHaveLength(2);
     expect(createKeys[1]).not.toBe(createKeys[0]);
@@ -925,6 +981,7 @@ test("focus verification preserves older list pages and their next cursor", asyn
     return true;
   };
   await page.goto("/");
+  await launchChat(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: "Load older conversations", exact: true }).click();
   await expect(
@@ -950,7 +1007,7 @@ test("keeping a draft from compact history returns focus to the selected convers
   await page.setViewportSize({ width: 375, height: 812 });
   await setupChat(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   const input = chat(page).getByRole("textbox", { name: "Message", exact: true });
   await input.fill("Keep this unsent draft");
   const historyButton = chat(page).getByRole("button", { name: "Conversation history" });
@@ -988,18 +1045,19 @@ for (const width of [1280, 375]) {
     const input = chat(page).getByLabel("Message", { exact: true });
     await input.focus();
     await page.keyboard.type("Draft kept across layouts");
+    // Desktop keeps chat beside the note; touch layouts give it the whole screen.
     if (width === 1280) {
+      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "sidebar");
       await expect(page.locator(".workspace-content")).toBeVisible();
-      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).focus();
-      await page.keyboard.press("Enter");
+    } else {
+      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
+      await expect(page.locator(".workspace-content")).toBeHidden();
+      await expect(page.locator(".workspace-sidebar")).toBeHidden();
+      const workspaceWidth = await page
+        .locator(".workspace-shell")
+        .evaluate((shell) => shell.clientWidth);
+      expect((await chat(page).boundingBox())!.width).toBeCloseTo(workspaceWidth, 0);
     }
-    await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
-    await expect(page.locator(".workspace-content")).toBeHidden();
-    await expect(page.locator(".workspace-sidebar")).toBeHidden();
-    const workspaceWidth = await page
-      .locator(".workspace-shell")
-      .evaluate((shell) => shell.clientWidth);
-    expect((await chat(page).boundingBox())!.width).toBeCloseTo(workspaceWidth, 0);
     await expect(input).toHaveValue("Draft kept across layouts");
     expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
       true,
@@ -1008,7 +1066,7 @@ for (const width of [1280, 375]) {
       chat(page).locator(".chat-history-column[aria-live], .chat-thread-column[aria-live]"),
     ).toHaveCount(0);
     await page.screenshot({
-      path: testInfo.outputPath(`chat-fullscreen-${width}.png`),
+      path: testInfo.outputPath(`chat-layout-${width}.png`),
       fullPage: true,
     });
 
@@ -1020,7 +1078,8 @@ for (const width of [1280, 375]) {
     await page.keyboard.press("Escape");
     await expect(discard).toBeHidden();
     await expect(input).toBeFocused();
-    const trigger = chat(page).getByRole("button", { name: "Delete conversation", exact: true });
+    await showHistory(page);
+    const trigger = chat(page).getByRole("button", { name: `Delete ${label}` });
     await trigger.focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("alertdialog", { name: "Delete conversation?" });
@@ -1057,9 +1116,7 @@ for (const width of [1280, 375]) {
     deleting.release();
     await expect(newButton).toBeFocused();
     await expect(input).toBeEmpty();
-    await chat(page)
-      .getByRole("button", { name: width === 1280 ? "Sidebar chat" : "Close chat", exact: true })
-      .focus();
+    await chat(page).getByRole("button", { name: "Close chat", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator(".workspace-content")).toBeVisible();
   });
@@ -1139,16 +1196,18 @@ for (const [width, decision] of [
       await expect(input).toHaveValue("Keep this draft on resize");
       await expect(allow).toBeEnabled();
       await page.setViewportSize({ width, height: 900 });
-      await chat(page).getByRole("button", { name: "Full screen chat", exact: true }).click();
     }
-    await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
+    await expect(chat(page)).toHaveAttribute(
+      "data-chat-presentation",
+      width === 1280 ? "sidebar" : "fullscreen",
+    );
     if (width === 375 && decision === "approve") {
       const input = chat(page).getByRole("textbox", { name: "Message", exact: true });
       await input.fill("Unsent follow-up");
       await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
-      const launcher = page.getByRole("button", { name: "Open chat", exact: true });
-      await expect(launcher).toBeFocused();
-      await launcher.click();
+      // The launcher sits in the closed menu drawer, so focus returns to the Ask bar.
+      await expect(page.getByRole("textbox", { name: "Ask anything", exact: true })).toBeFocused();
+      await launchChat(page);
       await expect(input).toHaveValue("Unsent follow-up");
       expect(decisions).toEqual([]);
     }
@@ -1263,7 +1322,7 @@ test("long mobile conversations follow new consent at the bottom and keep a read
   await showHistory(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(oldTop);
   showConsent = false;
   await expect(allow).toHaveCount(0);
@@ -1289,7 +1348,7 @@ test("composer aligns a single line with its actions and keeps multiline control
   expect(Math.abs(send.width - send.height)).toBeLessThanOrEqual(1);
   api.activeTurn = running(1);
   await page.reload();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: label, exact: true }).click();
   const queue = chat(page).getByRole("button", { name: "Queue message", exact: true });
@@ -1315,7 +1374,7 @@ test("empty and running conversations show only their applicable content", async
   await page.setViewportSize({ width: 320, height: 568 });
   const api = await setupChat(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await launchChat(page);
   const transcript = chat(page).getByRole("region", { name: "Message history" });
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
   const stop = chat(page).getByRole("button", { name: "Stop answer", exact: true });
@@ -1325,9 +1384,7 @@ test("empty and running conversations show only their applicable content", async
   await expect(composer).toBeEditable();
   await showHistory(page);
   await chat(page).getByRole("button", { name: label, exact: true }).click();
-  await expect(
-    chat(page).getByRole("button", { name: "Delete conversation", exact: true }),
-  ).toBeEnabled();
+  await expectConversationOpen(page);
   await expect(
     transcript.getByText("No messages in this conversation", { exact: false }),
   ).toHaveCount(0);

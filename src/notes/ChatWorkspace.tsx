@@ -20,8 +20,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowsInSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsInSimple";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { NotebookIcon } from "@phosphor-icons/react/dist/csr/Notebook";
@@ -88,6 +86,8 @@ function mergeConversationMessages(
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
+type Ask = { text: string; focusNoteId: string | undefined };
+
 export function ChatWorkspace({
   client,
   cacheResetToken,
@@ -104,7 +104,14 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
+  focusNoteId,
+  asks,
+  onAskStarted,
 }: {
+  focusNoteId?: string;
+  /** Questions asked from the note, oldest first. */
+  asks: readonly Ask[];
+  onAskStarted: (ask: Ask) => void;
   client: ConversationClient;
   cacheResetToken: number;
   notes: NoteSummary[];
@@ -207,6 +214,10 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
+  const startedAsk = useRef<Ask | undefined>(undefined);
+  /** Counts the times the open conversation was left, so a queued Ask can tell it was asked elsewhere. */
+  const conversationLeftRef = useRef(0);
+  const askOriginRef = useRef(new WeakMap<Ask, number>());
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -285,6 +296,8 @@ export function ChatWorkspace({
 
   /** Keeps the selection ref in step with state so async completions can never act on a stale target. */
   function selectConversation(id: string | null) {
+    const previous = activeConversationIdRef.current;
+    if (previous !== null && previous !== id) conversationLeftRef.current += 1;
     activeConversationIdRef.current = id;
     setActiveConversationId(id);
   }
@@ -293,6 +306,7 @@ export function ChatWorkspace({
     conversationId: string | null;
     text: string;
     policy: "queue" | "steer";
+    focusNoteId: string | undefined;
     key: string;
   } | null>(null);
   const pendingCreateKeyRef = useRef<string | null>(null);
@@ -318,6 +332,8 @@ export function ChatWorkspace({
     else if (deleteNotice) newConversationRef.current?.focus();
   }, [deleteFailure, deleteNotice]);
 
+  const controlsBusy =
+    !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
   const hasUnsentInput = unsentMessage.trim().length > 0;
 
   useEffect(() => {
@@ -838,6 +854,7 @@ export function ChatWorkspace({
     if (compactHistoryOpen) chatHeadingRef.current?.focus();
     setUnsentMessage("");
     pendingSendKeyRef.current = null;
+    conversationLeftRef.current += 1;
     if (target.kind === "open") {
       void openConversation(target.id);
     } else {
@@ -864,11 +881,37 @@ export function ChatWorkspace({
     executeSwitch(target);
   }
 
-  async function submitMessage(policy: "queue" | "steer" = "queue") {
-    const trimmed = unsentMessage.trim();
-    if (!enabledRef.current || trimmed.length === 0 || sending || creating || deletingId !== null) {
+  useEffect(() => {
+    // Each submission has its own identity, even when two questions have identical text.
+    // Leave later questions queued while a previous send needs a manual retry.
+    for (const queued of asks) {
+      if (!askOriginRef.current.has(queued)) {
+        askOriginRef.current.set(queued, conversationLeftRef.current);
+      }
+    }
+    const ask = asks[0];
+    if (!ask || startedAsk.current === ask || unsentMessage || controlsBusy) return;
+    startedAsk.current = ask;
+    onAskStarted(ask);
+    if (askOriginRef.current.get(ask) !== conversationLeftRef.current) {
+      offerAskAsDraft(ask);
       return;
     }
+    void submitMessage("queue", ask);
+  });
+
+  /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
+  function offerAskAsDraft(ask: Ask) {
+    setUnsentMessage(ask.text);
+  }
+
+  async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
+    const text = input?.text ?? unsentMessage;
+    const noteId = input ? input.focusNoteId : focusNoteId;
+    if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
+      return;
+    }
+    setUnsentMessage(text);
     snapshotNoteTitles();
     actionGenerationRef.current += 1;
     setSending(true);
@@ -893,18 +936,24 @@ export function ChatWorkspace({
       const sendKey =
         existingSend &&
         existingSend.conversationId === targetId &&
-        existingSend.text === unsentMessage &&
-        existingSend.policy === policy
+        existingSend.text === text &&
+        existingSend.policy === policy &&
+        existingSend.focusNoteId === noteId
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
         conversationId: targetId,
-        text: unsentMessage,
+        text,
         policy,
+        focusNoteId: noteId,
         key: sendKey,
       };
 
-      const sent = await client.send(targetId, { text: unsentMessage, policy }, sendKey);
+      const sent = await client.send(
+        targetId,
+        { text, policy, ...(noteId ? { focusNoteId: noteId } : {}) },
+        sendKey,
+      );
       if (!isCurrentOpenRequest(watchId, targetId)) {
         return;
       }
@@ -1098,8 +1147,6 @@ export function ChatWorkspace({
     [activeRead],
   );
 
-  const controlsBusy =
-    !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
   const polledText = activeRead?.activeTurn?.text ?? "";
   const streamedText =
     livePreview &&
@@ -1347,40 +1394,7 @@ export function ChatWorkspace({
               : activeTitle || "Chat"}
         </h2>
         <div className="chat-workspace-actions">
-          {activeRead && !hidden && !(compact && historyOpen) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="Delete conversation"
-              aria-label="Delete conversation"
-              disabled={controlsBusy}
-              onClick={(event) => {
-                deleteTriggerRef.current = event.currentTarget;
-                setConfirmDeleteId(activeRead.conversation.id);
-              }}
-            >
-              <TrashSimpleIcon aria-hidden="true" />
-            </Button>
-          )}
           {!historyOpen && newConversation}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="chat-layout-toggle"
-            title={presentation === "sidebar" ? "Full screen chat" : "Sidebar chat"}
-            aria-label={presentation === "sidebar" ? "Full screen chat" : "Sidebar chat"}
-            onClick={() =>
-              onPresentationChange(presentation === "sidebar" ? "fullscreen" : "sidebar")
-            }
-          >
-            {presentation === "sidebar" ? (
-              <ArrowsOutSimpleIcon aria-hidden="true" />
-            ) : (
-              <ArrowsInSimpleIcon aria-hidden="true" />
-            )}
-          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -1814,6 +1828,7 @@ export function ChatWorkspace({
               </Button>
             </div>
           </form>
+          <p className="chat-ai-notice">Atlas uses AI and can make mistakes.</p>
         </div>
       </div>
 

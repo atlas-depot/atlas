@@ -211,13 +211,25 @@ export default async function setup() {
           .innerJoin(conversations, eq(conversations.id, conversationTurns.conversationId))
           .where(eq(conversationTurns.id, submitted.turnId));
         if (!turnOwner) return noSupport(noMatch);
-        const searchResult = await searchStore.candidates(
-          turnOwner.ownerId,
-          syntheticEmbedding(submitted.message),
-          1,
+        // Mirror the answer rules: search the open note first, then all notes.
+        const focus = /^Open note: the user is viewing note ([0-9a-f-]{36})/.exec(
+          submitted.message,
         );
-        const top = searchResult.passages[0];
+        const question = focus
+          ? submitted.message.slice(submitted.message.indexOf("\n\n") + 2)
+          : submitted.message;
+        const query = { query: question, vector: syntheticEmbedding(question) };
+        const [focused] = focus
+          ? (await searchStore.candidates(turnOwner.ownerId, query, 1, focus[1])).passages
+          : [];
+        const [anywhere] = (await searchStore.candidates(turnOwner.ownerId, query, 1)).passages;
+        const top = focused ?? anywhere;
         if (!top) return noSupport(noMatch);
+        // Another note's passage is reported after the open note's, never instead of it.
+        const other =
+          focused && anywhere && anywhere.source.noteId !== focused.source.noteId
+            ? anywhere
+            : undefined;
         const pid = evidenceId(top.source);
         let excerpt = top.text.slice(0, 1_000);
         // Keep an exact source substring without splitting a UTF-16 surrogate pair.
@@ -228,12 +240,26 @@ export default async function setup() {
         const text = longAnswer
           ? "Long answer detail. ".repeat(1_200)
           : `Grounded answer from your notes: ${top.text}`;
+        const otherId = other ? evidenceId(other.source) : undefined;
         return {
           status: "result",
-          evidence: [{ id: pid, text: top.text, source: top.source }],
+          evidence: [
+            { id: pid, text: top.text, source: top.source },
+            ...(other && otherId ? [{ id: otherId, text: other.text, source: other.source }] : []),
+          ],
           result: {
             status: "completed",
-            claims: [{ text, citations: [{ passageId: pid, excerpt }] }],
+            claims: [
+              { text, citations: [{ passageId: pid, excerpt }] },
+              ...(other && otherId
+                ? [
+                    {
+                      text: `Another note records something different: ${other.text}`,
+                      citations: [{ passageId: otherId, excerpt: other.text.slice(0, 1_000) }],
+                    },
+                  ]
+                : []),
+            ],
             missingEvidence: "",
           },
         };

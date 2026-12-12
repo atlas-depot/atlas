@@ -46,7 +46,7 @@ export interface ConversationClient {
   delete(id: string): Promise<void>;
   send(
     id: string,
-    input: { text: string; policy?: "queue" | "steer" },
+    input: { text: string; policy?: "queue" | "steer"; focusNoteId?: string },
     key: string,
   ): Promise<ConversationSend>;
   regenerate(id: string, turnId: string, key: string): Promise<ConversationRead>;

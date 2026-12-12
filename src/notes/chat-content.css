@@ -86,6 +86,8 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
   vertical-align: middle;
+  /* Keep the 44px touch target without stretching the line it sits in. */
+  margin-block: -0.625rem;
 }
 
 .chat-citation-marker-label {

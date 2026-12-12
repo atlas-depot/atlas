@@ -258,7 +258,7 @@ export function resolveSourceInNote(
         excerpt: target.excerpt,
         resolvedText: null,
         stale: isStale,
-        warningMessage: `Cited block ${source.blockId} from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
+        warningMessage: `The cited passage from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
       });
     }
 
@@ -271,7 +271,7 @@ export function resolveSourceInNote(
         excerpt: target.excerpt,
         resolvedText: null,
         stale: isStale,
-        warningMessage: `Cited block ${source.blockId} from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
+        warningMessage: `The cited passage from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
       });
     }
 
@@ -315,7 +315,7 @@ export function resolveSourceInNote(
       excerpt: target.excerpt,
       resolvedText: null,
       stale: false,
-      warningMessage: `Cited UTF-16 range ${source.startOffset}-${source.endOffset} from ${retrievedRevision} is outside the current note bounds.`,
+      warningMessage: `The cited passage from ${retrievedRevision} is outside the current note.`,
     });
   }
 
@@ -339,6 +339,24 @@ export function describeSearchOutcome(query: string, response: NoteSearchRespons
   const trimmedQuery = query.trim();
   const { coverage } = response;
   const candidates = selectSearchResults(trimmedQuery, response.candidates);
+
+  // Without meaning-based ranking only word matches exist, so index coverage does not apply.
+  if (response.semantic !== "included") {
+    const unavailable = response.semantic === "unavailable";
+    const notice = unavailable
+      ? "Meaning search is unavailable right now, so only notes containing these words are shown."
+      : null;
+    return {
+      kind: candidates.length ? "matches" : "no-match",
+      query: trimmedQuery,
+      candidates,
+      coverage,
+      emptyMessage: candidates.length ? null : `No notes contain "${trimmedQuery}".`,
+      coverageNotice: notice,
+      canRetry: unavailable,
+    };
+  }
+
   const coverageNotice = buildCoverageNotice(coverage);
 
   if (candidates.length > 0) {
