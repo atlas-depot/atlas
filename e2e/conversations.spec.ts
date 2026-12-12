@@ -1388,6 +1388,56 @@ test("streamed answer text shows while the turn runs and the stored answer repla
   await expect(chat(page).getByRole("button", { name: "Stop answer", exact: true })).toHaveCount(0);
 });
 
+test("a stream that ends during a stale read is followed by a fresh read", async ({ page }) => {
+  const api = await setupChat(page);
+  const turn = { ...running(2), text: "" };
+  api.history = [question(1)];
+  api.activeTurn = turn;
+  const readPath = `/api/conversations/${conversation.id}`;
+  let streaming = false;
+  const endStream = gate();
+  const staleReadHeld = gate();
+  const releaseStaleRead = gate();
+  let reads = 0;
+  api.intercept = async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === streamPath) {
+      streaming = true;
+      await endStream.promise;
+      await route.fulfill({
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        body: sse(["end", { reason: "finished" }]),
+      });
+      return true;
+    }
+    if (path !== readPath || route.request().method() !== "GET") return false;
+    // Reads before the stream opens belong to opening the conversation.
+    if (!streaming) return false;
+    reads += 1;
+    if (reads === 1) {
+      // This read is answered with the state from before the answer settled.
+      staleReadHeld.release();
+      await releaseStaleRead.promise;
+      return false;
+    }
+    if (reads === 2) {
+      api.history.push(answer(2, "Settled answer"));
+      api.activeTurn = null;
+    }
+    return false;
+  };
+  await openChat(page);
+  await staleReadHeld.promise;
+  endStream.release();
+  // Let the client see the stream end while its read is still in flight.
+  await page.waitForTimeout(200);
+  releaseStaleRead.release();
+  // Well inside the 1.5 s polling interval: only the follow-up read can deliver this.
+  await expect(chat(page).getByText("Settled answer", { exact: true })).toBeVisible({
+    timeout: 900,
+  });
+});
+
 test("polling delivers the answer when the stream route fails", async ({ page }) => {
   const api = await setupChat(page);
   api.history = [question(1)];

@@ -223,6 +223,7 @@ export function ChatWorkspace({
   const deletedIdsRef = useRef<Set<string>>(new Set());
   const locallyCreatedIdsRef = useRef<Set<string>>(new Set());
   const turnRefreshBusyRef = useRef(false);
+  const turnRefreshAgainRef = useRef<string | null>(null);
   const actionGenerationRef = useRef(0);
   const messagesRef = useRef<ConversationMessage[]>([]);
   const historyCursorRef = useRef<string | undefined>(undefined);
@@ -519,6 +520,26 @@ export function ChatWorkspace({
     refreshActiveConversationRef.current = refreshActiveConversation;
   }, [refreshActiveConversation]);
 
+  // One read at a time. `settled` asks for a read that starts after the answer settled:
+  // if one is already in flight it may hold the older state, so a single follow-up runs.
+  const refreshTurnRef = useRef((_id: string, _settled: boolean) => {});
+  useEffect(() => {
+    const run = (id: string, settled: boolean) => {
+      if (turnRefreshBusyRef.current) {
+        if (settled) turnRefreshAgainRef.current = id;
+        return;
+      }
+      turnRefreshBusyRef.current = true;
+      void refreshActiveConversationRef.current(id).finally(() => {
+        turnRefreshBusyRef.current = false;
+        const again = turnRefreshAgainRef.current;
+        turnRefreshAgainRef.current = null;
+        if (again !== null && again === activeConversationIdRef.current) run(again, false);
+      });
+    };
+    refreshTurnRef.current = run;
+  }, []);
+
   // A running answer only becomes visible through a new read, so keep the active
   // conversation in sync until the server reports a terminal turn.
   useEffect(() => {
@@ -526,11 +547,7 @@ export function ChatWorkspace({
       return;
     const id = activeConversationId;
     const timer = window.setInterval(() => {
-      if (turnRefreshBusyRef.current) return;
-      turnRefreshBusyRef.current = true;
-      void refreshActiveConversation(id).finally(() => {
-        turnRefreshBusyRef.current = false;
-      });
+      refreshTurnRef.current(id, false);
     }, 1_500);
     return () => window.clearInterval(timer);
   }, [
@@ -568,11 +585,8 @@ export function ChatWorkspace({
       if (controller.signal.aborted) return;
       if (reason !== "closed") {
         // The answer settled or nothing runs: read the stored state now instead of waiting.
-        if (turnRefreshBusyRef.current) return;
-        turnRefreshBusyRef.current = true;
-        void refreshActiveConversationRef.current(id).finally(() => {
-          turnRefreshBusyRef.current = false;
-        });
+        // A read already in flight may predate the settle, so one more follows it.
+        refreshTurnRef.current(id, true);
         return;
       }
       failures = received ? 0 : failures + 1;
