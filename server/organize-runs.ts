@@ -327,6 +327,19 @@ export function createDurableOrganizeRuns({
 
   return {
     drafts: store.drafts,
+    enhancements: store.enhancements,
+    /** Delivers a saved note's finished run as its next Enhanced version. */
+    async enhance(ownerId: string, runId: string) {
+      const result = await store.enhancements.publish(ownerId, runId, now());
+      if (result.status === "ready") {
+        try {
+          await finishCleanup(ownerId, runId);
+        } catch {
+          /* Committed cleanup intent is retried by sweep. */
+        }
+      }
+      return result;
+    },
     listRecoverable: store.listRecoverable,
     recover: store.recover,
     async work(ownerId: string) {
