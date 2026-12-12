@@ -306,6 +306,33 @@ it("takes a proposal's note and version from Atlas's own read, and its text from
   });
 });
 
+it("reads a long block ID the model mistyped by a character as the block it read", () => {
+  // A live reply dropped one character of a UUID and the whole answer was rejected.
+  const first = "0a7a89d8-fbbf-4e49-a4ce-e33113138f80";
+  const second = "0a7a89d8-fbbf-4e49-a4ce-e33113138f81";
+  const read = (blockIds: string[]) => ({
+    openNote: { ...openNote, blockIds },
+    focus: { noteId: source.noteId, blockIds: null },
+  });
+  const replace = (blockId: string) =>
+    editing([{ op: "replace", blockId, markdown: "Rewritten." }]);
+  const mistyped = "0a7a89d8-fbbf-4e49-a4e-e33113138f80";
+  expect(resolveAnswer(replace(mistyped), evidence, false, read([first]))).toMatchObject({
+    ok: true,
+    answer: { noteEdit: { operations: [{ op: "replace", blockId: first }] } },
+  });
+  // Two read blocks are equally close, the ID is far from every block, or the IDs are short.
+  for (const [blockId, blockIds] of [
+    [mistyped, [first, second]],
+    ["0a7a89d8-0000-4e49-a4ce-e33113138f80", [first]],
+    ["meeting-blok", ["meeting-block"]],
+  ] as const)
+    expect(resolveAnswer(replace(blockId), evidence, false, read([...blockIds]))).toEqual({
+      ok: false,
+      reason: "invalid_note_edit",
+    });
+});
+
 it("puts the proposal summary after cited claims so the claim ranges stay valid", () => {
   const cited = {
     ...editing([{ op: "append", markdown: "Agenda" }]),

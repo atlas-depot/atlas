@@ -345,6 +345,44 @@ const noteEditDraftInputSchema = z.strictObject({
   operations: z.array(draftOperationSchema).min(1).max(NOTE_EDIT_LIMITS.operations),
 });
 
+/** Edit distance between two block IDs, stopping early once it exceeds the limit. */
+function editDistance(left: string, right: string, limit: number): number {
+  if (Math.abs(left.length - right.length) > limit) return limit + 1;
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row++) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column++)
+      current[column] = Math.min(
+        previous[column]! + 1,
+        current[column - 1]! + 1,
+        previous[column - 1]! + Number(left[row - 1] !== right[column - 1]),
+      );
+    if (Math.min(...current) > limit) return limit + 1;
+    previous = current;
+  }
+  return previous[right.length]!;
+}
+
+/** Shorter IDs are too close to each other for a near match to identify one block. */
+const MISTYPED_ID_MIN_LENGTH = 16;
+const MISTYPED_ID_EDITS = 2;
+
+/**
+ * Models copy long generated block IDs imperfectly: a live run dropped one character of a UUID
+ * and the whole answer failed. A target that is not a read block but is within two edits of
+ * exactly one read block is that block. Anything further, shorter or ambiguous is not repaired,
+ * and the result still has to be a block this turn read and the selection allows.
+ */
+function readBlockId(blockId: string, read: readonly string[]): string {
+  if (read.includes(blockId)) return blockId;
+  const near = read.filter(
+    (id) =>
+      id.length >= MISTYPED_ID_MIN_LENGTH &&
+      editDistance(id, blockId, MISTYPED_ID_EDITS) <= MISTYPED_ID_EDITS,
+  );
+  return near.length === 1 ? near[0]! : blockId;
+}
+
 export type ResolvedNoteEdit = {
   noteId: string;
   baseVersion: string;
@@ -365,7 +403,8 @@ export function resolveNoteEdit(
   if (!draft.success || !focus || !openNote) return undefined;
   if (openNote.noteId !== focus.noteId.toLowerCase()) return undefined;
   const narrowed: unknown[] = [];
-  for (const { op, blockId, markdown } of draft.data.operations) {
+  for (const { op, blockId: named, markdown } of draft.data.operations) {
+    const blockId = typeof named === "string" ? readBlockId(named, openNote.blockIds) : named;
     // A field the operation does not use is a contradiction, not something to guess around.
     const positioned = op === "replace" || op === "insertAfter" || op === "delete";
     if (positioned !== (typeof blockId === "string")) return undefined;
