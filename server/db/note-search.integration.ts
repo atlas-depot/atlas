@@ -530,3 +530,41 @@ it("matches a word split across styled spans", async () => {
   });
   expect(result.passages.map((item) => item.match)).toEqual(["lexical"]);
 });
+
+it("derives the search vector when the session search_path is empty, as during pg_restore", async () => {
+  const text = (value: string) => ({ type: "text", text: value, styles: {} });
+  const content = {
+    format: "blocknote",
+    schemaVersion: 1,
+    blocks: [
+      {
+        id: "parent",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "link", href: "https://example.test/ferry", content: [text("Ferry")] }],
+        children: [
+          { id: "child", type: "paragraph", props: {}, content: [text("timetable")], children: [] },
+        ],
+      },
+    ],
+  };
+  const lexemes = await database.db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL search_path = ''`);
+    const inserted = await tx.execute<{ id: string }>(sql`
+      INSERT INTO public.notes (owner_id, title, content, created_at, updated_at)
+      VALUES (${randomUUID()}, 'Restore', ${JSON.stringify(content)}::jsonb, now(), now())
+      RETURNING id
+    `);
+    await tx.execute(sql`
+      UPDATE public.notes SET content = jsonb_set(content, '{blocks,0,children,0,content,0,text}',
+        '"schedule"') WHERE id = ${inserted.rows[0].id}
+    `);
+    const result = await tx.execute<{ words: string[] }>(sql`
+      SELECT tsvector_to_array(search_vector) AS words FROM public.notes
+      WHERE id = ${inserted.rows[0].id}
+    `);
+    return result.rows[0].words;
+  });
+  expect(lexemes).toEqual(expect.arrayContaining(["restore", "ferry", "schedule"]));
+  expect(lexemes).not.toContain("timetable");
+});
