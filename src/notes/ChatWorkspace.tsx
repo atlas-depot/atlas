@@ -332,8 +332,16 @@ export function ChatWorkspace({
     else if (deleteNotice) newConversationRef.current?.focus();
   }, [deleteFailure, deleteNotice]);
 
-  const controlsBusy =
-    !enabled || openingId !== null || creating || sending || acting || deletingId !== null;
+  const composerDisabled = !enabled || sending || creating || deletingId !== null;
+  const composerFocusPendingRef = useRef(false);
+  useEffect(() => {
+    // A disabled textarea ignores focus, so wait for the render that enables it.
+    if (composerDisabled || !composerFocusPendingRef.current) return;
+    composerFocusPendingRef.current = false;
+    composerRef.current?.focus();
+  }, [composerDisabled]);
+
+  const controlsBusy = composerDisabled || openingId !== null || acting;
   const hasUnsentInput = unsentMessage.trim().length > 0;
 
   useEffect(() => {
@@ -829,7 +837,7 @@ export function ChatWorkspace({
     try {
       const created = await createAndSelect(requestId);
       if (!created) return;
-      requestAnimationFrame(() => composerRef.current?.focus());
+      composerFocusPendingRef.current = true;
     } catch (error) {
       if (requestId !== openRequestIdRef.current) return;
       const kind = classifyFailure(error);
@@ -1791,7 +1799,7 @@ export function ChatWorkspace({
               maxLength={100_000}
               placeholder={presentation === "sidebar" ? "Ask Atlas…" : "Message"}
               value={unsentMessage}
-              disabled={!enabled || sending || creating || deletingId !== null}
+              disabled={composerDisabled}
               onChange={(event) => setUnsentMessage(event.target.value)}
               onKeyDown={(event) => {
                 // Enter sends, Shift+Enter adds a line. Skip while an IME is composing text.
