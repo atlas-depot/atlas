@@ -57,6 +57,24 @@ function presentWithSource(
   });
 }
 
+/**
+ * A delivered result removes the run's copy of its input and output. Cleanup of the remote
+ * session continues through the committed intent, so a retry can never deliver it again.
+ */
+export async function retireHandedOffRun(tx: Queries, owner: string, id: string, at: string) {
+  await tx
+    .update(organizeRuns)
+    .set({
+      state: { status: "cleaning" },
+      cleanupTarget: { status: "expired" },
+      input: null,
+      original: null,
+      expiresAt: null,
+      updatedAt: at,
+    })
+    .where(and(eq(organizeRuns.ownerId, owner), eq(organizeRuns.id, id)));
+}
+
 export function createNoteDraftStore(db: Database) {
   const purgeExpired = async () => {
     await db.delete(noteDrafts).where(lte(noteDrafts.expiresAt, sql`clock_timestamp()`));
@@ -145,17 +163,7 @@ export function createNoteDraftStore(db: Database) {
             updatedAt: at,
           })
           .returning();
-        await tx
-          .update(organizeRuns)
-          .set({
-            state: { status: "cleaning" },
-            cleanupTarget: { status: "expired" },
-            input: null,
-            original: null,
-            expiresAt: null,
-            updatedAt: at,
-          })
-          .where(and(eq(organizeRuns.ownerId, owner), eq(organizeRuns.id, id)));
+        await retireHandedOffRun(tx, owner, id, at);
         return { status: "ready", draft: await present(tx, draft) };
       });
     },
