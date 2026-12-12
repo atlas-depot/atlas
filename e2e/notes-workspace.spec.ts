@@ -3,7 +3,15 @@ import {
   expectEditorContent,
   expectReadOnlyNoteActions,
 } from "./notes-editor.ts";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+/** On touch layouts the navigation is a drawer behind the menu button; open it first. */
+async function revealNavigation(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(menu.or(page.getByRole("button", { name: "Collapse navigation" }))).toBeVisible();
+  if (await menu.isVisible()) await menu.click();
+}
 
 test("edit, keyboard save, and switching notes preserve the literal Markdown", async ({ page }) => {
   await page.goto("/");
@@ -89,7 +97,7 @@ test("dirty navigation can be cancelled or explicitly discarded, including with 
   await expect(page.getByRole("button", { name: "Keep editing" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(title).toHaveValue("Unsaved title");
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(title).toHaveValue("");
   await expect(title).toBeFocused();
@@ -117,7 +125,7 @@ test("empty and failed loading states have usable recovery", async ({ page }) =>
   );
   await page.goto("/?notesExample=empty");
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("My first note");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
@@ -174,7 +182,7 @@ test("a server-assigned note identity is used for subsequent updates, without du
 }) => {
   await page.goto("/?notesExample=empty");
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("New server note");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
@@ -272,14 +280,14 @@ test("an untouched new note can be left without a warning or explicitly saved em
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     "Project review",
   );
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("New note");
   await page.getByRole("button", { name: "Reading notes", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     "Reading notes",
   );
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
   await expect(page.getByRole("button", { name: "Untitled note", exact: true })).toBeVisible();
@@ -311,7 +319,7 @@ test("a forbidden save keeps input and blocks further writes", async ({ page }) 
   await expect(page.getByRole("alert")).toContainText("This request was blocked.");
   await expectEditorContent(source, "Preserve denied edit");
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Capture or ask", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "New note", exact: true })).toBeEnabled();
   const other = page.getByRole("button", { name: "Reading notes", exact: true });
   await expect(other).toBeEnabled();
   await other.click();
@@ -322,7 +330,7 @@ test("a forbidden save keeps input and blocks further writes", async ({ page }) 
   await expectEditorContent(source, /Next steps/);
   await source.fill("A different note remains readable, with writes blocked");
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
@@ -394,7 +402,8 @@ test("controls and preview remain usable across laptop, tablet and narrow touch 
       expect((await previewHeading.boundingBox())?.y).toBeLessThan(812);
   }
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("Unsaved mobile edit");
-  await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+  await revealNavigation(page);
+  await page.getByRole("button", { name: "New note", exact: true }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toBeVisible();
   for (const button of await dialog.getByRole("button").all())
@@ -435,7 +444,7 @@ test("deleting asks for confirmation, warns about unsaved edits, and selects the
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveCount(0);
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
   await expect(page.getByRole("status")).toHaveText("Note deleted. No notes left.");
-  await expect(page.getByRole("button", { name: "Capture or ask", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "New note", exact: true })).toBeFocused();
 });
 
 test("a stale delete keeps the note and requires comparison before a new confirmation", async ({

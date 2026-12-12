@@ -756,9 +756,6 @@
   .workspace-content {
     padding: 1.25rem 0.75rem 3rem;
   }
-  .workspace-note-list ul {
-    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  }
   .workspace-nav-action span {
     display: none;
   }
