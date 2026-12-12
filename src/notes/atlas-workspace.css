@@ -406,11 +406,42 @@
   color: var(--muted-foreground);
 }
 
-.atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor h2 {
-  font-size: 21px;
+/* BlockNote omits data-level on H1; H4-H6 keep BlockNote's own sizes. */
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"]:is(
+    :not([data-level]),
+    [data-level="2"],
+    [data-level="3"]
+  ) {
   font-weight: 600;
-  line-height: 28px;
   letter-spacing: -0.028em;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"]:not([data-level]) {
+  --level: 26px;
+  line-height: 34px;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"][data-level="2"] {
+  --level: 21px;
+  line-height: 28px;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"][data-level="3"] {
+  --level: 17px;
+  line-height: 24px;
+  letter-spacing: -0.012em;
 }
 
 .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor blockquote {
