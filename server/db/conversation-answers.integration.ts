@@ -317,6 +317,25 @@ it("counts the steer focus instruction before sending a prompt at the byte limit
   expect((await f.store.read(f.owner, f.id))?.recovery?.reason).toBe("context_budget");
 });
 
+it("answers without the open note when it is deleted before the question runs", async () => {
+  const f = await fixture();
+  const notes = createNoteStore(database.db);
+  const open = await f.note("Demo day", "Onat prepares the deck.");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "First" });
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Who?", focusNoteId: open.noteId });
+  expect(await notes.delete(f.owner, open.noteId, open.revision)).toEqual({ status: "deleted" });
+
+  f.fake.observe(f.result([], [], "Nothing saved."));
+  await f.first.refresh(f.owner, f.id);
+  expect(f.fake.calls.submit).toHaveLength(2);
+  const prompt = f.fake.calls.submit[1]!.message;
+  expect(prompt).toMatch(/Who\?$/);
+  expect(prompt).not.toContain(open.noteId);
+  expect(prompt).not.toContain("Open note");
+  await f.first.refresh(f.owner, f.id);
+  expect((await f.history()).at(-1)).toMatchObject({ role: "assistant", status: "no-support" });
+});
+
 it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {
   const f = await fixture();
   const other = await fixture();
