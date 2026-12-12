@@ -21,7 +21,11 @@ export type AnswerObservation =
   | { status: "running"; text: string }
   | { status: "result"; result: unknown; evidence: AnswerEvidence[]; researchUnavailable?: true }
   | { status: "cancelled"; text: string }
-  | { status: "failed"; text: string }
+  /**
+   * `noReply` marks a turn whose model wrote text and stopped without its structured reply.
+   * The inputs were fine, so the same attempt is worth repeating once.
+   */
+  | { status: "failed"; text: string; noReply?: true }
   | { status: "expired"; text: string };
 export type AnswerDelivery =
   | { status: "delivered"; sessionId: string; deliveryId: string }

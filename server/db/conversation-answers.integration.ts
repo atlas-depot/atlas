@@ -768,6 +768,36 @@ it.each([
   });
 });
 
+it("repeats an answer that ended without its reply once, in a fresh session", async () => {
+  const f = await fixture();
+  const answers = async () => (await f.history()).filter((message) => message.role === "assistant");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Question" });
+  f.fake.observe({ status: "failed", text: "I will answer.", noReply: true });
+  // Two processes see the failure; only one retry exists and it uses its own session.
+  await Promise.all([f.first.refresh(f.owner, f.id), f.second.refresh(f.owner, f.id)]);
+  await f.first.refresh(f.owner, f.id);
+  // Concurrent passes may resend under the same key; the runtime delivers each key once.
+  const attempts = () =>
+    new Set(f.fake.calls.submit.map((call) => `${call.sessionId} ${call.key}`));
+  expect(attempts().size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.message))).toEqual(new Set(["Question"]));
+  // The retry fails the same way and is not repeated again.
+  await f.first.refresh(f.owner, f.id);
+  await f.first.refresh(f.owner, f.id);
+  expect(attempts().size).toBe(2);
+  expect(await answers()).toMatchObject([
+    { status: "incomplete", reason: "failed" },
+    { status: "incomplete", reason: "failed" },
+  ]);
+  // Any other failure is left to the user's own Retry.
+  const other = await fixture();
+  await other.first.send(other.owner, other.id, randomUUID(), { text: "Question" });
+  other.fake.observe({ status: "failed", text: "" });
+  await other.first.refresh(other.owner, other.id);
+  await other.first.refresh(other.owner, other.id);
+  expect(other.fake.calls.submit).toHaveLength(1);
+});
+
 it("counts an explicit retry against the owner's running answers", async () => {
   const f = await fixture();
   const turns = createConversationTurns(database.db);

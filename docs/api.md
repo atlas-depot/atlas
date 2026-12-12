@@ -187,6 +187,11 @@ context could not be used: `history_unavailable`, `context_budget`, `summary_fai
 are saved and wait for `resume`, and `retry` returns `409` until then. A retry counts against
 the send limit and can return `429` with `Retry-After`. A read never blindly retries that
 question or unpauses the queue. Explicit retry uses the original accepted input identities and a new operation key.
+When the model writes text and stops without its structured reply, the failed answer is
+published as incomplete and the server starts one retry of it by itself, through the same path
+and with the same queue, capacity and rate limits. Its operation key is derived from the failed
+attempt, so only one such retry exists. A retry is never retried automatically, and one that
+cannot start leaves the incomplete answer for the user's own retry.
 Regeneration is available on a completed turn when a cited note still belongs to the user and its revision changed.
 It uses the original input IDs and steers in a fresh attempt with current source checks. Both answers remain in history.
 It shares retry's queue, capacity and rate limits. Replaying the same regeneration key returns the current conversation

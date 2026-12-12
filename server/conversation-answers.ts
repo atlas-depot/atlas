@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import type { z } from "zod";
 import type {
   ConversationStreamEndReason,
@@ -46,6 +46,15 @@ export function composeQuestion(texts: readonly string[]): string {
   return texts.length === 1
     ? texts[0]!
     : texts.map((text, index) => `Question ${index + 1}:\n${text}`).join("\n\n");
+}
+
+/**
+ * The operation key of the one automatic retry of an attempt. It is derived from the attempt,
+ * so every process and every repeated pass asks for the same retry and only one is created.
+ */
+export function automaticRetryOperation(turnId: string): string {
+  const hex = createHash("sha256").update(`automatic-retry:${turnId}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function finalization(observation: Exclude<AnswerObservation, { status: "running" }>, turn: Turn) {
@@ -327,6 +336,18 @@ export function createConversationAnswers({
       if (observation.status === "expired")
         await contexts.recover(owner, conversationId, turn.id, "runtime_expired");
       await turns.finalize(owner, conversationId, turn.id, finalization(observation, turn));
+      // The model sometimes writes its preview text and stops without the reply. Nothing was
+      // wrong with the inputs, so they are repeated once in a fresh session through the same
+      // path as a user's Retry. A retry is never retried, and one that cannot start (paused
+      // queue, owner at capacity, send budget spent) leaves the failed answer as it is.
+      if (observation.status === "failed" && observation.noReply && !turn.retryOfId) {
+        const inputIds = await turns.attemptInputs(owner, conversationId, turn.id);
+        if (inputIds?.length)
+          await turns.startAttempt(owner, conversationId, automaticRetryOperation(turn.id), {
+            inputIds,
+            retryOfId: turn.id,
+          });
+      }
     }
   }
 
