@@ -2160,7 +2160,7 @@ export function NotesWorkspace({
         {canShowChat && (
           <ChatWorkspace
             focusNoteId={saved?.note.id}
-            ask={asks[0]}
+            asks={asks}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))
             }
