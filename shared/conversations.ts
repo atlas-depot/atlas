@@ -179,6 +179,8 @@ export const conversationDeliveryPolicySchema = z.enum(["queue", "steer"]);
 export const sendConversationMessageSchema = z.strictObject({
   text: conversationTextSchema.refine((text) => text.trim().length > 0),
   policy: conversationDeliveryPolicySchema.default("queue"),
+  /** The note open beside chat when the message was sent; its evidence leads the answer. */
+  focusNoteId: z.uuid().optional(),
 });
 export const conversationSendSchema = z.strictObject({
   message: conversationMessageSchema,

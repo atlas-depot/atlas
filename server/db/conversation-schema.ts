@@ -164,6 +164,8 @@ export const conversationMessages = pgTable(
     role: text("role").$type<"user" | "assistant">().notNull(),
     deliveryPolicy: text("delivery_policy").$type<"queue" | "steer">(),
     text: text("text").notNull(),
+    /** Owned note open beside chat at send time. No foreign key: a later delete keeps the turn. */
+    focusNoteId: uuid("focus_note_id"),
     claimCitations: jsonb("claim_citations").$type<ClaimCitations>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })

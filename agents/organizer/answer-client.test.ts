@@ -522,6 +522,31 @@ await test("note search takes its owner from the bound session and refuses an un
   assert.deepEqual(searched, ["owner-alex"]);
 });
 
+await test("lexical fallback keeps the open note scope and respects cancellation", async () => {
+  const controller = new AbortController();
+  const searches: unknown[] = [];
+  const dependencies = {
+    ownerOfSession: async () => "owner-alex",
+    signal: controller.signal,
+    embed: async () => {
+      throw new Error("offline");
+    },
+    candidates: async (...args: unknown[]) => {
+      searches.push(args);
+      return { passages: [], coverage: { ready: 0, pending: 1, failed: 0 } };
+    },
+    record: async () => true,
+  };
+  const input = { query: "deck", noteId: source.noteId };
+  const result = await searchOwnedNotes("session-alex", input, dependencies);
+  assert.equal(result.semantic, "unavailable");
+  controller.abort();
+  await assert.rejects(searchOwnedNotes("session-alex", input, dependencies), {
+    name: "AbortError",
+  });
+  assert.deepEqual(searches, [["owner-alex", { query: "deck", vector: null }, 5, source.noteId]]);
+});
+
 await test("note search records every returned passage and withholds output it could not record", async () => {
   const recorded: unknown[] = [];
   const dependencies = (saved: boolean) => ({
