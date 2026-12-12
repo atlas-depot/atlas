@@ -158,7 +158,7 @@ test("Generate draft keeps its source and saves an edited derivative through rel
   await panel
     .getByRole("textbox", { name: "Draft title", exact: true })
     .fill("My edited derivative");
-  const draftContent = panel.getByRole("textbox", { name: /^(Note content|Markdown source)$/ });
+  const draftContent = panel.getByRole("textbox", { name: "Note content", exact: true });
   await draftContent.fill("Budget: 42 EUR.");
   await draftContent.press("End");
   await draftContent.press("Enter");
@@ -193,7 +193,7 @@ test("Generate draft keeps its source and saves an edited derivative through rel
   await page.goto(`/notes/${derivative.id}`);
   expect(await notes(page)).toEqual(after);
   await expectEditorContent(
-    page.getByRole("textbox", { name: /^(Note content|Markdown source)$/ }),
+    page.getByRole("textbox", { name: "Note content", exact: true }),
     /Keep this edit after reload\./,
   );
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
@@ -252,7 +252,7 @@ test("discarding an edited private draft preserves the Planning notes source acr
   await signIn(context, owner);
   await page.reload();
   await openEnhanced(page);
-  const draftEditor = panel.getByRole("textbox", { name: /^(Note content|Markdown source)$/ });
+  const draftEditor = panel.getByRole("textbox", { name: "Note content", exact: true });
   const edit = "Only the draft should contain this edit.";
   await draftEditor.press("End");
   await page.keyboard.insertText(edit);

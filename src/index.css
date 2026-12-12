@@ -40,15 +40,6 @@ body {
   gap: 1.25rem;
 }
 
-@media (min-width: 1200px) {
-  .note-detail {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .note-comparison {
-    grid-column: 1 / -1;
-  }
-}
-
 .note-list-button {
   height: auto;
   min-height: 44px;
@@ -56,10 +47,6 @@ body {
   overflow-wrap: anywhere;
   text-align: start;
   justify-content: start;
-}
-
-.note-source {
-  font-family: ui-monospace, monospace;
 }
 
 .markdown-preview {
@@ -99,22 +86,6 @@ body {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.note-source {
-  min-height: 8rem;
-  height: 10rem;
-  max-height: 45vh;
-  field-sizing: fixed;
-  resize: vertical;
-}
-
-@media (min-width: 1200px) {
-  .note-source {
-    min-height: 18rem;
-    height: 20rem;
-    max-height: 55vh;
-  }
-}
-
 .markdown-preview pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

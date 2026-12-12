@@ -41,7 +41,7 @@ describe("generated Markdown import", () => {
     "![Remote image](https://example.com/image.png)",
     "Claim[^1]\n\n[^1]: Evidence",
     "[Source][ref]\n\n[ref]: https://example.com",
-  ])("keeps unsupported content in source mode even if unchanged: %s", (source) => {
+  ])("does not import unsupported content even if unchanged: %s", (source) => {
     expect(canImportGeneratedMarkdown(source, source)).toBe(false);
   });
 });

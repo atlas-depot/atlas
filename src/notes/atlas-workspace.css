@@ -368,13 +368,7 @@
   .atlas-edited,
 .atlas-notes-shell[data-note-mode="enhanced"]
   .note-detail:has(.ai-draft-panel:not([hidden]))
-  :is(
-    .atlas-edited,
-    .atlas-original-actions,
-    .atlas-original-heading,
-    .atlas-original-editor,
-    .atlas-original-preview
-  ) {
+  :is(.atlas-edited, .atlas-original-actions, .atlas-original-heading, .atlas-original-editor) {
   display: none;
 }
 

@@ -21,7 +21,6 @@ import { classifyFailure, sameContent } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
 import { formatNoteTimestamp } from "./note-metadata";
-import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 
@@ -72,7 +71,6 @@ export function AIDraftPanel({
     content: initial.content,
   });
   const [valid, setValid] = useState(true);
-  const [mode, setMode] = useState<"loading" | "source" | "rich">("loading");
   const [history, setHistory] = useState<NoteEditorHistory | null>(null);
   const [saving, setSaving] = useState(false);
   const [savePending, setSavePending] = useState(false);
@@ -514,14 +512,10 @@ export function AIDraftPanel({
             initialContent={content.content}
             disabled={editingDisabled}
             onChange={(value) => edit({ ...current.current, content: value })}
-            onModeChange={setMode}
             onHistoryChange={setHistory}
             onValidityChange={reportEditorValidity}
           />
         </Suspense>
-        {mode === "source" && typeof content.content === "string" && (
-          <MarkdownPreview content={content.content} />
-        )}
         {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
       </div>
 

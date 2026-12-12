@@ -39,7 +39,7 @@ async function createInEditor(page: Page, title: string, content: string) {
   await page.goto("/");
   await startNote(page);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
-  await page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }).fill(content);
+  await page.getByRole("textbox", { name: "Note content", exact: true }).fill(content);
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByRole("status")).toHaveText("Saved");
 }
@@ -58,7 +58,7 @@ test("mobile keyboard CRUD persists through reload and deletion", async ({ page 
     content: paragraphDocument("# First version"),
   });
   await page.reload();
-  const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+  const source = page.getByRole("textbox", { name: "Note content", exact: true });
   await expectEditorContent(source, "# First version");
   await source.fill("# Updated through HTTP");
   await page.keyboard.press("ControlOrMeta+s");
@@ -117,7 +117,7 @@ test("a real competing edit returns 412 and preserves the local draft", async ({
     data: { title: "Shared revision", content: "Saved by another tab" },
   });
   expect(remote.status()).toBe(200);
-  const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+  const source = page.getByRole("textbox", { name: "Note content", exact: true });
   await source.fill("Keep my local work");
   const failure = page.waitForResponse(
     (response) => response.request().method() === "PUT" && response.status() === 412,
@@ -156,7 +156,7 @@ test("a lost committed POST replays one creation then saves newer local edits", 
   });
   await page.goto("/");
   await startNote(page);
-  const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+  const source = page.getByRole("textbox", { name: "Note content", exact: true });
   await source.fill("Original submitted draft");
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -185,9 +185,7 @@ test("switching synthetic accounts clears the editor and cannot read or write an
   const [aliceNote] = await listNotes(page);
   const read = await page.request.get(`/api/notes/${aliceNote.id}`);
   const tag = read.headers().etag;
-  await page
-    .getByRole("textbox", { name: /^(Markdown source|Note content)$/ })
-    .fill("Alice unsaved work");
+  await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Alice unsaved work");
   const bob = newAccount();
   await signIn(context, bob);
   await page.evaluate("window.dispatchEvent(new Event('focus'))");
@@ -308,7 +306,7 @@ test("structured blocks persist IDs, nested lists and tables through save and AP
   });
 });
 
-test("a malformed table names its missing delimiter and survives the saved-note round trip", async ({
+test("a legacy Markdown note opens rich from the real API and stays a string until edited", async ({
   page,
 }, testInfo) => {
   // Figure 7 content, plus the issue's fenced copy requirement.
@@ -338,8 +336,6 @@ test("a malformed table names its missing delimiter and survives the saved-note 
     table,
     "```",
   ].join("\n");
-  const delimiterFixed = content.replace("| --- |\n", "| --- | --- |\n");
-  const corrected = delimiterFixed.replace("| Check sources | Open |", "| Check sources | Done |");
 
   const created = await page.request.post("/api/notes", {
     headers: { Origin: origin, "Idempotency-Key": randomUUID() },
@@ -356,16 +352,35 @@ test("a malformed table names its missing delimiter and survives the saved-note 
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     "Evaluation checklist",
   );
-  const source = page.getByRole("textbox", { name: "Markdown source", exact: true });
-  await expect(source).toHaveValue(content);
-  const warning = page.locator('[data-test="markdown-table-warning"]');
-  await expect(warning).toHaveCount(1);
-  await expect(warning).toContainText("Table needs two delimiter cells.");
-  await expect(warning).toContainText("The second one is missing.");
-  await expect(warning).toContainText("Add the missing cell:");
-  await expect(warning).toContainText("| --- | --- |");
+  const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+  await expect(editor.getByRole("heading", { level: 2 })).toHaveText([
+    "Evaluation set",
+    "Review checklist",
+    "Example check",
+    "Table source example",
+  ]);
+  // BlockNote reads a delimiter row with a missing cell as a table; every cell keeps its text.
+  await expect(editor.locator("table td, table th")).toHaveText([
+    "Task",
+    "Status",
+    "Check sources",
+    "Open",
+  ]);
+  await expect(editor.locator('[data-content-type="bulletListItem"]')).toHaveText(
+    "Check each answer against its source.",
+  );
+  await expect(editor.getByRole("link", { name: "Meeting agenda" })).toHaveAttribute(
+    "href",
+    "https://example.com/meeting-agenda",
+  );
+  await expect(editor.locator(".note-code-block code")).toHaveText([
+    "within_target = result_rank <= 3",
+    table,
+  ]);
+  await expect(page.getByRole("status")).toHaveText("Saved");
+  expect((await readNote(page, note.id)).content).toBe(content);
   await page.screenshot({
-    path: testInfo.outputPath("malformed-table-before.png"),
+    path: testInfo.outputPath("legacy-markdown-opened.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 375, height: 812 });
@@ -373,68 +388,30 @@ test("a malformed table names its missing delimiter and survives the saved-note 
     true,
   );
   await page.screenshot({
-    path: testInfo.outputPath("malformed-table-before-mobile.png"),
+    path: testInfo.outputPath("legacy-markdown-opened-mobile.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await source.fill(delimiterFixed);
-  await expect(page.getByRole("status")).toHaveText("Unsaved changes");
-  await expect(warning).toHaveCount(0);
-  const preview = page.getByRole("region", { name: "Markdown preview" });
-  await expect(preview.locator("table")).toHaveCount(1);
-  await expect(preview.locator("table")).toContainText("Open");
-
-  await source.fill(corrected);
+  const heading = editor.getByRole("heading", { name: "Evaluation set" });
+  const box = await heading.boundingBox();
+  await heading.click({ position: { x: (box?.width ?? 0) - 4, y: (box?.height ?? 0) / 2 } });
+  await page.keyboard.type(" v2");
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByRole("status")).toHaveText("Saved");
-  const saved = await readNote(page, note.id);
-  expect(typeof saved.content).toBe("string");
-  expect(saved.content).toBe(corrected);
+  const saved = (await readNote(page, note.id)).content;
+  expect(typeof saved).toBe("object");
+  const texts: string[] = [];
+  JSON.stringify(saved, (key, value: unknown) => {
+    if (key === "text" && typeof value === "string") texts.push(value);
+    return value;
+  });
+  expect(texts[0]).toBe("Evaluation set v2");
+  expect(texts).toEqual(expect.arrayContaining(["Check sources", "Open", table]));
 
   await page.reload();
-  await expect(source).toHaveValue(corrected);
-  await expect(warning).toHaveCount(0);
-  const rendered = page.getByRole("region", { name: "Markdown preview" });
-  const renderedTable = rendered.locator("table");
-  await expect(renderedTable).toHaveCount(1);
-  await expect(renderedTable.locator("th").nth(0)).toHaveText("Task");
-  await expect(renderedTable.locator("th").nth(1)).toHaveText("Status");
-  await expect(renderedTable.locator("td").nth(0)).toHaveText("Check sources");
-  await expect(renderedTable.locator("td").nth(1)).toHaveText("Done");
-  await expect(rendered.getByRole("heading", { name: "Evaluation set" })).toBeVisible();
-  await expect(
-    rendered.getByText("Set aside time for a trial run before collecting results."),
-  ).toBeVisible();
-  await expect(rendered.getByRole("heading", { name: "Review checklist" })).toBeVisible();
-  await expect(rendered.getByText("Check each answer against its source.")).toBeVisible();
-  await expect(rendered.getByRole("heading", { name: "Example check" })).toBeVisible();
-  await expect(rendered.getByRole("link", { name: "Meeting agenda" })).toHaveAttribute(
-    "href",
-    "https://example.com/meeting-agenda",
-  );
-  await expect(
-    rendered.locator("pre code").filter({ hasText: "within_target = result_rank <= 3" }),
-  ).toBeVisible();
-  const fencedTable = rendered.locator("pre code").filter({ hasText: "| Check sources | Open |" });
-  await expect(fencedTable).toContainText("| --- |");
-  await expect(fencedTable).not.toContainText("| --- | --- |");
-  await rendered.screenshot({
-    path: testInfo.outputPath("malformed-table-after-preview.png"),
-  });
-  await page.screenshot({
-    path: testInfo.outputPath("malformed-table-after.png"),
-    fullPage: true,
-  });
-
-  await page.setViewportSize({ width: 375, height: 812 });
-  expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
-    true,
-  );
-  await page.screenshot({
-    path: testInfo.outputPath("malformed-table-after-mobile.png"),
-    fullPage: true,
-  });
+  await expect(editor.getByRole("heading", { level: 2 }).first()).toHaveText("Evaluation set v2");
+  await expect(editor.locator(".note-code-block code").last()).toHaveText(table);
 });
 
 test("keyboard search opens a source and hides unsupported real API candidates on mobile", async ({

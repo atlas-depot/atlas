@@ -283,7 +283,7 @@ async function inspectDraftOriginal(draft: Locator) {
 
 const panel = (page: Page) => page.getByRole("region", { name: "AI draft", exact: true });
 const draftEditor = (page: Page) =>
-  panel(page).getByRole("textbox", { name: /^(Note content|Markdown source)$/ });
+  panel(page).getByRole("textbox", { name: "Note content", exact: true });
 
 test("Generate draft binds the saved revision and preserves source while draft edits survive reload", async ({
   page,
@@ -317,7 +317,7 @@ test("Generate draft binds the saved revision and preserves source while draft e
   await expect(panel(page)).toBeHidden();
   const original = page.getByRole("region", { name: "Original note", exact: true });
   await expectEditorContent(
-    original.getByRole("textbox", { name: /^(Note content|Markdown source)$/ }),
+    original.getByRole("textbox", { name: "Note content", exact: true }),
     "Original note",
   );
   await openEnhanced(page);
@@ -629,9 +629,6 @@ test("generated Markdown imports into rich blocks and persists JSON before any m
     panel(page).getByRole("textbox", { name: "Note content", exact: true }),
   ).toBeVisible();
   await expect(
-    panel(page).getByRole("textbox", { name: "Markdown source", exact: true }),
-  ).toHaveCount(0);
-  await expect(
     panel(page).getByRole("heading", { name: "Synthetic acceptance picnic", exact: true }),
   ).toBeVisible();
   await expect(panel(page).locator("code.bn-inline-content")).toHaveText(code);
@@ -663,26 +660,28 @@ test("generated Markdown imports into rich blocks and persists JSON before any m
   expect(state.source.content).toBe("Original note");
 });
 
-test("unsupported generated Markdown stays exact editable source with no remote image loading", async ({
+test("unsupported generated Markdown opens rich as literal text, loads no image and saves its exact string", async ({
   page,
 }) => {
   const state = await fixture(page);
   state.resumeDraft();
-  const markdown =
-    "<div>Keep literal HTML</div>\n\n![Private diagram](https://untrusted.example.test/private.png)";
+  const html = "<div>Keep literal HTML</div>";
+  const image = "![Private diagram](https://untrusted.example.test/private.png)";
+  const markdown = `${html}\n\n${image}`;
   if (state.draft) state.draft.content = markdown;
   const remoteRequests: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("untrusted.example.test")) remoteRequests.push(request.url());
   });
+  await page.clock.install();
   await page.goto("/");
   await openEnhanced(page);
-  await expect(
-    panel(page).getByRole("textbox", { name: "Markdown source", exact: true }),
-  ).toHaveValue(markdown);
-  await expect(panel(page).getByRole("textbox", { name: "Note content", exact: true })).toHaveCount(
-    0,
-  );
+  const editor = panel(page).getByRole("textbox", { name: "Note content", exact: true });
+  await expect(editor.locator('[data-content-type="paragraph"]')).toHaveText([html, image]);
+  await expect(editor.locator("img")).toHaveCount(0);
+  // An import would write the converted draft after opening; this one stays a string.
+  await page.clock.runFor(5_000);
+  expect(state.draft?.content).toBe(markdown);
   await (await draftAction(panel(page), "Save as new note")).click();
   await expect(panel(page)).toHaveCount(0);
   expect(state.saved?.content).toBe(markdown);
@@ -799,17 +798,15 @@ test("missing run recovery stays retryable while the delivered-draft check is un
   );
 });
 
-test("invalid source-mode draft edits show validation and recover after correction", async ({
-  page,
-}) => {
+test("invalid draft edits show validation and recover after correction", async ({ page }) => {
   const state = await fixture(page);
   state.resumeDraft();
   const original = "<div>Keep this source</div>";
   if (state.draft) state.draft.content = original;
   await page.goto("/");
   await openEnhanced(page);
-  const editor = panel(page).getByRole("textbox", { name: "Markdown source", exact: true });
-  await expect(editor).toHaveValue(original);
+  const editor = panel(page).getByRole("textbox", { name: "Note content", exact: true });
+  await expectEditorContent(editor, original);
   await editor.fill(original + "\u0000");
   await expect(panel(page).getByRole("alert")).toContainText("This content cannot be saved yet.");
   await expect(await draftAction(panel(page), "Save as new note")).toBeDisabled();
@@ -819,7 +816,9 @@ test("invalid source-mode draft edits show validation and recover after correcti
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
   await expect(await draftAction(panel(page), "Save as new note")).toBeEnabled();
   await page.keyboard.press("Escape");
-  await expect.poll(() => state.draft?.content).toBe(original + " corrected");
+  await expect
+    .poll(() => blockNoteDocumentSchema.safeParse(state.draft?.content).data?.blocks[0]?.content)
+    .toEqual([{ type: "text", text: original + " corrected", styles: {} }]);
   await panel(page)
     .getByRole("textbox", { name: "Draft title", exact: true })
     .fill("Bad\u0000title");
@@ -832,7 +831,9 @@ test("invalid source-mode draft edits show validation and recover after correcti
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
   await (await draftAction(panel(page), "Save as new note")).click();
   await expect(panel(page)).toHaveCount(0);
-  expect(state.saved?.content).toBe(original + " corrected");
+  expect(blockNoteDocumentSchema.parse(state.saved?.content).blocks[0]?.content).toEqual([
+    { type: "text", text: original + " corrected", styles: {} },
+  ]);
   expect(state.saved?.title).toBe("Corrected title");
 });
 
@@ -1033,7 +1034,7 @@ test("a source changed after handoff keeps the draft's bound origin when saved",
   expect(state.source.title).toBe("Source edited later");
 });
 
-test("an uncertain source-mode save leaves its exact text selectable and copyable", async ({
+test("an uncertain save of a Markdown draft leaves its text selectable and copyable", async ({
   page,
   context,
 }) => {
@@ -1045,8 +1046,9 @@ test("an uncertain source-mode save leaves its exact text selectable and copyabl
   if (state.draft) state.draft.content = source;
   await page.goto("/");
   await openEnhanced(page);
-  const editor = panel(page).getByRole("textbox", { name: "Markdown source", exact: true });
-  await expect(editor).toHaveValue(source);
+  const editor = panel(page).getByRole("textbox", { name: "Note content", exact: true });
+  const paragraphs = editor.locator('[data-content-type="paragraph"]');
+  await expect(paragraphs).toHaveText(["<div>Keep this exact source</div>", "$unconverted$"]);
   state.loseFinalSave();
   await (await draftAction(panel(page), "Save as new note")).click();
   await expect(panel(page)).toContainText("Could not confirm the new note was saved.");
@@ -1059,13 +1061,14 @@ test("an uncertain source-mode save leaves its exact text selectable and copyabl
   await panel(page).getByRole("button", { name: "Retry saving note", exact: true }).click();
   await expect(panel(page)).toContainText("The saved note may have changed or been deleted.");
   await page.evaluate("navigator.clipboard.writeText('not copied')");
-  await editor.focus();
-  await expect(editor).toBeFocused();
-  await page.keyboard.press("ControlOrMeta+a");
+  // The read-only rich editor is not focusable; its text is selected like page text.
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await editor.selectText();
   await page.keyboard.press("ControlOrMeta+c");
   expect(await page.evaluate("navigator.clipboard.readText()")).toBe(source);
+  await paragraphs.first().click();
   await page.keyboard.type("Must not replace the draft");
-  await expect(editor).toHaveValue(source);
+  await expect(paragraphs).toHaveText(["<div>Keep this exact source</div>", "$unconverted$"]);
   expect(state.saves).toBe(1);
 });
 
@@ -1259,7 +1262,7 @@ test("instructed organize of Planning notes compares exact original, preserves m
   await expectEditorContent(
     page
       .getByRole("region", { name: "Original note", exact: true })
-      .getByRole("textbox", { name: /^(Note content|Markdown source)$/ }),
+      .getByRole("textbox", { name: "Note content", exact: true }),
     planningBody,
   );
 });

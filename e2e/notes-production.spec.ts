@@ -9,6 +9,7 @@ import {
 } from "./notes-editor.ts";
 import { readFile, readdir } from "node:fs/promises";
 import { createNoteSchema, updateNoteSchema, type Note, type CreateNote } from "../shared/notes.ts";
+import { blockNoteDocumentSchema } from "../shared/document.ts";
 import { formatConversationLabel } from "../src/notes/conversation-store.ts";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -153,7 +154,7 @@ test.describe("loading and selection", () => {
     await page.setViewportSize({ width: 375, height: 812 });
     await disableDeviceDrafts(page);
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     const notes = await openNotesList(page);
     const shortButton = notes.getByRole("button", { name: "A", exact: true });
@@ -201,7 +202,7 @@ test.describe("loading and selection", () => {
     );
     await disableDeviceDrafts(page);
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await openNotesList(page);
     await page.getByRole("button", { name: "Deleted elsewhere", exact: true }).click();
@@ -253,7 +254,7 @@ test.describe("loading and selection", () => {
     });
     await disableDeviceDrafts(page);
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await openNotesList(page);
     await page.getByRole("button", { name: "B", exact: true }).click();
@@ -277,24 +278,121 @@ test.describe("loading and selection", () => {
     expect(otherReads).toBe(2);
   });
 
-  test("legacy import preserves remote media and raw HTML as inert source", async ({ page }) => {
-    const content =
-      '# Legacy\n\n![remote](https://untrusted.example.test/tracker.png)\n\n<script>window.atlasInjected = true</script>\n\n<div onclick="alert(1)">Custom HTML</div>';
-    const note = { ...serverNote, content };
-    let remoteRequests = 0;
-    await page.route("https://untrusted.example.test/**", (route) => {
-      remoteRequests++;
-      return route.abort();
+  test("a legacy Markdown list opens in the rich editor and writes nothing until edited", async ({
+    page,
+  }) => {
+    const note = {
+      ...serverNote,
+      content:
+        "# Weekly plan\n\n- Draft the agenda\n- Book the room\n  - Ask facilities\n- Send invites\n\n- [ ] Pending task\n- [x] Completed task\n",
+    };
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET" && request.url().includes("/api/notes")) {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
     });
     await serveNotes(page, [[note, '"legacy"']]);
+    await page.clock.install();
     await page.goto("/");
-    await expect(page.getByRole("textbox", { name: "Markdown source", exact: true })).toHaveValue(
-      content,
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    await expect(editor.getByRole("heading", { level: 1 })).toHaveText("Weekly plan");
+    await expect(editor.locator('[data-content-type="bulletListItem"]')).toHaveText([
+      "Draft the agenda",
+      "Book the room",
+      "Ask facilities",
+      "Send invites",
+    ]);
+    const tasks = editor.locator('[data-content-type="checkListItem"]');
+    await expect(tasks).toHaveText(["Pending task", "Completed task"]);
+    await expect(tasks.getByRole("checkbox")).toHaveCount(2);
+    await expect(tasks.nth(0).getByRole("checkbox")).not.toBeChecked();
+    await expect(tasks.nth(1).getByRole("checkbox")).toBeChecked();
+    // Autosave fires 650 ms after a change; run well past it.
+    await page.clock.runFor(5_000);
+    await expect(page.getByRole("status")).toHaveText("Saved");
+    expect(writes).toEqual([]);
+  });
+
+  test("unsupported legacy Markdown stays literal, loads nothing, and saves as blocks once edited", async ({
+    page,
+  }) => {
+    const fragments = [
+      "See <kbd>Ctrl</kbd> + <kbd>S</kbd>.<br>",
+      '<div class="callout">Raw **HTML** block</div>',
+      "<!-- private reminder -->",
+      "<script>window.atlasInjected = true</script>",
+      "A claim needs support.[^1]",
+      "Read [the guide][guide] and the ",
+      '[titled link](https://example.com/t "Tooltip")',
+      "[Run this](javascript:alert(1)) or [](https://example.com/empty).",
+      "![Diagram](https://untrusted.example.test/diagram.png)",
+      "![Badge](https://untrusted.example.test/badge.svg)",
+      "<b>indented code</b> *kept*",
+      "[^1]: Footnote text.",
+      '[guide]: https://example.com/guide "Guide title"',
+    ];
+    const content = [
+      "## Sources",
+      fragments[0],
+      fragments[1],
+      fragments[2],
+      fragments[3],
+      fragments[4],
+      `${fragments[5]}${fragments[6]}.`,
+      fragments[7],
+      fragments[8],
+      `[${fragments[9]}](https://example.com/badge)`,
+      `    ${fragments[10]}`,
+      fragments[11],
+      fragments[12],
+    ].join("\n\n");
+    const note = { ...serverNote, content };
+    const remote: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("untrusted.example.test")) remote.push(request.url());
+    });
+    const saves: unknown[] = [];
+    await serveNotes(page, [[note, '"legacy"']]);
+    await page.route(`**/api/notes/${firstId}`, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      const payload = updateNoteSchema.parse(route.request().postDataJSON());
+      saves.push(payload.content);
+      await route.fulfill({ json: { ...note, ...payload }, headers: { ETag: '"edited"' } });
+    });
+    await page.goto("/");
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
+    await expect(editor.getByRole("heading", { level: 2 })).toHaveText("Sources");
+    // Each fragment reads as plain characters, in source order, in an ordinary block.
+    const text = await editor.innerText();
+    const positions = fragments.map((fragment) => text.indexOf(fragment));
+    expect(positions.filter((position) => position < 0)).toEqual([]);
+    expect(positions).toEqual(positions.toSorted((left, right) => left - right));
+    await expect(
+      editor.locator('[data-content-type="paragraph"]').filter({ hasText: fragments[1] }),
+    ).toHaveCount(1);
+    await expect(editor.locator(".note-code-block code")).toHaveText(fragments[10]);
+    await expect(editor.getByRole("link", { name: fragments[9] })).toHaveAttribute(
+      "href",
+      "https://example.com/badge",
     );
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeHidden();
-    expect(remoteRequests).toBe(0);
+    await expect(editor.locator("img, script, iframe, kbd, .callout")).toHaveCount(0);
     expect(await page.evaluate("window.atlasInjected")).toBeUndefined();
-    await expect(page.locator(".markdown-preview img, .markdown-preview script")).toHaveCount(0);
+    expect(saves).toEqual([]);
+
+    const heading = editor.getByRole("heading", { level: 2 });
+    const box = await heading.boundingBox();
+    await heading.click({ position: { x: (box?.width ?? 0) - 4, y: (box?.height ?? 0) / 2 } });
+    await page.keyboard.type(" edited");
+    await expect.poll(() => saves.length).toBe(1);
+    const texts: string[] = [];
+    JSON.stringify(blockNoteDocumentSchema.parse(saves[0]), (key, value: unknown) => {
+      if (key === "text" && typeof value === "string") texts.push(value);
+      return value;
+    });
+    expect(texts[0]).toBe("Sources edited");
+    for (const fragment of fragments) expect(texts.join("")).toContain(fragment);
+    expect(remote).toEqual([]);
   });
 });
 
@@ -333,7 +431,7 @@ test.describe("saving and conflicts", () => {
       });
     });
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Individual HTTP source");
     await expect(
       (await openNotesList(page)).getByRole("button", { name: "HTTP contract", exact: true }),
@@ -423,14 +521,12 @@ test.describe("saving and conflicts", () => {
       });
     });
     await page.goto("/");
-    await page
-      .getByRole("textbox", { name: /^(Markdown source|Note content)$/ })
-      .fill("Local edit");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Local edit");
     await page.keyboard.press("ControlOrMeta+s");
     await page.getByRole("button", { name: "Compare latest" }).click();
     await page.getByRole("button", { name: "Retry opening", exact: true }).click();
     await expectEditorContent(
-      page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }),
+      page.getByRole("textbox", { name: "Note content", exact: true }),
       "Local edit",
     );
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
@@ -485,7 +581,7 @@ test.describe("saving and conflicts", () => {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await setDeviceOffline(page, true);
     await source.fill("Previous device draft");
     await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
@@ -596,7 +692,7 @@ test.describe("autosave and device recovery", () => {
         return route.fulfill({ json: note, headers: { ETag: `"v${writes + 1}"` } });
       });
       await page.goto("/");
-      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      const editor = page.getByRole("textbox", { name: "Note content", exact: true });
       await expectEditorContent(editor, "Original text");
       const notes = await openNotesList(page);
       const time = new Date();
@@ -632,7 +728,7 @@ test.describe("autosave and device recovery", () => {
       });
     });
     await page.goto("/");
-    const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(editor, "Original text");
     await editor.fill("Keep this edit");
     const status = page.getByRole("status").filter({ hasText: "Your notes are not available yet" });
@@ -667,7 +763,7 @@ test.describe("autosave and device recovery", () => {
       return route.fulfill({ json: first, headers: { ETag: `"v${version}"` } });
     });
     await page.goto("/");
-    const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     const title = page.getByRole("textbox", { name: "Title", exact: true });
     await expectEditorContent(editor, "Original text");
     await setDeviceOffline(page, true);
@@ -741,7 +837,7 @@ test.describe("autosave and device recovery", () => {
         });
       });
       await page.goto("/");
-      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      const editor = page.getByRole("textbox", { name: "Note content", exact: true });
       await expectEditorContent(editor, "Original text");
       await setDeviceOffline(page, true);
       await editor.fill("Copy on the device");
@@ -995,7 +1091,7 @@ test.describe("autosave and device recovery", () => {
       });
     });
     await page.goto("/");
-    const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(editor, "Original text");
     await setDeviceOffline(page, true);
     await editor.fill("Unsynced edit");
@@ -1057,7 +1153,7 @@ test.describe("autosave and device recovery", () => {
         route.fulfill({ json: other, headers: { ETag: '"other-v1"' } }),
       );
       await page.goto("/");
-      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      const editor = page.getByRole("textbox", { name: "Note content", exact: true });
       await expectEditorContent(editor, "Original text");
       await setDeviceOffline(page, true);
       await editor.fill("Unlisted local edit");
@@ -1163,7 +1259,7 @@ test.describe("autosave and device recovery", () => {
         route.fulfill({ json: other, headers: { ETag: '"other-v1"' } }),
       );
       await page.goto("/");
-      const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      const editor = page.getByRole("textbox", { name: "Note content", exact: true });
       await expectEditorContent(editor, "Original text");
       await setDeviceOffline(page, true);
       await editor.fill("Keep my local copy");
@@ -1262,7 +1358,7 @@ test.describe("create and delete", () => {
         : route.fallback(),
     );
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await source.fill("Unsaved delete draft");
     await openNoteDeleteDialog(page);
@@ -1304,7 +1400,7 @@ test.describe("create and delete", () => {
     }
 
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "First content");
     await openNoteDeleteDialog(page);
     const confirm = page.getByRole("alertdialog", { name: "Delete note?", exact: true });
@@ -1369,7 +1465,7 @@ test.describe("create and delete", () => {
     });
 
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await source.fill("Local delete draft");
     await openNoteDeleteDialog(page);
@@ -1408,7 +1504,7 @@ test.describe("create and delete", () => {
         : route.fallback(),
     );
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await openNoteDeleteDialog(page);
     await page.getByRole("button", { name: "Delete permanently", exact: true }).click();
@@ -1444,7 +1540,7 @@ test.describe("create and delete", () => {
     });
     await page.goto("/");
     const title = page.getByRole("textbox", { name: "Title", exact: true });
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await source.fill("Uncertain delete draft");
     await openNoteDeleteDialog(page);
@@ -1514,7 +1610,7 @@ test.describe("create and delete", () => {
       });
       await page.goto("/");
       await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
-      const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+      const source = page.getByRole("textbox", { name: "Note content", exact: true });
       await source.fill("Original submitted text");
       await page.keyboard.press("ControlOrMeta+s");
       await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -1561,7 +1657,7 @@ test.describe("create and delete", () => {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Preserve this draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -1657,7 +1753,7 @@ test.describe("recovery and auth", () => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/");
     await expectEditorContent(
-      page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }),
+      page.getByRole("textbox", { name: "Note content", exact: true }),
       "Private note content",
     );
     const account = page.getByRole("button", {
@@ -1691,7 +1787,7 @@ test.describe("recovery and auth", () => {
     await serveNotes(page, [[privateNote, '"private-v1"']]);
     await disableDeviceDrafts(page);
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Private note content");
     await source.fill("Keep this unsaved sign-out draft");
     await page.getByRole("button", { name: `Account, ${browserUser.email}`, exact: true }).click();
@@ -1757,7 +1853,7 @@ test.describe("recovery and auth", () => {
     );
 
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Alice first content");
     await openNotesList(page);
     await page.getByRole("button", { name: "Alice second", exact: true }).click();
@@ -1799,7 +1895,7 @@ test.describe("recovery and auth", () => {
       await page.goto("/");
       if (operation === "save") {
         await page
-          .getByRole("textbox", { name: /^(Markdown source|Note content)$/ })
+          .getByRole("textbox", { name: "Note content", exact: true })
           .fill("Preserve stalled edit");
         await page.keyboard.press("ControlOrMeta+s");
       }
@@ -1822,7 +1918,7 @@ test.describe("recovery and auth", () => {
         ).toBeEnabled();
       if (operation === "save")
         await expectEditorContent(
-          page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }),
+          page.getByRole("textbox", { name: "Note content", exact: true }),
           "Preserve stalled edit",
         );
     });
@@ -1844,7 +1940,7 @@ test.describe("recovery and auth", () => {
       route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Missing" } } }),
     );
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     await openNotesList(page);
     await page.getByRole("button", { name: "B", exact: true }).click();
@@ -1895,7 +1991,7 @@ test.describe("recovery and auth", () => {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Alice private draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -1949,7 +2045,7 @@ test.describe("recovery and auth", () => {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Keep my draft while offline");
     sessionFails = true;
     await page.evaluate("window.dispatchEvent(new Event('focus'))");
@@ -2015,9 +2111,7 @@ test.describe("search and source opening", () => {
     await query.press("Enter");
     const open = search.getByRole("button", { name: "Open source", exact: true });
     await expect(open).toBeEnabled();
-    await page
-      .getByRole("textbox", { name: /^(Markdown source|Note content)$/ })
-      .fill("Updated text");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Updated text");
     const request = page.waitForRequest((request) => request.method() === "PUT");
     await page.keyboard.press("ControlOrMeta+s");
     await request;
@@ -2063,7 +2157,7 @@ test.describe("search and source opening", () => {
     );
 
     await page.goto("/");
-    const source = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(source, "Original text");
     const search = await openSearch(page);
     await search.getByLabel("Search saved notes").fill("original");
@@ -2140,7 +2234,7 @@ test.describe("search and source opening", () => {
       await expect(panel).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("A");
       await expectEditorContent(
-        page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ }),
+        page.getByRole("textbox", { name: "Note content", exact: true }),
         "Original text",
       );
     }
@@ -2219,7 +2313,7 @@ test.describe("search and source opening", () => {
   });
 
   for (const width of [375, 1280]) {
-    for (const syntax of ["plain", "source-only"]) {
+    for (const syntax of ["plain", "raw HTML"]) {
       test(`reveals the exact ${syntax} Markdown match at ${width}px without reselecting edits`, async ({
         page,
       }, testInfo) => {
@@ -2257,45 +2351,23 @@ test.describe("search and source opening", () => {
         await search.getByLabel("Search saved notes").fill("matched evidence");
         await search.getByLabel("Search saved notes").press("Enter");
         await search.getByRole("button", { name: "Open source", exact: true }).press("Enter");
-        const source = page.getByRole("textbox", { name: "Markdown source", exact: true });
-        if (syntax === "plain") {
-          await expect(source).toHaveCount(0);
-          const block = page.locator('[data-cited-block="true"]');
-          await expect(block).toContainText(evidence);
-          await expect(block).toBeFocused();
-          await expect(block).toBeInViewport();
-        } else {
-          await expect(source).toBeFocused();
-          await expect
-            .poll(() =>
-              source.evaluate((element: { selectionStart: number; selectionEnd: number }) => ({
-                start: element.selectionStart,
-                end: element.selectionEnd,
-              })),
-            )
-            .toEqual({ start: prefix.length, end: prefix.length + evidence.length });
-          expect(await source.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-          await expect(source).toBeInViewport();
-        }
+        // Raw HTML stays literal text, so its blocks keep their place in the source ranges.
+        const block = page.locator('[data-cited-block="true"]');
+        await expect(block).toHaveText(evidence);
+        await expect(block).toBeFocused();
+        await expect(block).toBeInViewport();
+        await expect(page.getByRole("note")).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Save", exact: true })).toBeHidden();
         expect(
           await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
         ).toBe(true);
         await page.screenshot({
-          path: testInfo.outputPath(`markdown-source-${syntax}-${width}.png`),
+          path: testInfo.outputPath(`markdown-source-${syntax.replace(" ", "-")}-${width}.png`),
         });
-        if (syntax === "plain") {
-          await page
-            .getByRole("textbox", { name: "Note content", exact: true })
-            .fill("Locally rewritten evidence");
-          await expect(page.locator('[data-cited-block="true"]')).toHaveCount(0);
-        } else {
-          await source.press("ArrowRight");
-          await source.pressSequentially(" More context");
-          await expect(source).toHaveValue(
-            `${prefix}${evidence} More context\n\nTrailing context.`,
-          );
-        }
+        await page
+          .getByRole("textbox", { name: "Note content", exact: true })
+          .fill("Locally rewritten evidence");
+        await expect(page.locator('[data-cited-block="true"]')).toHaveCount(0);
         await expect(page.locator("[data-cited-range]")).toHaveCount(0);
         await expect(page.getByRole("region", { name: "Opened source" })).toContainText(
           "unsaved changes",
@@ -2504,7 +2576,7 @@ test.describe("search and source opening", () => {
 
     await disableDeviceDrafts(page);
     await page.goto("/");
-    const editor = page.getByRole("textbox", { name: /^(Markdown source|Note content)$/ });
+    const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     await expectEditorContent(editor, "Initial");
     await setDeviceOffline(page, true);
     await editor.fill("Unsaved local edit");
@@ -4225,11 +4297,13 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(checklistDetails).toContainText("Source note unavailable");
     await expect(checklistDetails.getByRole("link")).toHaveCount(0);
 
-    // Clicking the raw inline link in Markdown preview exercises the 404 auth boundary
-    // and displays a keyboard-dismissible unavailable state without leaking Alice's note.
-    const preview = page.getByRole("region", { name: "Markdown preview" });
+    // Opening the legacy note's inline link exercises the 404 auth boundary and displays a
+    // keyboard-dismissible unavailable state without leaking Alice's note.
     const deniedBefore = bobDeniedReads;
-    await preview.getByRole("link", { name: "external reference", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Note content", exact: true })
+      .getByRole("link", { name: "external reference", exact: true })
+      .click({ modifiers: ["ControlOrMeta"] });
     await expect.poll(() => bobDeniedReads).toBeGreaterThan(deniedBefore);
     const unavailableBanner = page.getByRole("region", { name: "Unavailable source" });
     await expect(unavailableBanner).toBeVisible();
