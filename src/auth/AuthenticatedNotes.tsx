@@ -136,9 +136,9 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         throw new Error("Confirm your session before searching notes.");
     };
     return {
-      search: async (query, limit) => {
+      search: async (query, limit, mode) => {
         verified();
-        return noteSearchClient.search(query, limit);
+        return noteSearchClient.search(query, limit, mode);
       },
     };
   }, [accountId]);

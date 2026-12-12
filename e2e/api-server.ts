@@ -213,7 +213,7 @@ export default async function setup() {
         if (!turnOwner) return noSupport(noMatch);
         const searchResult = await searchStore.candidates(
           turnOwner.ownerId,
-          syntheticEmbedding(submitted.message),
+          { query: submitted.message, vector: syntheticEmbedding(submitted.message) },
           1,
         );
         const top = searchResult.passages[0];

@@ -123,6 +123,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "pgvector indexes passages.",
         score: 0.92,
+        match: "semantic",
         source: {
           kind: "block",
           noteId,
@@ -157,6 +158,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "PostgreSQL stores note revisions.",
         score: 0.88,
+        match: "semantic",
         source: {
           kind: "block",
           noteId,
@@ -183,6 +185,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "PostgreSQL stores note revisions.\n  - pgvector indexes passages.",
         score: 0.92,
+        match: "semantic",
         source: {
           kind: "block",
           noteId,
@@ -208,6 +211,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "Removed block excerpt.",
         score: 0.79,
+        match: "semantic",
         source: {
           kind: "block",
           noteId,
@@ -235,6 +239,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "UTF-16 offsets point to exact characters.",
         score: 0.85,
+        match: "semantic",
         source: {
           kind: "markdown",
           noteId,
@@ -269,6 +274,7 @@ describe("source location resolution and search outcome classification", () => {
       {
         text: "UTF-16 offsets point to exact characters.",
         score: 0.85,
+        match: "semantic",
         source: {
           kind: "markdown",
           noteId,
@@ -311,6 +317,7 @@ describe("source location resolution and search outcome classification", () => {
         {
           text: "Cached search excerpt",
           score: 0.77,
+          match: "semantic",
           source: noteSource,
         },
         "storage",
@@ -337,6 +344,7 @@ describe("source location resolution and search outcome classification", () => {
 
   it("distinguishes matches, no-match, index-updating, and index-failed outcomes", () => {
     const noMatch = describeSearchOutcome("missing", {
+      semantic: "included",
       candidates: [],
       coverage: { ready: 4, pending: 0, failed: 0 },
     });
@@ -345,6 +353,7 @@ describe("source location resolution and search outcome classification", () => {
     expect(noMatch.emptyMessage).toBe('No saved notes matched "missing".');
 
     const updating = describeSearchOutcome("pending query", {
+      semantic: "included",
       candidates: [],
       coverage: { ready: 2, pending: 1, failed: 0 },
     });
@@ -353,6 +362,7 @@ describe("source location resolution and search outcome classification", () => {
     expect(updating.emptyMessage).toContain("Search index is still updating (1 note pending).");
 
     const failed = describeSearchOutcome("failed query", {
+      semantic: "included",
       candidates: [],
       coverage: { ready: 1, pending: 0, failed: 2 },
     });
@@ -361,10 +371,12 @@ describe("source location resolution and search outcome classification", () => {
     expect(failed.emptyMessage).toContain("Search index failed for 2 notes");
 
     const matchesWithPending = describeSearchOutcome("storage", {
+      semantic: "included",
       candidates: [
         {
           text: "PostgreSQL stores note revisions.",
           score: 0.91,
+          match: "semantic",
           source: {
             kind: "block",
             noteId,
@@ -385,6 +397,7 @@ describe("source location resolution and search outcome classification", () => {
 
   it("reports both pending and failed indexing when no candidates are available", () => {
     const outcome = describeSearchOutcome("storage", {
+      semantic: "included",
       candidates: [],
       coverage: { ready: 0, pending: 2, failed: 3 },
     });

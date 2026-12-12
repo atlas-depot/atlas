@@ -14,7 +14,7 @@ type Dependencies = {
   embed: (query: string) => Promise<number[]>;
   candidates: (
     ownerId: string,
-    vector: number[],
+    query: { query: string; vector: number[] | null },
     limit: number,
   ) => Promise<{
     passages: NotePassage[];
@@ -39,7 +39,11 @@ export async function searchOwnedNotes(
 ) {
   const owner = await ownerOfSession(sessionId);
   if (!owner) throw new Error("Note search is not available for this session.");
-  const result = await candidates(owner, await embed(input.query), input.limit ?? 5);
+  const result = await candidates(
+    owner,
+    { query: input.query, vector: await embed(input.query) },
+    input.limit ?? 5,
+  );
   const output = {
     passages: result.passages.map(({ text, source }) => ({
       id: evidenceId(source),
