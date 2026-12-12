@@ -95,6 +95,7 @@ async function setupChat(page: Page) {
     queuePaused: boolean;
     sendKeys: string[];
     sendPolicies: Array<"queue" | "steer">;
+    sendFocus: Array<string | undefined>;
     createKeys: string[];
     historyCursors: Array<string | null>;
     stopCalls: number;
@@ -109,6 +110,7 @@ async function setupChat(page: Page) {
     queuePaused: false,
     sendKeys: [],
     sendPolicies: [],
+    sendFocus: [],
     createKeys: [],
     historyCursors: [],
     stopCalls: 0,
@@ -157,8 +159,10 @@ async function setupChat(page: Page) {
             const payload = request.postDataJSON() as {
               text: string;
               policy?: "queue" | "steer";
+              focusNoteId?: string;
             };
             api.sendPolicies.push(payload.policy ?? "queue");
+            api.sendFocus.push(payload.focusNoteId);
             const message = {
               ...question((api.history.at(-1)?.sequence ?? 0) + 1, payload.text),
               deliveryPolicy: payload.policy ?? "queue",
@@ -574,6 +578,64 @@ test("an Ask queued behind a draft is not sent to a conversation opened afterwar
   await expect(composer).toHaveValue("Asked in the first conversation");
   expect(api.createKeys).toHaveLength(1);
   expect(api.sendKeys).toHaveLength(0);
+});
+
+const otherNote = {
+  ...note,
+  id: "fa100001-1234-4000-8000-000000000002",
+  title: "Deploy log",
+  content: "Deploys run on Fridays.",
+};
+
+/** Opens a note from the navigation; on touch layouts the list sits in the menu drawer. */
+async function openNote(page: Page, title: string) {
+  const list = page.getByRole("navigation", { name: "Notes" });
+  if (!(await list.isVisible())) {
+    const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+    if (await menu.isVisible()) await menu.click();
+    await page
+      .getByRole("navigation", { name: "Workspace" })
+      .getByRole("button", { name: "Notes", exact: true })
+      .click();
+  }
+  await list.getByRole("button", { name: new RegExp(title) }).click();
+}
+
+test("chat on a phone names the note an answer leads with and can answer without it", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await serveNotes(page, [
+    [note, '"v1"'],
+    [otherNote, '"v1"'],
+  ]);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(`/notes/${note.id}`);
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Runbook, unsaved");
+  await openSavedConversation(page);
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  // Chat covers the note on a phone, so chat itself names it and the revision it reads.
+  await expect(title).toBeHidden();
+  await expect(composer).toHaveAccessibleDescription("Answer leads with Runbook (saved version)");
+
+  await chat(page).getByRole("button", { name: "Answer without this note", exact: true }).click();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveAccessibleDescription("");
+  await composer.fill("Without the note");
+  await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(composer).toBeEmpty();
+  await composer.fill("Still without it");
+  await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(composer).toBeEmpty();
+  expect(api.sendFocus).toEqual([undefined, undefined]);
+
+  // Another open note is not covered by the earlier choice.
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await openNote(page, otherNote.title);
+  await expect(title).toHaveValue(otherNote.title);
+  await launchChat(page);
+  await expect(composer).toHaveAccessibleDescription("Answer leads with Deploy log");
 });
 
 async function recheckSession(page: Page) {

@@ -2135,7 +2135,9 @@ export function NotesWorkspace({
         </div>
         {canShowChat && (
           <ChatWorkspace
-            focusNoteId={saved?.note.id}
+            focusNote={
+              saved ? { id: saved.note.id, title: saved.note.title, unsaved: dirty } : undefined
+            }
             asks={asks}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))

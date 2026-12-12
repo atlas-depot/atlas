@@ -88,6 +88,9 @@ function mergeConversationMessages(
 
 type Ask = { text: string; focusNoteId: string | undefined };
 
+/** The note an answer leads with: its saved revision, even while the editor has unsaved edits. */
+type FocusNote = { id: string; title: string; unsaved: boolean };
+
 export function ChatWorkspace({
   client,
   cacheResetToken,
@@ -104,11 +107,12 @@ export function ChatWorkspace({
   focusOnOpen,
   onOpenSource,
   onUnauthenticated,
-  focusNoteId,
+  focusNote,
   asks,
   onAskStarted,
 }: {
-  focusNoteId?: string;
+  /** The saved note open beside chat. */
+  focusNote: FocusNote | undefined;
   /** Questions asked from the note, oldest first. */
   asks: readonly Ask[];
   onAskStarted: (ask: Ask) => void;
@@ -214,6 +218,13 @@ export function ChatWorkspace({
   const [historyFailure, setHistoryFailure] = useState<string | null>(null);
 
   const [unsentMessage, setUnsentMessage] = useState("");
+  /** "Answer without this note" holds for the note open when it was chosen. */
+  const [focusDismissal, setFocusDismissal] = useState<{ openNoteId: string | undefined } | null>(
+    null,
+  );
+  if (focusDismissal && focusDismissal.openNoteId !== focusNote?.id) setFocusDismissal(null);
+  const nextFocus = focusDismissal ? undefined : focusNote;
+  const focusLineId = useId();
   const startedAsk = useRef<Ask | undefined>(undefined);
   /** Counts the times the open conversation was left, so a queued Ask can tell it was asked elsewhere. */
   const conversationLeftRef = useRef(0);
@@ -913,9 +924,15 @@ export function ChatWorkspace({
     setUnsentMessage(ask.text);
   }
 
+  /** Answer the next message without the open note, until another note opens. */
+  function dismissFocus() {
+    setFocusDismissal({ openNoteId: focusNote?.id });
+    composerRef.current?.focus();
+  }
+
   async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
     const text = input?.text ?? unsentMessage;
-    const noteId = input ? input.focusNoteId : focusNoteId;
+    const noteId = input ? input.focusNoteId : nextFocus?.id;
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
@@ -1786,6 +1803,34 @@ export function ChatWorkspace({
               ) : null}
             </div>
           </div>
+          {nextFocus ? (
+            <div className="chat-focus-line">
+              <p id={focusLineId} className="chat-focus-text">
+                <span>Answer leads with</span>{" "}
+                <span className="chat-focus-title">
+                  {nextFocus.title.trim() || "Untitled note"}
+                </span>
+                {nextFocus.unsaved ? (
+                  <>
+                    {" "}
+                    <span>(saved version)</span>
+                  </>
+                ) : null}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="chat-focus-dismiss"
+                aria-label="Answer without this note"
+                title="Answer without this note"
+                disabled={composerDisabled}
+                onClick={dismissFocus}
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            </div>
+          ) : null}
           <form className="chat-composer-form" onSubmit={handleFormSubmit}>
             <Label className="sr-only" htmlFor={composerId}>
               Message
@@ -1800,6 +1845,7 @@ export function ChatWorkspace({
               placeholder={presentation === "sidebar" ? "Ask Atlas…" : "Message"}
               value={unsentMessage}
               disabled={composerDisabled}
+              aria-describedby={nextFocus ? focusLineId : undefined}
               onChange={(event) => setUnsentMessage(event.target.value)}
               onKeyDown={(event) => {
                 // Enter sends, Shift+Enter adds a line. Skip while an IME is composing text.
