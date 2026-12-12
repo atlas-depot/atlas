@@ -447,6 +447,32 @@ it("requires every query word so question filler does not match unrelated notes"
   ).toHaveLength(1);
 });
 
+it.each([
+  { word: "İstanbul", queries: ["İstanbul", "istanbul", "ist"] },
+  { word: "हिन्दी", queries: ["हिन्दी", "हिन्"] },
+])("finds $word and its passage by the words people type", async ({ word, queries }) => {
+  const owner = randomUUID();
+  const content = `Ferry timetable.\n\nWe moved to ${word} in May.`;
+  const created = await createNoteStore(database.db).create(owner, {
+    title: "Moving",
+    content,
+    createdAt: "2026-12-12T10:00:00.000Z",
+  });
+  const search = createNoteSearchStore(database.db);
+  for (const query of queries) {
+    const { passages } = await search.candidates(owner, { query, vector: null });
+    expect(
+      passages.map((item) => item.text),
+      query,
+    ).toEqual([`We moved to ${word} in May.`]);
+    // The source range drives the highlight when the passage is opened.
+    const source = passages[0].source;
+    if (source.kind !== "markdown") throw new Error("Expected a Markdown source");
+    expect(source.noteId).toBe(created.note.id);
+    expect(content.slice(source.startOffset, source.endOffset)).toBe(passages[0].text);
+  }
+});
+
 it("derives the same plain text in Postgres as noteContentPlainText", async () => {
   const text = (value: string, styles = {}) => ({ type: "text", text: value, styles });
   const documents = [

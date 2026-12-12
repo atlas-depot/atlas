@@ -27,36 +27,53 @@ const searchVector = sql`${notes}."search_vector"`;
 const RRF_K = 60;
 
 /**
- * Letter and digit runs of the query, all required. The last term is a prefix so results
- * follow typing. Requiring every term keeps a question's filler words ("in", "the") from
- * matching most notes; natural-language questions are left to the semantic ranking.
- * Only these runs reach to_tsquery, so query syntax characters can never be injected.
+ * Word runs: a letter or digit, then letters, combining marks and digits. Postgres' text-search
+ * parser keeps combining marks inside a word (Devanagari vowel signs, a decomposed accent), so
+ * splitting on them would look for fragments the index never stored.
+ */
+const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
+
+function words(text: string): string[] {
+  return text.normalize("NFC").match(WORD) ?? [];
+}
+
+/**
+ * Lowercases one code point at a time: the simple case mapping that Postgres' libc and builtin
+ * locale providers apply to text-search lexemes. JavaScript's full mapping turns "İ" into "i"
+ * plus U+0307, but the index stores "İstanbul" as "istanbul".
+ */
+function foldCase(word: string): string {
+  let folded = "";
+  for (const char of word) {
+    const lower = char.toLowerCase();
+    folded += lower.length > char.length ? [...lower][0] : lower;
+  }
+  return folded;
+}
+
+/**
+ * Word runs of the query, all required. The last term is a prefix so results follow typing.
+ * Requiring every term keeps a question's filler words ("in", "the") from matching most notes;
+ * natural-language questions are left to the semantic ranking. The tsquery keeps the typed
+ * letters: to_tsquery folds their case with the same dictionary and collation that built the
+ * stored vector, so both sides agree whatever the database locale. `terms` are folded here only
+ * to pick excerpts. Only word runs reach to_tsquery, so query syntax can never be injected.
  */
 export function lexicalTerms(query: string): { terms: string[]; tsquery: string | null } {
-  const words = (
-    query
-      .normalize("NFC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? []
-  ).slice(0, MAX_TERMS);
-  const terms = words.filter((word, index) => word.length > 1 || index === words.length - 1);
-  if (!terms.length) return { terms, tsquery: null };
-  const tsquery = terms
-    .map((term, index) => (index === terms.length - 1 ? `${term}:*` : term))
+  const typed = words(query).slice(0, MAX_TERMS);
+  const kept = typed.filter((word, index) => word.length > 1 || index === typed.length - 1);
+  if (!kept.length) return { terms: [], tsquery: null };
+  const tsquery = kept
+    .map((word, index) => (index === kept.length - 1 ? `${word}:*` : word))
     .join(" & ");
-  return { terms, tsquery };
+  return { terms: kept.map(foldCase), tsquery };
 }
 
 function passageHasTerm(text: string, terms: string[]): boolean {
-  const words =
-    text
-      .normalize("NFC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? [];
   const last = terms.at(-1);
-  return words.some(
-    (word) => terms.includes(word) || (last !== undefined && word.startsWith(last)),
-  );
+  return words(text)
+    .map(foldCase)
+    .some((word) => terms.includes(word) || (last !== undefined && word.startsWith(last)));
 }
 
 /** Key order differs between stored jsonb and a fresh projection, so compare canonically. */
