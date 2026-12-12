@@ -22,7 +22,7 @@ import {
 import { createConversationStore } from "./conversations.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import { createConversationContextStore, lockContextSources } from "./conversation-contexts.ts";
-import type { ContextCompactor } from "../conversation-context.ts";
+import { CONTEXT_LIMITS, type ContextCompactor } from "../conversation-context.ts";
 import { setupIndexTestDatabase } from "./index-test-database.ts";
 import { createNoteStore, noteTag } from "./notes.ts";
 import { notes as noteRows } from "./schema.ts";
@@ -285,6 +285,36 @@ it("adds an explicit steer to the running answer instead of queueing or starting
     citations: [],
   });
   expect(f.fake.calls.submit).toHaveLength(1);
+});
+
+it("targets the note open at steer time even after switching away from the opening note", async () => {
+  const f = await fixture();
+  const a = await f.note("First", "Monday");
+  const b = await f.note("Second", "Tuesday");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Which day?", focusNoteId: a.noteId });
+  await f.second.send(f.owner, f.id, randomUUID(), {
+    text: "Use this note",
+    policy: "steer",
+    focusNoteId: b.noteId,
+  });
+  expect(f.fake.calls.submit[0]?.message).toContain(a.noteId);
+  const message = f.fake.calls.steer[0]?.message;
+  expect(message).toContain(b.noteId);
+  expect(message).not.toContain(a.noteId);
+  expect(message).toMatch(/Use this note$/);
+});
+
+it("counts the steer focus instruction before sending a prompt at the byte limit", async () => {
+  const f = await fixture();
+  const note = await f.note("Focus", "Monday");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "A" });
+  await f.second.send(f.owner, f.id, randomUUID(), {
+    text: "B".repeat(CONTEXT_LIMITS.promptBytes - 1),
+    policy: "steer",
+    focusNoteId: note.noteId,
+  });
+  expect(f.fake.calls.steer).toHaveLength(0);
+  expect((await f.store.read(f.owner, f.id))?.recovery?.reason).toBe("context_budget");
 });
 
 it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {
@@ -881,6 +911,42 @@ it("records uncited retrieval before the model sees it and excludes the entire d
     status: "completed",
     citations: [{ deleted: false }],
   });
+});
+
+it("withdraws a streamed preview once a source of its turn is deleted", async () => {
+  const f = await fixture();
+  const source = await f.note("Private", "STREAM-SOURCE-MARKER");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "What is saved?" });
+  const session = f.fake.calls.submit[0]!.sessionId;
+  await createConversationTurns(database.db).recordSearch(
+    session,
+    [{ noteId: source.noteId, version: source.source.version }],
+    { passages: [source] },
+  );
+  let release!: () => void;
+  const deleted = new Promise<void>((resolve) => (release = resolve));
+  f.fake.runtime.follow = async function* () {
+    yield { text: "STREAM-SOURCE-MARKER is", settled: false };
+    await deleted;
+    yield { text: "STREAM-SOURCE-MARKER is saved.", settled: false };
+  };
+  const events = f.first.follow(f.owner, f.id, new AbortController().signal);
+  const { turn } = (await createConversationTurns(database.db).dispatchState(f.owner, f.id))!;
+  expect((await events.next()).value).toEqual({
+    type: "preview",
+    turnId: turn.id,
+    text: "STREAM-SOURCE-MARKER is",
+  });
+  await createNoteStore(database.db).delete(f.owner, source.noteId, source.revision);
+  // Source access is rechecked at most one second after the last check.
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  release();
+  const rest = [];
+  for await (const event of events) rest.push(event);
+  expect(rest).toEqual([
+    { type: "preview", turnId: turn.id, text: "" },
+    { type: "end", reason: "closed" },
+  ]);
 });
 
 it("merges concurrent retrieval from one attempt instead of rejecting a parallel search", async () => {

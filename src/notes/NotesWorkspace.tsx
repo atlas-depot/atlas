@@ -44,7 +44,6 @@ import {
 } from "../../shared/notes";
 import type { DraftGeneration } from "../../shared/organize";
 import { SignInLink } from "@/auth/SignInLink";
-import { MarkdownPreview } from "./MarkdownPreview";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 import { markNoteSelection } from "./note-text-drag";
@@ -206,7 +205,6 @@ export function NotesWorkspace({
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editorKey, setEditorKey] = useState(0);
-  const [editorMode, setEditorMode] = useState<"loading" | "rich" | "source">("loading");
   const [editorValid, setEditorValid] = useState(true);
   const [saved, setSaved] = useState<NoteSnapshot | null>(null);
   const [pendingCreation, setPendingCreation] = useState<PendingNoteCreation | null>(null);
@@ -251,7 +249,7 @@ export function NotesWorkspace({
     setWasDesktop(desktop);
     if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
   }
-  const [asks, setAsks] = useState<{ text: string }[]>([]);
+  const [asks, setAsks] = useState<{ text: string; focusNoteId: string | undefined }[]>([]);
   const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const [navExpanded, setNavExpanded] = useState<boolean | null>(null);
   const navCollapsed = !(navExpanded ?? desktop);
@@ -457,7 +455,6 @@ export function NotesWorkspace({
       replacementSource.current = null;
       recoveredCopy.current = local;
       setEditorKey((key) => key + 1);
-      setEditorMode("loading");
       setEditorValid(true);
       setSaved(null);
       setActiveSourceTarget(null);
@@ -514,7 +511,6 @@ export function NotesWorkspace({
       captureKey.current = null;
       replacementSource.current = null;
       setEditorKey((key) => key + 1);
-      setEditorMode("loading");
       setEditorValid(true);
       setDraft(restore ? local.record.input : serverDraft);
       attachSnapshot(snapshot);
@@ -1701,7 +1697,7 @@ export function NotesWorkspace({
               )}
             </>
           )}
-          <div className="note-detail" data-editor-mode={editorMode}>
+          <div className="note-detail">
             {draft && resolvedSource && (
               <OpenedSourcePanel
                 resolved={resolvedSource}
@@ -2055,7 +2051,6 @@ export function NotesWorkspace({
                       onChange={(content) =>
                         setDraft((current) => (current ? { ...current, content } : current))
                       }
-                      onModeChange={setEditorMode}
                       onHistoryChange={setNoteHistory}
                       onValidityChange={setEditorValid}
                       onOpenNoteLink={requestOpenLinkedNote}
@@ -2071,25 +2066,6 @@ export function NotesWorkspace({
                 </div>
               )}
             </section>
-            {editorMode === "source" && typeof draft?.content === "string" && (
-              <Card className="atlas-original-preview">
-                <CardHeader>
-                  <CardTitle>
-                    <h2>Preview</h2>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {draft.content ? (
-                    <MarkdownPreview
-                      content={draft.content}
-                      onOpenNoteLink={requestOpenLinkedNote}
-                    />
-                  ) : (
-                    <p>Write Markdown to see a preview.</p>
-                  )}
-                </CardContent>
-              </Card>
-            )}
             {comparison && (
               <Card className="note-comparison">
                 <CardHeader>
@@ -2115,7 +2091,7 @@ export function NotesWorkspace({
                 inputRef={askInputRef}
                 disabled={!requestsEnabled || writeBlocked}
                 onAsk={(text) => {
-                  setAsks((current) => [...current, { text }]);
+                  setAsks((current) => [...current, { text, focusNoteId: saved?.note.id }]);
                   openChat();
                 }}
                 leading={
@@ -2159,6 +2135,7 @@ export function NotesWorkspace({
         </div>
         {canShowChat && (
           <ChatWorkspace
+            focusNoteId={saved?.note.id}
             asks={asks}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))

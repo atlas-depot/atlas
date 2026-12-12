@@ -120,6 +120,13 @@
       "when": 1797028030114,
       "tag": "0016_note-enhancements",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797028031360,
+      "tag": "0017_conversation-focus-note",
+      "breakpoints": true
     }
   ]
 }

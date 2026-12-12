@@ -1,18 +1,26 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Note, NoteSummary } from "../shared/notes.ts";
 
-/** Assert actual editable content for both preserved source and structured notes. */
+/** Assert the visible text of the rich note editor. */
 export async function expectEditorContent(editor: Locator, expected: string | RegExp) {
   await expect(editor).toBeVisible();
-  // Read type and value from the same node: note selection can remount the
-  // editor between separate locator calls (source textarea -> rich textbox).
+  // Read in one call: note selection can remount the editor between locator calls.
   const actual = () =>
-    editor.evaluate((element) => {
-      if (element.tagName === "TEXTAREA" && "value" in element) return String(element.value);
-      return "innerText" in element ? String(element.innerText) : element.textContent;
-    });
+    editor.evaluate((element) =>
+      "innerText" in element ? String(element.innerText) : element.textContent,
+    );
   if (typeof expected === "string") await expect.poll(actual).toBe(expected);
   else await expect.poll(actual).toMatch(expected);
+}
+
+/**
+ * Put the caret after a block's last character. Block content is a flex row whose inline
+ * content is only as wide as its text, so click the empty space at the row's right edge.
+ */
+export async function clickBlockEnd(block: Locator) {
+  const box = await block.boundingBox();
+  if (!box) throw new Error("The block is not visible.");
+  await block.click({ position: { x: box.width - 2, y: box.height / 2 } });
 }
 
 /** Exact visible text plus the versioned JSON envelope, independent of generated block IDs. */

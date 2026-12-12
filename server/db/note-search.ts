@@ -75,6 +75,7 @@ export function createNoteSearchStore(db: Database) {
       ownerId: string,
       { query, vector }: { query: string; vector: number[] | null },
       limit = 5,
+      noteId?: string,
     ): Promise<{
       passages: SearchCandidate[];
       coverage: { ready: number; pending: number; failed: number };
@@ -82,6 +83,11 @@ export function createNoteSearchStore(db: Database) {
       const owner = ownerSchema.parse(ownerId);
       const queryVector = vector === null ? null : embeddingVectorSchema.parse(vector);
       const size = limitSchema.parse(limit);
+      const only = noteId === undefined ? undefined : z.uuid().parse(noteId);
+      const scope = and(
+        eq(notes.ownerId, owner),
+        only === undefined ? undefined : eq(notes.id, only),
+      );
       const { terms, tsquery } = lexicalTerms(query);
       return db.transaction(async (tx) => {
         const rows = !queryVector
@@ -100,7 +106,7 @@ export function createNoteSearchStore(db: Database) {
                 notes,
                 and(
                   eq(notes.id, noteIndexes.noteId),
-                  eq(notes.ownerId, owner),
+                  scope,
                   eq(notes.revision, noteIndexes.revision),
                 ),
               )
@@ -128,7 +134,7 @@ export function createNoteSearchStore(db: Database) {
               const currentNotes = await tx
                 .select({ id: notes.id, revision: notes.revision, content: notes.content })
                 .from(notes)
-                .where(and(inArray(notes.id, ids), eq(notes.ownerId, owner)))
+                .where(and(inArray(notes.id, ids), scope))
                 .orderBy(notes.id)
                 .for("share");
               // Missing or inaccessible notes must not be retried in later windows.
@@ -171,12 +177,7 @@ export function createNoteSearchStore(db: Database) {
           const matched = await tx
             .select({ id: notes.id, revision: notes.revision, content: notes.content })
             .from(notes)
-            .where(
-              and(
-                eq(notes.ownerId, owner),
-                sql`${searchVector} @@ to_tsquery('simple', ${tsquery})`,
-              ),
-            )
+            .where(and(scope, sql`${searchVector} @@ to_tsquery('simple', ${tsquery})`))
             .orderBy(
               desc(sql`ts_rank_cd(${searchVector}, to_tsquery('simple', ${tsquery}))`),
               desc(notes.updatedAt),
@@ -245,7 +246,7 @@ export function createNoteSearchStore(db: Database) {
               eq(noteIndexIntents.fingerprint, EMBEDDING_FINGERPRINT),
             ),
           )
-          .where(eq(notes.ownerId, owner));
+          .where(scope);
         return {
           passages: ranked,
           coverage: {
