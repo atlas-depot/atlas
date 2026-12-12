@@ -4106,6 +4106,8 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
 
     // Verify narrow mobile layout without horizontal overflow.
     await page.setViewportSize({ width: 390, height: 844 });
+    // Details are already visible on desktop. Wait for the mobile-only control before measuring.
+    await expect(page.getByRole("button", { name: "Search notes", exact: true })).toBeVisible();
     await expect(details).toBeVisible();
     expect(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")).toBe(
       true,
