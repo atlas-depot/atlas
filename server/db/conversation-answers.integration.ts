@@ -913,6 +913,42 @@ it("records uncited retrieval before the model sees it and excludes the entire d
   });
 });
 
+it("withdraws a streamed preview once a source of its turn is deleted", async () => {
+  const f = await fixture();
+  const source = await f.note("Private", "STREAM-SOURCE-MARKER");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "What is saved?" });
+  const session = f.fake.calls.submit[0]!.sessionId;
+  await createConversationTurns(database.db).recordSearch(
+    session,
+    [{ noteId: source.noteId, version: source.source.version }],
+    { passages: [source] },
+  );
+  let release!: () => void;
+  const deleted = new Promise<void>((resolve) => (release = resolve));
+  f.fake.runtime.follow = async function* () {
+    yield { text: "STREAM-SOURCE-MARKER is", settled: false };
+    await deleted;
+    yield { text: "STREAM-SOURCE-MARKER is saved.", settled: false };
+  };
+  const events = f.first.follow(f.owner, f.id, new AbortController().signal);
+  const { turn } = (await createConversationTurns(database.db).dispatchState(f.owner, f.id))!;
+  expect((await events.next()).value).toEqual({
+    type: "preview",
+    turnId: turn.id,
+    text: "STREAM-SOURCE-MARKER is",
+  });
+  await createNoteStore(database.db).delete(f.owner, source.noteId, source.revision);
+  // Source access is rechecked at most one second after the last check.
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  release();
+  const rest = [];
+  for await (const event of events) rest.push(event);
+  expect(rest).toEqual([
+    { type: "preview", turnId: turn.id, text: "" },
+    { type: "end", reason: "closed" },
+  ]);
+});
+
 it("merges concurrent retrieval from one attempt instead of rejecting a parallel search", async () => {
   const f = await fixture();
   const first = await f.note("First", "Alpha evidence.");

@@ -151,6 +151,7 @@ describe("conversation answer HTTP boundary", () => {
         .mockResolvedValue({ status: "conflict" }),
       retry: vi.fn<ConversationAnswerService["retry"]>().mockResolvedValue({ status: "paused" }),
       sweep: vi.fn<ConversationAnswerService["sweep"]>(),
+      follow: vi.fn<ConversationAnswerService["follow"]>(),
     };
     return {
       ...base,
@@ -211,6 +212,31 @@ describe("conversation answer HTTP boundary", () => {
       (await app.request(`/api/conversations/${id}/messages`, send({ text: "x" }, {}))).status,
     ).toBe(400);
     expect(answers.send).toHaveBeenCalledOnce();
+  });
+
+  it("opens an answer stream only for the verified owner of the conversation", async () => {
+    const denied = answering(false);
+    expect((await denied.app.request(`/api/conversations/${id}/stream`)).status).toBe(401);
+    expect(denied.store.read).not.toHaveBeenCalled();
+    expect(denied.answers.follow).not.toHaveBeenCalled();
+
+    const { app, store, answers } = answering();
+    store.read.mockResolvedValueOnce(undefined);
+    expect((await app.request(`/api/conversations/${id}/stream`)).status).toBe(404);
+    expect(answers.follow).not.toHaveBeenCalled();
+
+    answers.follow.mockImplementation(async function* () {
+      yield { type: "end", reason: "idle" };
+    });
+    const opened = await app.request(`/api/conversations/${id}/stream`);
+    expect(opened.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+    expect(await opened.text()).toContain('event: end\ndata: {"reason":"idle"}\n\n');
+    expect(store.read).toHaveBeenNthCalledWith(2, "verified-owner", id);
+    expect(answers.follow).toHaveBeenCalledExactlyOnceWith(
+      "verified-owner",
+      id,
+      expect.any(AbortSignal),
+    );
   });
 
   it("reports a refused steer, a rate limit and missing service instead of accepting silently", async () => {
