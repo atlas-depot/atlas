@@ -632,3 +632,48 @@ it("recovers a completed draft after the writer process exits", async () => {
   expect(f.submissions).toHaveLength(0);
   expect(f.inspections()).toBe(0);
 });
+
+it("relays live text only for the owner's running run and withdraws it once the run stops", async () => {
+  const f = await fixture();
+  const backend = f.manager();
+  const runId = await f.start(backend);
+  await backend.read(f.owner, runId);
+  const followed: unknown[] = [];
+  let cancelDuringStream = false;
+  f.runtime.follow = async function* (reference) {
+    followed.push(reference);
+    yield { text: "Keep", settled: false };
+    if (cancelDuringStream) {
+      await backend.cancel(f.owner, runId);
+      // Past the window in which the last access check is trusted.
+      f.advance(1_001);
+    }
+    yield { text: "Keep 42.", settled: !cancelDuringStream };
+  };
+  const collect = async (owner: string) => {
+    const events = [];
+    for await (const event of backend.follow(owner, runId, new AbortController().signal))
+      events.push(event);
+    return events;
+  };
+
+  expect(await collect(randomUUID())).toEqual([{ type: "end", reason: "idle" }]);
+  expect(followed).toEqual([]);
+
+  expect(await collect(f.owner)).toEqual([
+    { type: "preview", turnId: runId, text: "Keep" },
+    { type: "preview", turnId: runId, text: "Keep 42." },
+    { type: "end", reason: "finished" },
+  ]);
+  expect(followed).toEqual([{ sessionId: `session-${runId}`, deliveryId: `delivery-${runId}` }]);
+
+  cancelDuringStream = true;
+  expect(await collect(f.owner)).toEqual([
+    { type: "preview", turnId: runId, text: "Keep" },
+    { type: "preview", turnId: runId, text: "" },
+    { type: "end", reason: "closed" },
+  ]);
+  // A stopped run opens no stream at all.
+  expect(await collect(f.owner)).toEqual([{ type: "end", reason: "idle" }]);
+  expect(followed).toHaveLength(2);
+});

@@ -6,6 +6,7 @@ import { organizeInputSchema, type OrganizeInput } from "../shared/organize-inpu
 import { apiError, ifMatchSchema } from "../shared/http.ts";
 import { organizeRunResponseSchema, organizeStartResponseSchema } from "../shared/organize.ts";
 import { OrganizeClaimError } from "./db/organize-runs.ts";
+import { answerEventStream } from "./conversation-stream.ts";
 import { createDraftRoutes } from "./draft-routes.ts";
 import { createEnhancementRoutes } from "./enhancement-routes.ts";
 import type { AuthEnv } from "./auth.ts";
@@ -19,7 +20,15 @@ export type OrganizeService = Pick<
   Partial<
     Pick<
       ReturnType<typeof createDurableOrganizeRuns>,
-      "drafts" | "work" | "handoff" | "recover" | "listRecoverable" | "enhance" | "enhancements"
+      | "drafts"
+      | "work"
+      | "handoff"
+      | "recover"
+      | "listRecoverable"
+      | "enhance"
+      | "enhancements"
+      | "follow"
+      | "peek"
     >
   >;
 
@@ -122,6 +131,26 @@ export function createOrganizeRoutes(service?: OrganizeService, onSaved?: NoteSa
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);
     }
+  });
+
+  routes.get("/organize-runs/:id/stream", async (c) => {
+    const id = idSchema.safeParse(c.req.param("id"));
+    if (!id.success) return c.json(apiError("VALIDATION_ERROR", "A valid ID is required."), 400);
+    const follow = service?.follow;
+    if (!service || !follow) return c.json(unavailable(), 503);
+    const owner = c.get("user").userId;
+    try {
+      // The state as stored: a stream never advances, settles or cleans up a run.
+      const run = await service.peek?.(owner, id.data);
+      if (!run) return c.json(notFound(), 404);
+    } catch (error) {
+      reportStorageFailure(c, error);
+      return c.json(unavailable(), 503);
+    }
+    c.header("Content-Type", "text/event-stream; charset=utf-8");
+    c.header("Cache-Control", "no-store");
+    c.header("X-Accel-Buffering", "no");
+    return c.body(answerEventStream((signal) => follow(owner, id.data, signal), c.req.raw.signal));
   });
 
   for (const action of ["read", "cancel", "acknowledge"] as const) {

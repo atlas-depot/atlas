@@ -338,4 +338,32 @@ describe("organizer HTTP boundary", () => {
       for (const operation of Object.values(backend)) expect(operation).not.toHaveBeenCalled();
     },
   );
+  it("streams a run's live text only to its owner and only when a preview is available", async () => {
+    const follow = vi.fn<NonNullable<OrganizeService["follow"]>>(async function* () {
+      yield { type: "preview", turnId: runId, text: "## Draft" };
+      yield { type: "end", reason: "finished" };
+    });
+    const peek = vi.fn<NonNullable<OrganizeService["peek"]>>().mockResolvedValue(false);
+    const path = `/api/organize-runs/${runId}/stream`;
+
+    expect((await app(service()).request(path)).status).toBe(503);
+    expect((await app({ ...service(), follow, peek }, false).request(path)).status).toBe(401);
+    expect((await app({ ...service(), follow, peek }).request(path)).status).toBe(404);
+    expect(follow).not.toHaveBeenCalled();
+
+    peek.mockResolvedValue(true);
+    const backend = { ...service(), follow, peek };
+    const response = await app(backend).request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+    expect(await response.text()).toBe(
+      ": open\n\n" +
+        `event: preview\ndata: {"turnId":"${runId}","offset":0,"text":"## Draft"}\n\n` +
+        'event: end\ndata: {"reason":"finished"}\n\n',
+    );
+    expect(peek).toHaveBeenLastCalledWith(ownerId, runId);
+    expect(follow).toHaveBeenCalledExactlyOnceWith(ownerId, runId, expect.any(AbortSignal));
+    // Following never reads, advances or cleans up the run.
+    expect(backend.read).not.toHaveBeenCalled();
+  });
 });

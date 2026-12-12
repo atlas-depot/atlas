@@ -12,10 +12,13 @@ import {
   type OrganizeUsage,
 } from "./organize-note.ts";
 import type { StoredNote } from "./db/notes.ts";
+import type { AnswerStreamEvent } from "./conversation-answers.ts";
 
 export type { OrganizeRunState } from "./db/organize-runs.ts";
 
 export const ORGANIZE_METADATA_RETENTION_MS = 48 * 60 * 60 * 1_000;
+/** How long a live preview trusts its last check that the run is still the owner's active one. */
+const PREVIEW_ACCESS_MS = 1_000;
 
 type RuntimeReference = NonNullable<OrganizeRunRecord["runtime"]>;
 export type DurableOrganizer = {
@@ -39,6 +42,11 @@ export type DurableOrganizer = {
     ) & { usage?: OrganizeUsage }
   >;
   retire(reference: RuntimeReference): Promise<{ status: "ended" | "expired" }>;
+  /** Live text of a delivered run, for a preview only. Optional: polling works without it. */
+  follow?(
+    reference: RuntimeReference & { deliveryId: string },
+    signal: AbortSignal,
+  ): AsyncIterable<{ text: string; settled: boolean }>;
 };
 type DeliveredReference = RuntimeReference & { deliveryId: string };
 type Inspection = Awaited<ReturnType<DurableOrganizer["inspect"]>>;
@@ -339,6 +347,64 @@ export function createDurableOrganizeRuns({
         }
       }
       return result;
+    },
+    /**
+     * Relays a running run's live text. Read-only: reads still settle, publish and clean up.
+     * A preview is sent only while the owner's run is still active on the same delivery; when
+     * that stops, an empty preview withdraws the text before the relay ends.
+     */
+    async *follow(
+      ownerId: string,
+      runId: string,
+      signal: AbortSignal,
+    ): AsyncGenerator<AnswerStreamEvent> {
+      const found = await store.read(ownerId, runId);
+      const deliveryId = found?.runtime?.deliveryId;
+      if (!found?.active || found.cleanupTarget || found.state.status !== "running") {
+        yield { type: "end", reason: "idle" };
+        return;
+      }
+      const runtime = runtimeFor(found.runtimeUrl);
+      if (!found.runtime || !deliveryId || !runtime.follow) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      let checkedAt = now();
+      const current = async () => {
+        if (now() - checkedAt < PREVIEW_ACCESS_MS) return true;
+        const record = await store.read(ownerId, runId);
+        if (
+          !record?.active ||
+          record.cleanupTarget ||
+          record.state.status !== "running" ||
+          record.runtime?.deliveryId !== deliveryId
+        )
+          return false;
+        checkedAt = now();
+        return true;
+      };
+      try {
+        const reference = { sessionId: found.runtime.sessionId, deliveryId };
+        for await (const preview of runtime.follow(reference, signal)) {
+          if (!(await current())) {
+            yield { type: "preview", turnId: runId, text: "" };
+            yield { type: "end", reason: "closed" };
+            return;
+          }
+          yield { type: "preview", turnId: runId, text: preview.text };
+          if (preview.settled) {
+            yield { type: "end", reason: "finished" };
+            return;
+          }
+        }
+      } catch {
+        // Reads still own the result. No content or provider detail is logged.
+      }
+      yield { type: "end", reason: "closed" };
+    },
+    /** Whether the owner has this run, without advancing it. */
+    async peek(ownerId: string, runId: string): Promise<boolean> {
+      return (await store.read(ownerId, runId)) !== undefined;
     },
     listRecoverable: store.listRecoverable,
     recover: store.recover,
