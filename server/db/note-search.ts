@@ -46,7 +46,10 @@ function foldCase(word: string): string {
   let folded = "";
   for (const char of word) {
     const lower = char.toLowerCase();
-    folded += lower.length > char.length ? [...lower][0] : lower;
+    // A full mapping longer than the letter ("İ" to "i" + U+0307) starts with the simple one.
+    const simple = lower.codePointAt(0);
+    folded +=
+      lower.length > char.length && simple !== undefined ? String.fromCodePoint(simple) : lower;
   }
   return folded;
 }
