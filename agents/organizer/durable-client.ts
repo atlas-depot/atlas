@@ -13,6 +13,7 @@ import {
   ExpiredSubmission,
   type ReaderClient,
 } from "./eve-transport.ts";
+import { createAnswerPreview } from "./answer-client.ts";
 import { API_PRINCIPAL } from "./job.ts";
 import { researchResultSchema } from "./research.ts";
 
@@ -113,6 +114,33 @@ export function createDurableEveOrganizer({
       } catch (error) {
         if (expired(error)) return { status: "failed", reason: "expired" };
         throw new Error("Organizer state could not be read. Existing work was not cancelled.");
+      }
+    },
+
+    /**
+     * Relays one eve stream lease as the draft's live text: what the model writes before its
+     * structured reply. It reads from the first line so a late reader still sees earlier text,
+     * never reconnects, and ends with the lease, the session or the caller's signal. The relay
+     * stores nothing; inspect still owns the result.
+     */
+    async *follow(
+      reference: OrganizerReference,
+      signal: AbortSignal,
+    ): AsyncIterable<{ text: string; settled: boolean }> {
+      const { sessionId, deliveryId } = referenceSchema.parse(reference);
+      const preview = createAnswerPreview({ deliveryId, steerDeliveryIds: [] });
+      try {
+        const events = reader.sessions
+          .attach(sessionId)
+          .stream({ startIndex: 0, reconnect: false, signal });
+        for await (const event of events) {
+          if (!preview.read(event)) continue;
+          yield preview.current();
+          if (preview.current().settled) return;
+        }
+      } catch {
+        if (signal.aborted) return;
+        throw new Error("Draft preview could not be read. Existing work was not cancelled.");
       }
     },
 
@@ -353,7 +381,6 @@ function observeDraft(
     settled.data.outcome !== "handled" ||
     settled.data.turnId !== turnId ||
     turn?.type !== "turn.settled" ||
-    turn.data.outcome !== "completed" ||
     !turn.data.reply?.length ||
     (researchCalls.size > 0 && !completedResearch)
   ) {
@@ -365,7 +392,11 @@ function observeDraft(
   const structured = reply.findLast(
     (event) => event?.type === "content.completed" && event.data.kind === "result",
   );
-  // Older deliveries returned Markdown as one or more text parts.
+  // The model writes the body as text for the live preview and sometimes stops there, which
+  // eve settles as a failed turn. That complete text is still the draft; any other failed
+  // turn is not. Older deliveries also returned Markdown as one or more text parts.
+  if (turn.data.outcome !== "completed" && (turn.data.outcome !== "failed" || structured))
+    return { status: "failed", reason: "generation_failed" };
   let proposal: z.infer<typeof draftProposalSchema> | undefined;
   const text: string[] = [];
   let replyRunId: string | undefined;

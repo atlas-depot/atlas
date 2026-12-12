@@ -635,7 +635,10 @@ await test("unknown cost is absent, partial cost is explicit, and failed or canc
       ...finished.map((value) =>
         value.type === "turn.settled"
           ? event({ ...value, data: { ...value.data, outcome } })
-          : value,
+          : // A failed turn whose text was cut off, so it cannot stand in for the draft.
+            value.type === "model.settled"
+            ? event({ ...value, data: { ...value.data, finishReason: "length" } })
+            : value,
       ),
       tokensOnly,
     ];
@@ -752,4 +755,84 @@ await test("an admitted but unconsumed delivery exposes a stable starting timest
     status: "running",
     phase: "starting",
   });
+});
+
+const failedTurn = (events: SessionStreamEvent[]) =>
+  events.map((value) =>
+    value.type === "turn.settled"
+      ? event({ ...value, data: { ...value.data, outcome: "failed" } })
+      : value,
+  );
+
+await test("a body written as text without the structured reply is still the draft", async () => {
+  // Shape of a live run that wrote its preview text and stopped before the reply tool.
+  const textOnly = await fixture({ events: [consumed, ...failedTurn(finished)] }).adapter.inspect(
+    reference,
+  );
+  assert.equal(textOnly.status, "draft");
+  if (textOnly.status === "draft") assert.equal(textOnly.draft.markdown, "# Kept source facts");
+
+  const truncated = failedTurn(finished).map((value) =>
+    value.type === "model.settled"
+      ? event({ ...value, data: { ...value.data, finishReason: "length" } })
+      : value,
+  );
+  const rejectedProposal = failedTurn(
+    proposalEvents({ title: "Plan", markdown: "Test 30 notes." }),
+  );
+  for (const events of [truncated, rejectedProposal])
+    assert.deepEqual(await fixture({ events: [consumed, ...events] }).adapter.inspect(reference), {
+      status: "failed",
+      reason: "generation_failed",
+      usage: { complete: false },
+    });
+});
+
+await test("a draft preview relays only its own delivery's text until that delivery settles", async () => {
+  const line = (value: object) => `${JSON.stringify(value)}\n`;
+  const commit = (...facts: object[]) => line({ at: "2026-11-11T00:00:00.000Z", facts });
+  const delta = (turnId: string, partId: string, text: string) =>
+    line({
+      progress: {
+        type: "content.delta",
+        scope: { turnId },
+        data: { partId, kind: "text", delta: text },
+      },
+    });
+  const body =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    commit({
+      type: "delivery.consumed",
+      data: { sessionId: "session-1", deliveryId: "other", turnId: "turn-2", parts: [] },
+    }) +
+    delta("turn-2", "foreign", "Another delivery") +
+    delta("turn-1", "body", "## Plan\n") +
+    delta("turn-1", "body", "- Book flights") +
+    commit({
+      type: "delivery.settled",
+      data: { deliveryId: "delivery-1", turnId: "turn-1", outcome: "handled" },
+    }) +
+    delta("turn-1", "late", "never read");
+  const adapter = createDurableEveOrganizer({
+    baseUrl: "https://organizer.example.com",
+    serviceToken,
+  });
+  // The eve reader uses the global fetch, so the stream body is scripted there for this read.
+  const original = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(body, {
+      headers: { "content-type": "application/x-ndjson", "x-eve-stream-version": "27" },
+    });
+  try {
+    const previews = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      previews.push(preview);
+    assert.deepEqual(previews, [
+      { text: "## Plan\n", settled: false },
+      { text: "## Plan\n- Book flights", settled: false },
+      { text: "## Plan\n- Book flights", settled: true },
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
