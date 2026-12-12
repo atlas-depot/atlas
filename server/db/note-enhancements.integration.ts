@@ -157,7 +157,7 @@ it("returns the organizer's original input only when a version is read with incl
   const version = async (query = "") =>
     (await f.request(`/notes/${f.noteId}/enhanced/versions/${first.version}${query}`)).json();
   expect(await version()).not.toHaveProperty("original");
-  expect((await f.read()).body.current).not.toHaveProperty("original");
+  expect((await f.read()).body).not.toHaveProperty("current.original");
   expect(await version("?include=original")).toHaveProperty("original");
 });
 
