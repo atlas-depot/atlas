@@ -4,6 +4,7 @@ import {
   conversationHistorySchema,
   conversationIdSchema,
   conversationListSchema,
+  conversationMessageSchema,
   conversationOperationKeySchema,
   conversationPageSchema,
   conversationReadSchema,
@@ -12,6 +13,7 @@ import {
   createConversationSchema,
   sendConversationMessageSchema,
 } from "../shared/conversations.ts";
+import { noteEditReviewSchema } from "../shared/note-edits.ts";
 import type { AuthEnv } from "./auth.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
 import { answerEventStream } from "./conversation-stream.ts";
@@ -117,6 +119,27 @@ export function createConversationRoutes(
       const current = await store.read(owner, id.data);
       if (!current) return c.json(notFound(), 404);
       return c.json(conversationSendSchema.parse({ message: result.value, ...current }), 202);
+    } catch (error) {
+      reportStorageFailure(c, error);
+      return c.json(unavailable(), 503);
+    }
+  });
+  routes.put("/:id/messages/:messageId/note-edit", async (c) => {
+    if (!store) return c.json(unavailable(), 503);
+    const id = conversationIdSchema.safeParse(c.req.param("id"));
+    const messageId = conversationIdSchema.safeParse(c.req.param("messageId"));
+    const review = noteEditReviewSchema.safeParse(await readJson(c.req.raw));
+    if (!id.success || !messageId.success || !review.success) return c.json(invalid(), 400);
+    try {
+      const result = await store.reviewNoteEdit(
+        c.get("user").userId,
+        id.data,
+        messageId.data,
+        review.data,
+      );
+      return result.status === "saved"
+        ? c.json(conversationMessageSchema.parse(result.value))
+        : c.json(notFound(), 404);
     } catch (error) {
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);

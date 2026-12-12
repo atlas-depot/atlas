@@ -292,7 +292,7 @@ export async function evaluateAnswerSupport({
     if (resolved.ok) {
       const { text, citations } = resolved.answer;
       const claimCitations =
-        resolved.answer.status === "completed" ? resolved.answer.claimCitations : [];
+        resolved.answer.status === "completed" ? (resolved.answer.claimCitations ?? []) : [];
       const claims = claimCitations.map(({ start, end, citationIndexes, basis }) => ({
         ...(basis ? { basis } : {}),
         text: text.slice(start, end),
@@ -328,7 +328,7 @@ export async function evaluateAnswerSupport({
     const hasGeneralClaim =
       resolved.ok &&
       resolved.answer.status === "completed" &&
-      resolved.answer.claimCitations.some((claim) => claim.basis === "general-knowledge");
+      !!resolved.answer.claimCitations?.some((claim) => claim.basis === "general-knowledge");
     const expectsGeneralKnowledge = item.kind === "general" || item.kind === "mixed";
     const checks = {
       /** Shape and source identity: the deterministic gate the API also applies. */

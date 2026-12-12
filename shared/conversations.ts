@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { noteTextSchema } from "./document.ts";
 import { answerEvidenceSourceSchema } from "./evidence.ts";
+import { noteEditProposalSchema, noteSelectionSchema } from "./note-edits.ts";
 
 export const conversationIdSchema = z.uuid().transform((value) => value.toLowerCase());
 export const conversationOperationKeySchema = conversationIdSchema;
@@ -137,8 +138,11 @@ export const conversationMessageSchema = z.discriminatedUnion("role", [
       inputIds: conversationInputIdsSchema,
       citations: conversationCitationsSchema,
       claimCitations: claimCitationsSchema.optional(),
+      /** Changes proposed for a note, reviewed block by block in that note. Never applied here. */
+      noteEdit: noteEditProposalSchema.optional(),
     })
     .refine((message) => (message.status === "incomplete") === (message.reason !== null))
+    .refine((message) => message.noteEdit === undefined || message.status === "completed")
     .refine(validClaimCitations),
 ]);
 export const activeConversationTurnSchema = z.strictObject({
@@ -176,12 +180,16 @@ export const conversationHistorySchema = z.strictObject({
 });
 export const conversationDeliveryPolicySchema = z.enum(["queue", "steer"]);
 /** One accepted user input. `steer` redirects a running answer, `queue` waits for it. */
-export const sendConversationMessageSchema = z.strictObject({
-  text: conversationTextSchema.refine((text) => text.trim().length > 0),
-  policy: conversationDeliveryPolicySchema.default("queue"),
-  /** The note open beside chat when the message was sent; its evidence leads the answer. */
-  focusNoteId: z.uuid().optional(),
-});
+export const sendConversationMessageSchema = z
+  .strictObject({
+    text: conversationTextSchema.refine((text) => text.trim().length > 0),
+    policy: conversationDeliveryPolicySchema.default("queue"),
+    /** The note open beside chat when the message was sent; its evidence leads the answer. */
+    focusNoteId: z.uuid().optional(),
+    /** Blocks selected in that note: a requested change may touch only these. */
+    selection: noteSelectionSchema.optional(),
+  })
+  .refine((input) => input.selection === undefined || input.focusNoteId !== undefined);
 export const conversationSendSchema = z.strictObject({
   message: conversationMessageSchema,
   conversation: conversationSchema,

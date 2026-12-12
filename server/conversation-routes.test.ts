@@ -27,6 +27,9 @@ function fixture(authenticated = true) {
       .fn<ConversationService["messages"]>()
       .mockResolvedValue({ messages: [], nextCursor: null }),
     delete: vi.fn<ConversationService["delete"]>().mockResolvedValue({ status: "deleted" }),
+    reviewNoteEdit: vi
+      .fn<ConversationService["reviewNoteEdit"]>()
+      .mockResolvedValue({ status: "not_found" }),
   };
   return {
     store,
@@ -107,6 +110,32 @@ describe("conversation HTTP boundary", () => {
     expect((await app.request("/api/conversations/not-uuid")).status).toBe(400);
     store.delete.mockResolvedValue({ status: "deleted" });
     expect((await app.request(`/api/conversations/${id}`, { method: "DELETE" })).status).toBe(204);
+  });
+  it("records a review outcome only for a valid body and the verified owner's proposal", async () => {
+    const { app, store } = fixture();
+    const messageId = "8e3a1b93-5f5c-4d0e-8f4c-6f1d2c0b7a55";
+    const put = (body: unknown) =>
+      app.request(`/api/conversations/${id}/messages/${messageId}/note-edit`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    for (const body of [
+      { status: "applied", accepted: 0, rejected: 1 },
+      { status: "dismissed", accepted: 1, rejected: 0 },
+      { status: "pending", accepted: 0, rejected: 0 },
+      { status: "applied", accepted: 1, rejected: 0, noteId: "other" },
+    ])
+      expect((await put(body)).status).toBe(400);
+    expect(store.reviewNoteEdit).not.toHaveBeenCalled();
+    const review = { status: "applied", accepted: 2, rejected: 1 };
+    expect((await put(review)).status).toBe(404);
+    expect(store.reviewNoteEdit).toHaveBeenCalledExactlyOnceWith(
+      "verified-owner",
+      id,
+      messageId,
+      review,
+    );
   });
   it("sanitizes storage failures and rejects unexpected metadata in public results", async () => {
     const { app, store } = fixture();

@@ -8,9 +8,11 @@ import {
   resolveAnswer,
   type AnswerObservation,
   type AnswerRuntime,
+  type NoteEditFocus,
 } from "./conversation-answer.ts";
 import type { createConversationCleanupStore } from "./db/conversation-cleanup.ts";
 import type { createConversationTurns } from "./db/conversation-turns.ts";
+import { noteEditFocus } from "./note-edit-focus.ts";
 import type { createConversationContextStore } from "./db/conversation-contexts.ts";
 import {
   byteSize,
@@ -36,9 +38,17 @@ type Turn = NonNullable<Awaited<ReturnType<Turns["dispatchState"]>>>["turn"];
  * Atlas-authored line naming the note open beside chat. It carries only the note ID, never
  * note text, so nothing a note says can reach the prompt outside retrieved evidence.
  */
-export function composeFocus(focusNoteId: string | null | undefined, question: string): string {
+export function composeFocus(
+  focusNoteId: string | null | undefined,
+  question: string,
+  selectionBlockIds?: readonly string[] | null,
+): string {
   if (!focusNoteId) return question;
-  return `Open note: the user is viewing note ${focusNoteId} while asking. Search it first with search_notes noteId "${focusNoteId}", then search all notes.\n\n${question}`;
+  // Block IDs are opaque note identities, JSON-quoted so they cannot read as prose.
+  const selection = selectionBlockIds?.length
+    ? ` Selected blocks: the user selected blocks ${JSON.stringify(selectionBlockIds)} of that note and asks for a change to them only.`
+    : "";
+  return `Open note: the user is viewing note ${focusNoteId} while asking. Search it first with search_notes noteId "${focusNoteId}", then search all notes.${selection}\n\n${question}`;
 }
 
 /** Several accepted inputs become one question so one answer can address them together. */
@@ -48,7 +58,11 @@ export function composeQuestion(texts: readonly string[]): string {
     : texts.map((text, index) => `Question ${index + 1}:\n${text}`).join("\n\n");
 }
 
-function finalization(observation: Exclude<AnswerObservation, { status: "running" }>, turn: Turn) {
+function finalization(
+  observation: Exclude<AnswerObservation, { status: "running" }>,
+  turn: Turn,
+  focus: NoteEditFocus | null,
+) {
   const incomplete = (reason: "failed" | "cancelled", text: string) => ({
     status: "incomplete" as const,
     reason,
@@ -63,6 +77,7 @@ function finalization(observation: Exclude<AnswerObservation, { status: "running
     observation.result,
     observation.evidence,
     observation.researchUnavailable,
+    { openNote: observation.openNote, focus },
   );
   // An invented source or a malformed result is a failed attempt, never a published answer.
   return resolved.ok
@@ -221,11 +236,15 @@ export function createConversationAnswers({
     const question = composeFocus(
       openingInputs.at(-1)?.focusNoteId,
       composeContext(context.summary, context.recent, composeQuestion(opening)),
+      openingInputs.at(-1)?.selectionBlockIds,
     );
     // A steer can arrive after a note switch. Budget the exact text we deliver.
     const steers = inputs
       .filter((input) => input.steer)
-      .map((input) => ({ ...input, text: composeFocus(input.focusNoteId, input.text) }));
+      .map((input) => ({
+        ...input,
+        text: composeFocus(input.focusNoteId, input.text, input.selectionBlockIds),
+      }));
     const promptBytes = steers.reduce(
       (size, input) => size + byteSize(input.text),
       byteSize(question),
@@ -295,6 +314,8 @@ export function createConversationAnswers({
         ...turn,
         sourceDependencies: mergeDependencies(turn.sourceDependencies, context.sources),
       },
+      // The newest accepted input decides which note this attempt may propose changes to.
+      focus: noteEditFocus(inputs),
       runtime,
       sessionId,
       deliveryId,
@@ -310,7 +331,7 @@ export function createConversationAnswers({
       const bound = await dispatch(owner, conversationId);
       if (!bound) return;
       if ("summaryPublished" in bound) continue;
-      const { turn, runtime, sessionId, deliveryId, steerDeliveryIds } = bound;
+      const { turn, focus, runtime, sessionId, deliveryId, steerDeliveryIds } = bound;
       const observation = await runtime.inspect(sessionId, { deliveryId, steerDeliveryIds });
       if (observation.status === "running") {
         if (observation.text !== (turn.runningText ?? ""))
@@ -326,7 +347,7 @@ export function createConversationAnswers({
       }
       if (observation.status === "expired")
         await contexts.recover(owner, conversationId, turn.id, "runtime_expired");
-      await turns.finalize(owner, conversationId, turn.id, finalization(observation, turn));
+      await turns.finalize(owner, conversationId, turn.id, finalization(observation, turn, focus));
     }
   }
 

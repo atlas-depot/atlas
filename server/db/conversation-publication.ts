@@ -9,12 +9,16 @@ import {
   conversationTitleSchema,
   validClaimCitations,
 } from "../../shared/conversations.ts";
+import { noteEditOperationsSchema } from "../../shared/note-edits.ts";
+import { noteIdSchema } from "../../shared/notes.ts";
+import { notePassageVersionSchema } from "../../shared/passages.ts";
 import type { openDatabase } from "./connection.ts";
 import { enqueueTurnCleanup } from "./conversation-cleanup.ts";
 import { readConversationMessage } from "./conversation-messages.ts";
 import {
   conversationCitations,
   conversationMessages,
+  conversationNoteEdits,
   conversationResearchRequests,
   conversations,
   conversationTurns,
@@ -57,6 +61,14 @@ const finalizationSchema = z
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
     title: conversationTitleSchema.optional(),
+    /** Changes proposed for the turn's focus note, already checked against what the model read. */
+    noteEdit: z
+      .strictObject({
+        noteId: noteIdSchema.transform((id) => id.toLowerCase()),
+        baseVersion: notePassageVersionSchema,
+        operations: noteEditOperationsSchema,
+      })
+      .optional(),
   })
   .refine((value) =>
     value.status === "incomplete"
@@ -64,16 +76,20 @@ const finalizationSchema = z
       : value.reason === undefined &&
         value.text.trim().length > 0 &&
         (value.status === "completed"
-          ? value.claimCitations !== undefined || value.citations.length > 0
+          ? value.claimCitations !== undefined ||
+            value.citations.length > 0 ||
+            value.noteEdit !== undefined
           : value.citations.length === 0),
   )
+  .refine((value) => value.noteEdit === undefined || value.status === "completed")
   .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;
 
 // Older completed answers can replay with their original payload and no claim mapping.
 // A new completed publication always needs a mapping.
 const publicationSchema = finalizationSchema.refine(
-  ({ status, claimCitations }) => status !== "completed" || claimCitations !== undefined,
+  ({ status, claimCitations, noteEdit }) =>
+    status !== "completed" || claimCitations !== undefined || noteEdit !== undefined,
   { path: ["claimCitations"], message: "A completed answer must include claim citations." },
 );
 
@@ -112,6 +128,15 @@ export async function publishConversationAnswer(
         deleted: false,
       })),
     );
+  // Stored beside the answer so history and a reload show it. Nothing here touches the note.
+  if (data.noteEdit)
+    await tx.insert(conversationNoteEdits).values({
+      messageId: message!.id,
+      conversationId: parent.id,
+      noteId: data.noteEdit.noteId,
+      baseVersion: data.noteEdit.baseVersion,
+      operations: data.noteEdit.operations,
+    });
   await tx
     .update(conversationTurns)
     .set({
@@ -178,6 +203,8 @@ export function finalizeConversationTurn(db: ReturnType<typeof openDatabase>["db
             citation.source.kind === "web" ? [] : [citation.source.noteId.toLowerCase()],
           ),
           ...dependencies.map((source) => source.noteId),
+          // A proposal is published only for a note this owner still has.
+          ...(input.noteEdit ? [input.noteEdit.noteId] : []),
         ]),
       ].sort();
       for (const noteId of sourceIds) {

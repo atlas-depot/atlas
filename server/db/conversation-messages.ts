@@ -6,6 +6,7 @@ import type { openDatabase } from "./connection.ts";
 import {
   conversationCitations,
   conversationMessages,
+  conversationNoteEdits,
   conversationTurnInputs,
   conversationTurns,
 } from "./conversation-schema.ts";
@@ -41,8 +42,15 @@ export async function serializeConversationMessages(
     .from(conversationCitations)
     .where(inArray(conversationCitations.messageId, ids))
     .orderBy(asc(conversationCitations.ordinal));
+  const edits = await reader
+    .select()
+    .from(conversationNoteEdits)
+    .where(inArray(conversationNoteEdits.messageId, ids));
   const noteIds = [
-    ...new Set(citations.flatMap((citation) => (citation.noteId ? [citation.noteId] : []))),
+    ...new Set([
+      ...citations.flatMap((citation) => (citation.noteId ? [citation.noteId] : [])),
+      ...edits.map((edit) => edit.noteId),
+    ]),
   ];
   const currentNotes = noteIds.length
     ? await reader
@@ -75,6 +83,9 @@ export async function serializeConversationMessages(
         deliveryPolicy: row.deliveryPolicy,
       });
     const turn = turns.find((candidate) => candidate.id === row.turnId);
+    const edit = edits.find((candidate) => candidate.messageId === row.id);
+    // The owner filter above also hides a proposal whose note this owner cannot read.
+    const noteVersion = edit ? versions.get(edit.noteId) : undefined;
     return conversationMessageSchema.parse({
       ...common,
       role: "assistant",
@@ -82,6 +93,24 @@ export async function serializeConversationMessages(
       status: turn?.status,
       reason: turn?.reason,
       ...(row.claimCitations ? { claimCitations: row.claimCitations } : {}),
+      ...(edit && noteVersion !== undefined
+        ? {
+            noteEdit: {
+              noteId: edit.noteId,
+              baseVersion: edit.baseVersion,
+              operations: edit.operations,
+              // A reviewed proposal keeps its outcome; an unreviewed one follows the note.
+              state:
+                edit.status !== "pending"
+                  ? edit.status
+                  : noteVersion === edit.baseVersion
+                    ? "pending"
+                    : "stale",
+              accepted: edit.accepted,
+              rejected: edit.rejected,
+            },
+          }
+        : {}),
       inputIds: inputs
         .filter((input) => input.turnId === row.turnId)
         .map((input) => input.messageId),

@@ -256,3 +256,111 @@ it("keeps a cleaned model title without letting a bad title reject the answer", 
   expect(long.ok && long.answer.title?.length).toBeLessThanOrEqual(80);
   expect(long.ok && long.answer.title).toBe("👩🏽‍💻".repeat(Math.floor(80 / "👩🏽‍💻".length)));
 });
+
+const openNote = {
+  noteId: source.noteId,
+  version: source.version,
+  blockIds: ["meeting-block", "agenda-block"],
+};
+const editing = (operations: unknown[], extra: object = {}) => ({
+  status: "completed",
+  claims: [],
+  missingEvidence: "",
+  noteEdit: { summary: "I suggest a table of the meeting.", operations },
+  ...extra,
+});
+
+it("takes a proposal's note and version from Atlas's own read, and its text from the reply", () => {
+  const table = "| When | Where |\n| --- | --- |\n| 14:00 | Library |";
+  const reply = editing([
+    { op: "replace", blockId: "meeting-block", markdown: "Meeting: library, 14:00." },
+    { op: "insertAfter", blockId: "agenda-block", markdown: table },
+    { op: "insertAtStart", markdown: "# Plan" },
+    { op: "append", markdown: "Done." },
+    { op: "delete", blockId: "agenda-block" },
+  ]);
+  expect(isGeneralKnowledgeOnly(reply)).toBe(false);
+  expect(
+    resolveAnswer(reply, evidence, false, {
+      openNote,
+      focus: { noteId: source.noteId.toUpperCase(), blockIds: null },
+    }),
+  ).toEqual({
+    ok: true,
+    answer: {
+      status: "completed",
+      text: "I suggest a table of the meeting.",
+      citations: [],
+      noteEdit: {
+        noteId: source.noteId,
+        baseVersion: source.version,
+        operations: [
+          { op: "replace", blockId: "meeting-block", markdown: "Meeting: library, 14:00." },
+          { op: "insertAfter", blockId: "agenda-block", markdown: table },
+          { op: "insertAfter", blockId: null, markdown: "# Plan" },
+          { op: "append", markdown: "Done." },
+          { op: "delete", blockId: "agenda-block" },
+        ],
+      },
+    },
+  });
+});
+
+it("puts the proposal summary after cited claims so the claim ranges stay valid", () => {
+  const cited = {
+    ...editing([{ op: "append", markdown: "Agenda" }]),
+    claims: [
+      { text: "It is at 14:00.", citations: [{ passageId: evidence[0]!.id, excerpt: "14:00" }] },
+    ],
+  };
+  const resolved = resolveAnswer(cited, evidence, false, {
+    openNote,
+    focus: { noteId: source.noteId, blockIds: null },
+  });
+  expect(resolved).toMatchObject({
+    ok: true,
+    answer: {
+      text: "It is at 14:00.\n\nI suggest a table of the meeting.",
+      claimCitations: [{ start: 0, end: 15, citationIndexes: [0] }],
+    },
+  });
+});
+
+it("rejects a proposal outside the turn's focus note, the blocks read or the user's selection", () => {
+  const replace = (blockId: string) => ({ op: "replace", blockId, markdown: "Rewritten." });
+  const focus = { noteId: source.noteId, blockIds: null };
+  const otherNote = "6f1c1f3e-58a7-4d51-9d1c-0f6a7f0c9a11";
+  const rejected: [unknown[], Parameters<typeof resolveAnswer>[3]][] = [
+    // No note was open, or the model never read it.
+    [[replace("meeting-block")], { openNote, focus: null }],
+    [[replace("meeting-block")], { focus }],
+    // The blocks were read from a note that is not the focus note.
+    [[replace("meeting-block")], { openNote, focus: { noteId: otherNote, blockIds: null } }],
+    [[replace("invented-block")], { openNote, focus }],
+    [[replace("agenda-block")], { openNote, focus: { ...focus, blockIds: ["meeting-block"] } }],
+    [
+      [{ op: "append", markdown: "More." }],
+      { openNote, focus: { ...focus, blockIds: ["meeting-block"] } },
+    ],
+    // Contradictory or oversized operations are not repaired.
+    [[{ op: "append", blockId: "meeting-block", markdown: "More." }], { openNote, focus }],
+    [[{ op: "delete", blockId: "meeting-block", markdown: "More." }], { openNote, focus }],
+    [[replace("meeting-block"), { op: "delete", blockId: "meeting-block" }], { openNote, focus }],
+    [[{ op: "append", markdown: "x".repeat(8_001) }], { openNote, focus }],
+    [Array.from({ length: 21 }, () => ({ op: "append", markdown: "More." })), { openNote, focus }],
+  ];
+  for (const [operations, context] of rejected)
+    expect(resolveAnswer(editing(operations), evidence, false, context)).toEqual({
+      ok: false,
+      reason: "invalid_note_edit",
+    });
+  // A reply cannot both report no support and propose an edit.
+  expect(
+    resolveAnswer(
+      editing([replace("meeting-block")], { status: "no-support", missingEvidence: "Unknown." }),
+      evidence,
+      false,
+      { openNote, focus },
+    ),
+  ).toEqual({ ok: false, reason: "malformed_result" });
+});

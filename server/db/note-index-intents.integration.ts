@@ -49,6 +49,8 @@ const database = setupIndexTestDatabase(async (connection) => {
     "0009_conversation-delivery",
     "0010_conversation-context",
     "0012_organizer-inputs",
+    "0017_conversation-focus-note",
+    "0019_conversation-note-edits",
   ]) {
     await connection.db.execute(
       sql.raw(await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), "utf8")),
