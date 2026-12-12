@@ -5,6 +5,7 @@ import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { FolderIcon } from "@phosphor-icons/react/dist/csr/Folder";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
+import { LockSimpleIcon } from "@phosphor-icons/react/dist/csr/LockSimple";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NoteIcon } from "@phosphor-icons/react/dist/csr/Note";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
@@ -30,9 +31,14 @@ const memoryItems = [
 
 function LockedItem({ label, icon: Icon }: { label: string; icon: typeof NoteIcon }) {
   return (
-    <span className="atlas-nav-item atlas-nav-locked" title={`${label} is unavailable`}>
+    <span
+      className="atlas-nav-item atlas-nav-locked"
+      aria-disabled="true"
+      title={`${label} is coming soon`}
+    >
       <Icon aria-hidden="true" />
       <span>{label}</span>
+      <LockSimpleIcon aria-hidden="true" className="atlas-nav-lock" />
     </span>
   );
 }

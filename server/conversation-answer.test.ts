@@ -239,3 +239,20 @@ it("recomputes passage identity from the recorded source instead of trusting a r
   ).toEqual([{ id: evidenceId(source), text: "Text", source }]);
   expect(readSearchEvidence({ passages: [{ id: "x", text: "Text" }] })).toBeUndefined();
 });
+
+it("keeps a cleaned model title without letting a bad title reject the answer", () => {
+  const titled = (title: unknown) =>
+    resolveAnswer({ ...answer([], "no-support"), title }, evidence);
+  expect(titled('  "Library meeting\n time?"  ')).toMatchObject({
+    ok: true,
+    answer: { status: "no-support", title: "Library meeting time" },
+  });
+  for (const unusable of [42, "", " ?! ", undefined]) {
+    const result = titled(unusable);
+    expect(result).toMatchObject({ ok: true, answer: { status: "no-support" } });
+    expect(result.ok && "title" in result.answer).toBe(false);
+  }
+  const long = titled("👩🏽‍💻".repeat(30));
+  expect(long.ok && long.answer.title?.length).toBeLessThanOrEqual(80);
+  expect(long.ok && long.answer.title).toBe("👩🏽‍💻".repeat(Math.floor(80 / "👩🏽‍💻".length)));
+});

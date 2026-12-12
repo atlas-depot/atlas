@@ -32,6 +32,7 @@ const ownerSchema = z.string().min(1);
 const publicConversation = (row: typeof conversations.$inferSelect) =>
   conversationSchema.parse({
     id: row.id,
+    title: row.title,
     queuePaused: row.queuePaused,
     createdAt: conversationTimestamp(row.createdAt),
     updatedAt: conversationTimestamp(row.updatedAt),
