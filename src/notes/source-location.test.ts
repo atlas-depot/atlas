@@ -228,7 +228,7 @@ describe("source location resolution and search outcome classification", () => {
     expect(resolved.blockId).toBeUndefined();
     expect(resolved.resolvedText).toBeNull();
     expect(resolved.warningMessage).toContain(
-      "Cited block block-removed from Revision 2 no longer exists in the current note (Revision 3).",
+      "The cited passage from Revision 2 no longer exists in the current note (Revision 3).",
     );
   });
 

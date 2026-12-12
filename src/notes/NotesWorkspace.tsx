@@ -13,6 +13,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Menu } from "@base-ui/react/menu";
+import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
@@ -52,6 +55,7 @@ import type { NoteSearchClient } from "./note-search-store";
 import { OpenedSourcePanel } from "./OpenedSourcePanel";
 import { OrganizeWorkspace } from "./OrganizeWorkspace";
 import type { OrganizeClient } from "./organize-store";
+import { NoteAskBar } from "./NoteAskBar";
 import { WorkspaceNavigation, type NavigatorView } from "./WorkspaceNavigation";
 import "./atlas-workspace.css";
 import { toSummary, type NoteSnapshot, type NotesStore } from "./notes-store";
@@ -238,10 +242,24 @@ export function NotesWorkspace({
   const [searchResetToken, setSearchResetToken] = useState(0);
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [chatVisibility, setChatOpen] = useState<boolean | null>(null);
-  const chatOpen = chatVisibility ?? desktop;
+  // Chat opens on demand, from the note's Ask bar or the navigation.
+  const chatOpen = chatVisibility ?? false;
+  // Narrowing to a touch layout must not let chat cover the note the user was working in.
+  const [lastFocus, setLastFocus] = useState<"notes" | "chat">("notes");
+  const [wasDesktop, setWasDesktop] = useState(desktop);
+  if (wasDesktop !== desktop) {
+    setWasDesktop(desktop);
+    if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
+  }
+  const [asks, setAsks] = useState<{ text: string }[]>([]);
   const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const [navExpanded, setNavExpanded] = useState<boolean | null>(null);
   const navCollapsed = !(navExpanded ?? desktop);
+  /** After a choice in the navigation: close its panel, and the drawer on touch layouts. */
+  const closeNavigatorAfterChoice = () => {
+    if (!desktop || navCollapsed) setNavigatorView(null);
+    if (!desktop) setNavExpanded(false);
+  };
   const [navigatorView, setNavigatorView] = useState<NavigatorView | null>(
     example ? "notes" : null,
   );
@@ -253,20 +271,26 @@ export function NotesWorkspace({
     (loadState === "ready" || loadState === "unauthenticated" || draft !== null);
   const presentation = desktop ? chatPresentation : "fullscreen";
 
+  /** Where focus returns when chat closes: its opener while visible, else the Ask bar. */
+  const chatReturnRef = useRef<HTMLElement | null>(null);
+  const askInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  function openChat() {
+    if (document.activeElement instanceof HTMLElement)
+      chatReturnRef.current = document.activeElement;
+    setChatOpen(true);
+  }
   function closeChat() {
     setChatOpen(false);
-    requestAnimationFrame(() => chatLauncherRef.current?.focus());
-  }
-
-  function preferNotesOnNarrowScreen(event: { target: EventTarget | null }) {
-    if (
-      desktop &&
-      chatVisibility === true &&
-      event.target instanceof Element &&
-      event.target.closest(".workspace-content, .atlas-navigation, .workspace-header")
-    ) {
-      setChatOpen(null);
-    }
+    requestAnimationFrame(() => {
+      const shown = (element: HTMLElement | null) =>
+        element?.isConnected && element.checkVisibility() ? element : null;
+      (
+        shown(chatReturnRef.current) ??
+        shown(askInputRef.current) ??
+        chatLauncherRef.current
+      )?.focus();
+    });
   }
 
   const workspaceRef = useRef<HTMLElement>(null);
@@ -1409,7 +1433,7 @@ export function NotesWorkspace({
       title={formatNoteTimestamp(saved.note.updatedAt)}
       aria-label={`Edited ${formatNoteTimestamp(saved.note.updatedAt)}`}
     >
-      <span>Edited </span>
+      <CalendarBlankIcon aria-hidden="true" />
       {editedDate.format(new Date(saved.note.updatedAt))}
     </time>
   );
@@ -1421,15 +1445,17 @@ export function NotesWorkspace({
       data-nav-collapsed={navCollapsed}
       data-note-mode={noteMode}
       data-example={example}
-      onFocusCapture={preferNotesOnNarrowScreen}
-      onPointerDownCapture={preferNotesOnNarrowScreen}
+      onFocusCapture={(event) => {
+        if (
+          lastFocus !== "notes" &&
+          event.target instanceof Element &&
+          event.target.closest(".workspace-content, .atlas-navigation")
+        )
+          setLastFocus("notes");
+      }}
       onDragStart={markNoteSelection}
       data-chat-view={canShowChat && chatOpen ? presentation : undefined}
     >
-      <header className="workspace-header">
-        {desktop && noteEditedTime}
-        {account}
-      </header>
       {example && (
         <p className="text-sm text-muted-foreground" role="note">
           Development preview with synthetic notes. Saves last only until reload.
@@ -1449,9 +1475,14 @@ export function NotesWorkspace({
           onToggleNavigation={() => setNavExpanded(navCollapsed)}
           onNewNote={() => {
             requestSelection({ kind: "new" });
-            if (!desktop) setNavigatorView(null);
+            closeNavigatorAfterChoice();
           }}
-          onOpenChat={() => setChatOpen(true)}
+          onOpenChat={() => {
+            openChat();
+            if (!desktop) setNavExpanded(false);
+          }}
+          drawer={!desktop}
+          account={account}
         >
           {(navigatorView === "notes" || search) && (
             <div
@@ -1463,17 +1494,18 @@ export function NotesWorkspace({
                 <div hidden={navigatorView !== "search"}>
                   <NoteSearchWorkspace
                     key={searchResetToken}
+                    inputRef={searchInputRef}
                     client={search}
                     notes={notes}
                     enabled={requestsEnabled && !blocked}
                     canOpenSource={!busy}
                     activeSourceTarget={unavailableSourceTarget ?? activeSourceTarget}
                     onOpenSource={(target) => {
-                      if (!desktop || navCollapsed) setNavigatorView(null);
+                      closeNavigatorAfterChoice();
                       requestOpenSource(target);
                     }}
                     onOpenNote={(id) => {
-                      if (!desktop || navCollapsed) setNavigatorView(null);
+                      closeNavigatorAfterChoice();
                       requestOpenLinkedNote(id);
                     }}
                     onUnauthenticated={handleSearchUnauthenticated}
@@ -1491,13 +1523,13 @@ export function NotesWorkspace({
                     hasStashedDraft
                       ? () => {
                           requestSelection({ kind: "recover-new" });
-                          if (!desktop || navCollapsed) setNavigatorView(null);
+                          closeNavigatorAfterChoice();
                         }
                       : undefined
                   }
                   onSelect={(id) => {
                     selectNote(id);
-                    if (!desktop || navCollapsed) setNavigatorView(null);
+                    closeNavigatorAfterChoice();
                   }}
                 />
               )}
@@ -1742,8 +1774,6 @@ export function NotesWorkspace({
                   </Menu.Root>
                 </div>
               )}
-              {!desktop && noteEditedTime}
-              {(draft || loadState === "ready") && noteModeControls}
               {draft && (
                 <div className="atlas-original-heading space-y-3">
                   <Label htmlFor="note-title" className="sr-only">
@@ -1973,6 +2003,12 @@ export function NotesWorkspace({
                   )}
                 </div>
               )}
+              {(draft || loadState === "ready") && (noteEditedTime || noteModeControls) && (
+                <div className="note-control-row">
+                  {noteModeControls}
+                  {noteEditedTime}
+                </div>
+              )}
               {!example && organizer && (
                 <OrganizeWorkspace
                   client={organizer}
@@ -2074,10 +2110,59 @@ export function NotesWorkspace({
                 </CardContent>
               </Card>
             )}
+            {(draft || saved) && canShowChat && !(chatOpen && !desktop) && (
+              <NoteAskBar
+                inputRef={askInputRef}
+                disabled={!requestsEnabled || writeBlocked}
+                onAsk={(text) => {
+                  setAsks((current) => [...current, { text }]);
+                  openChat();
+                }}
+                leading={
+                  !desktop &&
+                  search && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="note-ask-action"
+                      aria-label="Search notes"
+                      onClick={() => {
+                        setNavExpanded(true);
+                        setNavigatorView("search");
+                        // Open the keyboard on the query field, not on a button behind the drawer.
+                        requestAnimationFrame(() => searchInputRef.current?.focus());
+                      }}
+                    >
+                      <MagnifyingGlassIcon aria-hidden="true" />
+                    </Button>
+                  )
+                }
+                trailing={
+                  !desktop && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="note-ask-action"
+                      aria-label="Write a new note"
+                      disabled={loadState !== "ready" || busy || blocked}
+                      onClick={() => requestSelection({ kind: "new" })}
+                    >
+                      <NotePencilIcon aria-hidden="true" />
+                    </Button>
+                  )
+                }
+              />
+            )}
           </div>
         </div>
         {canShowChat && (
           <ChatWorkspace
+            asks={asks}
+            onAskStarted={(ask) =>
+              setAsks((current) => (current[0] === ask ? current.slice(1) : current))
+            }
             cacheResetToken={searchResetToken}
             client={conversations}
             notes={notes}
@@ -2092,7 +2177,10 @@ export function NotesWorkspace({
               setChatOpen(true);
               setChatPresentation(next);
             }}
-            onFocusChat={() => setChatOpen(true)}
+            onFocusChat={() => {
+              setChatOpen(true);
+              if (lastFocus !== "chat") setLastFocus("chat");
+            }}
             focusOnOpen={chatVisibility === true}
             onOpenSource={(target) => {
               if (!desktop) setChatOpen(false);

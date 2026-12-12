@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -61,7 +61,10 @@ export function NoteSearchWorkspace({
   onOpenNote,
   onUnauthenticated,
   loadNoteSummary,
+  inputRef,
 }: {
+  /** Lets a touch layout's Search button put the cursor straight into the query field. */
+  inputRef?: Ref<HTMLInputElement>;
   client: NoteSearchClient;
   notes: NoteSummary[];
   enabled: boolean;
@@ -229,6 +232,7 @@ export function NoteSearchWorkspace({
     <section aria-label="Search notes" className="note-search-workspace">
       <form className="note-search-form" onSubmit={handleSubmit}>
         <Input
+          ref={inputRef}
           type="search"
           aria-label="Search saved notes"
           placeholder="Search notes"
@@ -340,8 +344,9 @@ export function NoteSearchWorkspace({
                         <CardTitle>{noteTitle}</CardTitle>
                         <CardDescription>
                           <span>
+                            {/* Block IDs and offsets identify a passage; people read headings. */}
                             {headingPath ? `${headingPath} - ` : ""}
-                            {locationLabel} - {revisionLabel}
+                            {revisionLabel}
                           </span>
                           {summary ? (
                             <span className="note-search-meta">

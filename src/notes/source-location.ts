@@ -258,7 +258,7 @@ export function resolveSourceInNote(
         excerpt: target.excerpt,
         resolvedText: null,
         stale: isStale,
-        warningMessage: `Cited block ${source.blockId} from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
+        warningMessage: `The cited passage from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
       });
     }
 
@@ -271,7 +271,7 @@ export function resolveSourceInNote(
         excerpt: target.excerpt,
         resolvedText: null,
         stale: isStale,
-        warningMessage: `Cited block ${source.blockId} from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
+        warningMessage: `The cited passage from ${retrievedRevision} no longer exists in the current note (${currentRevision}).`,
       });
     }
 
@@ -315,7 +315,7 @@ export function resolveSourceInNote(
       excerpt: target.excerpt,
       resolvedText: null,
       stale: false,
-      warningMessage: `Cited UTF-16 range ${source.startOffset}-${source.endOffset} from ${retrievedRevision} is outside the current note bounds.`,
+      warningMessage: `The cited passage from ${retrievedRevision} is outside the current note.`,
     });
   }
 
