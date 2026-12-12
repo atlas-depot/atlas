@@ -151,6 +151,16 @@ it("publishes a run as the note's Enhanced layer without touching the note, once
   expect(await connection.db.select().from(noteEnhancements)).toHaveLength(1);
 });
 
+it("returns the organizer's original input only when a version is read with include=original", async () => {
+  const f = await fixture();
+  const first = await f.enhance();
+  const version = async (query = "") =>
+    (await f.request(`/notes/${f.noteId}/enhanced/versions/${first.version}${query}`)).json();
+  expect(await version()).not.toHaveProperty("original");
+  expect((await f.read()).body.current).not.toHaveProperty("original");
+  expect(await version("?include=original")).toHaveProperty("original");
+});
+
 it("keeps versions newest first, marks a version stale after the note changes and hides it from others", async () => {
   const f = await fixture();
   await f.enhance();
@@ -236,6 +246,13 @@ it("edits only the current version under If-Match and records the hand edit", as
   expect(saved.editedAt).not.toBeNull();
   expect(saved.etag).not.toBe(first.etag);
   expect((await put(first.etag, "Lost update")).status).toBe(412);
+  // Saving the same content again is not an edit: the tag and the edit time stay.
+  const repeated = await put(saved.etag, "Edited by hand");
+  expect(repeated.status).toBe(200);
+  expect(noteEnhancementSchema.parse(await repeated.json())).toMatchObject({
+    etag: saved.etag,
+    editedAt: saved.editedAt,
+  });
   // A regenerated version leaves the edited one in history and is not itself edited.
   const next = await f.enhance();
   expect(next).toMatchObject({ version: 2, editedAt: null });
