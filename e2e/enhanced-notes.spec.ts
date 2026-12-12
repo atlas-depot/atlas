@@ -464,3 +464,40 @@ test("a running generation reconnects after reload and Cancel never publishes", 
   expect(state.enhanceCalls).toEqual([]);
   expect(writesTo(state.writes, /^\/api\/notes$|\/handoff$/)).toEqual([]);
 });
+
+test("text being written shows as pending, is never saved, and the published version replaces it", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, { versions: [{ content: "An earlier version." }] });
+  let writing = true;
+  state.scriptRun((runId) => (writing ? { runId, status: "running", phase: "writing" } : null));
+  await page.route(/\/api\/organize-runs\/[a-f\d-]+\/stream$/, (route) => {
+    const turnId = new URL(route.request().url()).pathname.split("/")[3]!;
+    const event = (offset: number, text: string) =>
+      `event: preview\ndata: ${JSON.stringify({ turnId, offset, text })}\n\n`;
+    return route.fulfill({
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      body: event(0, "## Draft so far\n") + event(16, "- Flights on Fri"),
+    });
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await (await openMenuItem(page, "Regenerate...")).click();
+  await page.getByRole("button", { name: "Regenerate", exact: true }).click();
+
+  // The run reads as running with no text, so this can only come from the stream.
+  const pending = enhancedRegion(page).getByLabel("Enhanced notes being written");
+  await expect(pending.getByRole("heading", { name: "Draft so far" })).toBeVisible();
+  await expect(pending.getByText("Flights on Fri", { exact: true })).toBeVisible();
+  // Pending text is not editable and stands in for the saved version only while it is written.
+  await expect(enhancedEditor(page)).toHaveCount(0);
+  expect(state.enhancedPuts).toEqual([]);
+  expect(state.versions).toHaveLength(1);
+
+  writing = false;
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday[\s\S]*Ask Sam/);
+  await expect(pending).toHaveCount(0);
+  expect(state.enhancedPuts).toEqual([]);
+  expect(state.versions).toHaveLength(2);
+  expect(writesTo(state.writes, /^\/api\/notes(\/[a-f\d-]+)?$/)).toEqual([]);
+});

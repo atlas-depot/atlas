@@ -82,6 +82,7 @@ export function useEnhancedNote({
   const [versionError, setVersionError] = useState(false);
   const [history, setHistory] = useState<NoteEditorHistory | null>(null);
   const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [livePreview, setLivePreview] = useState<{ runId: string; text: string } | null>(null);
 
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
@@ -381,6 +382,45 @@ export function useEnhancedNote({
     return () => clearInterval(timer);
   }, [enabled, pollOnce, runs.length]);
 
+  // Shows the run's text as it is written. Polling above keeps running either way, so a stream
+  // that fails, is refused or is unsupported only leaves the progress line in place.
+  const followedRunId =
+    enabled && visible ? (runs.find((run) => run.noteId === noteId)?.runId ?? null) : null;
+  useEffect(() => {
+    if (followedRunId === null || !client?.stream) return;
+    const runId = followedRunId;
+    const controller = new AbortController();
+    let retry: number | undefined;
+    let failures = 0;
+    const open = async () => {
+      let received = false;
+      let reason = "closed";
+      try {
+        reason =
+          (await client.stream?.(runId, {
+            signal: controller.signal,
+            onPreview: ({ turnId, text }) => {
+              received = true;
+              if (turnId === runId) setLivePreview({ runId, text });
+            },
+          })) ?? "closed";
+      } catch {
+        reason = "closed";
+      }
+      // Finished or idle: the next poll publishes or reports the run.
+      if (controller.signal.aborted || reason !== "closed") return;
+      failures = received ? 0 : failures + 1;
+      if (failures > 4) return;
+      retry = window.setTimeout(open, received ? 1_000 : 3_000 * 2 ** (failures - 1));
+    };
+    void open();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+      setLivePreview((previous) => (previous?.runId === runId ? null : previous));
+    };
+  }, [client, followedRunId]);
+
   const track = useCallback((noteIdOfRun: string, runId: string, instruction = "") => {
     if (finishedRuns.current.has(runId)) return;
     setRuns((previous) => {
@@ -546,6 +586,11 @@ export function useEnhancedNote({
     current,
     versions,
     generating,
+    /** The running generation's text so far. Pending: shown apart from saved text, never stored. */
+    preview:
+      generating && livePreview?.runId === generating.runId && !generating.cancelling
+        ? livePreview.text
+        : "",
     starting,
     generationError: generationError?.noteId === noteId ? generationError : null,
     canGenerate: Boolean(client) && enabled && canStart && !starting && !generating,

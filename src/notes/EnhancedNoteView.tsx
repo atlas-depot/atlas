@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { formatNoteTimestamp } from "./note-metadata";
 import { MAX_INSTRUCTION_LENGTH, type EnhancedNote } from "./use-enhanced-note";
 
@@ -72,6 +73,13 @@ export function EnhancedNoteView({
         onChange={ignore}
         onValidityChange={ignore}
       />
+    );
+  } else if (model.preview) {
+    // Pending text: read only, set apart from saved text, replaced by the published version.
+    body = (
+      <div className="enhanced-note-preview" aria-label="Enhanced notes being written">
+        <MarkdownPreview content={model.preview} landmark={false} />
+      </div>
     );
   } else if (current) {
     body = (

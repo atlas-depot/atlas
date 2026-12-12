@@ -21,6 +21,7 @@ import {
 } from "../../shared/notes";
 import { boundedFetch } from "../lib/http";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
+import { followPreviewStream, type StreamPreview } from "./preview-stream";
 
 const versionSchema = z.number().int().positive();
 const recoverableRequestSummarySchema = z.strictObject({
@@ -123,6 +124,17 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
         await (await response(`/organize-runs/${id(runId)}`)).json(),
       );
     },
+    /**
+     * Follows a running run's live text. The text is a preview only: it is never stored and
+     * the published version replaces it. Reads of the run stay the source of truth.
+     */
+    async stream(
+      runId: string,
+      options: { signal: AbortSignal; onPreview: (preview: StreamPreview) => void },
+    ) {
+      // Not bounded like other requests: the stream stays open while text arrives.
+      return followPreviewStream(request, `/api/organize-runs/${id(runId)}/stream`, options);
+    },
     async cancel(runId: string) {
       return organizeRunResponseSchema.parse(
         await (await response(`/organize-runs/${id(runId)}/cancel`, { method: "POST" })).json(),
@@ -181,4 +193,6 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
     },
   };
 }
-export type OrganizeClient = ReturnType<typeof createOrganizeClient>;
+type Client = ReturnType<typeof createOrganizeClient>;
+/** `stream` is optional: without it a run shows progress only, and polling still completes it. */
+export type OrganizeClient = Omit<Client, "stream"> & Partial<Pick<Client, "stream">>;
