@@ -110,6 +110,9 @@ export function NoteSearchWorkspace({
   useEffect(() => {
     enabledRef.current = enabled;
     if (!enabled) {
+      // A search scheduled while typing must not start once requests are allowed again.
+      cancelScheduledSearches();
+      targetQueryRef.current = null;
       requestIdRef.current += 1;
       inFlightIdRef.current = 0;
       void Promise.resolve().then(() => {

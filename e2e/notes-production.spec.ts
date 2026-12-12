@@ -2943,6 +2943,49 @@ test.describe("search and source opening", () => {
     await expect(search.getByText("The demo follows the launch.")).toBeVisible();
   });
 
+  test("drops a search scheduled while typing when requests pause", async ({ page }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    const searches: Array<{ query: string; mode?: string }> = [];
+    await page.route("**/api/note-search", (route) => {
+      searches.push(route.request().postDataJSON());
+      return route.fulfill({
+        json: {
+          candidates: [],
+          semantic: "included",
+          coverage: { ready: 1, pending: 0, failed: 0 },
+        },
+      });
+    });
+    let holdSession = false;
+    let releaseSession!: () => void;
+    const sessionGate = new Promise<void>((resolve) => {
+      releaseSession = resolve;
+    });
+    await page.route("**/api/auth/session", async (route) => {
+      if (holdSession) await sessionGate;
+      return route.fulfill({ json: { user: browserUser } });
+    });
+    const start = new Date("2026-12-12T09:00:00.000Z");
+    await page.clock.install({ time: start });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByLabel("Search saved notes");
+    await expect(input).toBeEnabled();
+    // Freeze timers so the typing searches stay scheduled while the session is rechecked.
+    await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+    await input.pressSequentially("budget");
+    holdSession = true;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await expect(input).toBeDisabled();
+    releaseSession();
+    await expect(input).toBeEnabled();
+    await page.clock.runFor(1_000);
+    const submitted = page.waitForResponse(isSearch("budget", "full"));
+    await input.press("Enter");
+    await submitted;
+    expect(searches).toEqual([{ query: "budget", mode: "full" }]);
+  });
+
   test("distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection", async ({
     page,
   }) => {
