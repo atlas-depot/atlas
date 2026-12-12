@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vite-plus/test";
 import {
   ENHANCEMENT_VERSION_LIMIT,
   noteEnhancementSchema,
@@ -172,6 +172,51 @@ it("keeps versions newest first, marks a version stale after the note changes an
   expect((await f.request(`/notes/${f.noteId}/enhanced/versions/1`, {}, stranger)).status).toBe(
     404,
   );
+});
+
+it("rejects an edit queued behind publication without changing history", async () => {
+  const f = await fixture();
+  const first = await f.enhance();
+  const run = await f.run();
+  const waitForLocks = (count: number) =>
+    vi.waitFor(
+      async () => {
+        const result = await admin.query<{ waiting: number }>(
+          "select count(*)::int as waiting from pg_stat_activity where datname=$1 and wait_event_type='Lock'",
+          [databaseName],
+        );
+        expect(result.rows[0]?.waiting).toBe(count);
+      },
+      { timeout: 5000, interval: 10 },
+    );
+
+  // Hold the note until publication is first in the PostgreSQL lock queue.
+  let publish!: ReturnType<typeof f.enhance>;
+  let edit!: Promise<Response>;
+  await connection.db.transaction(async (tx) => {
+    await tx
+      .select({ id: notes.id })
+      .from(notes)
+      .where(eq(notes.id, f.noteId))
+      .for("no key update");
+    publish = f.enhance(run);
+    await waitForLocks(1);
+    edit = Promise.resolve(
+      f.request(`/notes/${f.noteId}/enhanced`, {
+        method: "PUT",
+        headers: { "If-Match": first.etag },
+        body: JSON.stringify({ content: "Late edit" }),
+      }),
+    );
+    await Promise.race([waitForLocks(2), edit]);
+  });
+  expect((await publish).version).toBe(2);
+  expect((await edit).status).toBe(412);
+  const [previous] = await connection.db
+    .select()
+    .from(noteEnhancements)
+    .where(eq(noteEnhancements.version, 1));
+  expect(previous?.content).toBe(first.content);
 });
 
 it("edits only the current version under If-Match and records the hand edit", async () => {

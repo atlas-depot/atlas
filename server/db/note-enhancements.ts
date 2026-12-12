@@ -49,11 +49,12 @@ function present(row: Row, noteRevision: number, includeOriginal = false): NoteE
   });
 }
 
-async function ownedNote(tx: Queries, owner: string, noteId: string) {
-  const [note] = await tx
+async function ownedNote(tx: Queries, owner: string, noteId: string, lock?: "no key update") {
+  const query = tx
     .select({ id: notes.id, title: notes.title, revision: notes.revision })
     .from(notes)
     .where(and(eq(notes.ownerId, owner), eq(notes.id, noteIdSchema.parse(noteId))));
+  const [note] = await (lock ? query.for(lock) : query);
   return note;
 }
 
@@ -104,12 +105,8 @@ export function createNoteEnhancementStore(db: Database) {
         if (!run.active || run.cleanupTarget || run.state.status !== "draft")
           return { status: "not_ready" };
         if (run.expiresAt && Date.parse(run.expiresAt) <= now) return { status: "not_found" };
-        // Serializes version numbers per note without blocking plain reads.
-        const [note] = await tx
-          .select({ id: notes.id, title: notes.title, revision: notes.revision })
-          .from(notes)
-          .where(and(eq(notes.ownerId, owner), eq(notes.id, run.noteId)))
-          .for("no key update");
+        // Publication and hand edits serialize on the same parent before reading versions.
+        const note = await ownedNote(tx, owner, run.noteId, "no key update");
         if (!note) return { status: "not_found" };
         const result = generatedDraftSchema.parse(run.state.draft);
         const [latest] = await tx
@@ -189,7 +186,7 @@ export function createNoteEnhancementStore(db: Database) {
       { status: "saved"; enhancement: NoteEnhancement } | { status: "not_found" | "stale" }
     > {
       return db.transaction(async (tx) => {
-        const note = await ownedNote(tx, owner, noteId);
+        const note = await ownedNote(tx, owner, noteId, "no key update");
         if (!note) return { status: "not_found" };
         const row = await current(tx, note.id);
         if (!row) return { status: "not_found" };
