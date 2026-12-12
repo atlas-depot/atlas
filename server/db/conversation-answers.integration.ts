@@ -785,9 +785,15 @@ it("repeats an answer that ended without its reply once, in a fresh session", as
   await f.first.refresh(f.owner, f.id);
   await f.first.refresh(f.owner, f.id);
   expect(attempts().size).toBe(2);
+  // The history lists the retry in place of the answer it superseded.
+  const stored = await database.db
+    .select({ id: conversationTurns.id, retryOfId: conversationTurns.retryOfId })
+    .from(conversationTurns)
+    .where(eq(conversationTurns.conversationId, f.id));
+  const retry = stored.find((turn) => turn.retryOfId);
+  expect(stored).toHaveLength(2);
   expect(await answers()).toMatchObject([
-    { status: "incomplete", reason: "failed" },
-    { status: "incomplete", reason: "failed" },
+    { status: "incomplete", reason: "failed", turnId: retry!.id },
   ]);
   // Any other failure is left to the user's own Retry.
   const other = await fixture();
@@ -796,6 +802,12 @@ it("repeats an answer that ended without its reply once, in a fresh session", as
   await other.first.refresh(other.owner, other.id);
   await other.first.refresh(other.owner, other.id);
   expect(other.fake.calls.submit).toHaveLength(1);
+  // An answer the user retried stays listed above its retry.
+  const failed = (await other.history()).find((message) => message.role === "assistant");
+  if (failed?.role !== "assistant") throw new Error("No failed answer");
+  await other.first.retry(other.owner, other.id, failed.turnId, randomUUID());
+  await other.first.refresh(other.owner, other.id);
+  expect((await other.history()).filter((message) => message.role === "assistant")).toHaveLength(2);
 });
 
 it("counts an explicit retry against the owner's running answers", async () => {

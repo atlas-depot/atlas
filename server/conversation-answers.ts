@@ -1,4 +1,4 @@
-import { createHash, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 import type { z } from "zod";
 import type {
   ConversationStreamEndReason,
@@ -8,6 +8,7 @@ import {
   resolveAnswer,
   type AnswerObservation,
   type AnswerRuntime,
+  automaticRetryOperation,
 } from "./conversation-answer.ts";
 import type { createConversationCleanupStore } from "./db/conversation-cleanup.ts";
 import type { createConversationTurns } from "./db/conversation-turns.ts";
@@ -46,15 +47,6 @@ export function composeQuestion(texts: readonly string[]): string {
   return texts.length === 1
     ? texts[0]!
     : texts.map((text, index) => `Question ${index + 1}:\n${text}`).join("\n\n");
-}
-
-/**
- * The operation key of the one automatic retry of an attempt. It is derived from the attempt,
- * so every process and every repeated pass asks for the same retry and only one is created.
- */
-export function automaticRetryOperation(turnId: string): string {
-  const hex = createHash("sha256").update(`automatic-retry:${turnId}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function finalization(observation: Exclude<AnswerObservation, { status: "running" }>, turn: Turn) {

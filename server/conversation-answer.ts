@@ -303,3 +303,12 @@ export function resolveAnswer(
     ? { ok: true, answer: { status, text, citations: [], ...named } }
     : { ok: true, answer: { status, text, citations, claimCitations, ...named } };
 }
+
+/**
+ * The operation key of the one automatic retry of an attempt. It is derived from the attempt,
+ * so every process and every repeated pass asks for the same retry and only one is created.
+ */
+export function automaticRetryOperation(turnId: string): string {
+  const hex = createHash("sha256").update(`automatic-retry:${turnId}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
