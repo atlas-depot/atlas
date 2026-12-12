@@ -7,20 +7,45 @@ const HEARTBEAT_MS = 15_000;
 const MAX_STREAM_MS = 55_000;
 /** Previews written closer together than this are sent as one event. */
 const FLUSH_MS = 50;
+/** Answer streams one owner may hold open at once: enough for a few tabs. */
+export const MAX_OPEN_STREAMS_PER_OWNER = 4;
 
 const encoder = new TextEncoder();
 const frame = (event: string, data: object) =>
   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
 /**
+ * Counts open answer streams per owner in this server instance's memory. Instances do not share
+ * it, so the cap holds per instance. Returns a release, or undefined when the owner is at the cap.
+ */
+export function createStreamSlots() {
+  const open = new Map<string, number>();
+  return (owner: string): (() => void) | undefined => {
+    const count = open.get(owner) ?? 0;
+    if (count >= MAX_OPEN_STREAMS_PER_OWNER) return undefined;
+    open.set(owner, count + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      // A held slot keeps the owner's count at one or more.
+      const left = open.get(owner)! - 1;
+      if (left > 0) open.set(owner, left);
+      else open.delete(owner);
+    };
+  };
+}
+
+/**
  * Encodes answer events as server-sent events. A preview continues the text already sent when
  * it can and replaces it otherwise. The relay stops when the client disconnects, the events
  * end or the time limit passes. Errors end the stream without logging: previews and runtime
- * errors can carry private text.
+ * errors can carry private text. `onClose` runs once the relay has stopped, on every path.
  */
 export function answerEventStream(
   open: (signal: AbortSignal) => AsyncIterable<AnswerStreamEvent>,
   request: AbortSignal,
+  onClose: () => void = () => {},
 ): ReadableStream<Uint8Array> {
   const relay = new AbortController();
   let disconnected = false;
@@ -83,7 +108,7 @@ export function answerEventStream(
           } catch {
             // The client disconnected while the last event was written.
           }
-      })();
+      })().finally(onClose);
     },
     cancel: disconnect,
   });

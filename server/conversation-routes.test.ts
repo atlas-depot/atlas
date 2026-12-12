@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createApp } from "./app.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
 import type { ConversationService } from "./conversation-routes.ts";
+import { MAX_OPEN_STREAMS_PER_OWNER } from "./conversation-stream.ts";
 
 const id = "130c3220-dc86-4fb0-828d-0338cae029d3";
 const key = "f943da92-132d-4a7d-bbe8-bd3c402cf745";
@@ -237,6 +238,54 @@ describe("conversation answer HTTP boundary", () => {
       id,
       expect.any(AbortSignal),
     );
+  });
+
+  it(`holds at most ${MAX_OPEN_STREAMS_PER_OWNER} open answer streams per owner until one closes`, async () => {
+    const { store, answers } = answering();
+    const app = createApp(
+      async (request) => ({ userId: request.headers.get("X-Test-Owner") ?? "verified-owner" }),
+      { conversations: store, answers },
+    );
+    // Each relay stays open until its client leaves, like an answer waiting on the model.
+    answers.follow.mockImplementation(async function* (_owner, _id, signal) {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      yield { type: "end", reason: "closed" };
+    });
+    const clients: AbortController[] = [];
+    const open = (owner = "verified-owner") => {
+      const client = new AbortController();
+      clients.push(client);
+      return app.request(`/api/conversations/${id}/stream`, {
+        headers: { "X-Test-Owner": owner },
+        signal: client.signal,
+      });
+    };
+    try {
+      for (let index = 0; index < MAX_OPEN_STREAMS_PER_OWNER; index += 1)
+        expect((await open()).status).toBe(200);
+      const refused = await open();
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toMatchObject({ error: { code: "RATE_LIMITED" } });
+      expect(answers.follow).toHaveBeenCalledTimes(MAX_OPEN_STREAMS_PER_OWNER);
+      expect((await open("other-owner")).status).toBe(200);
+
+      clients[0]!.abort();
+      await expect.poll(async () => (await open()).status).toBe(200);
+    } finally {
+      for (const client of clients) client.abort();
+    }
+  });
+
+  it("frees a stream's slot when its answer ends", async () => {
+    const { app, answers } = answering();
+    answers.follow.mockImplementation(async function* () {
+      yield { type: "end", reason: "finished" };
+    });
+    for (let index = 0; index <= MAX_OPEN_STREAMS_PER_OWNER; index += 1) {
+      const response = await app.request(`/api/conversations/${id}/stream`);
+      expect(response.status).toBe(200);
+      await response.text();
+    }
   });
 
   it("reports a refused steer, a rate limit and missing service instead of accepting silently", async () => {

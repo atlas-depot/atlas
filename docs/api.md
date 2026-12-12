@@ -68,7 +68,7 @@ are removed in bounded batches as subsequent requests arrive.
 | `POST /api/conversations`, `{}` plus UUID `Idempotency-Key` | `201` server-generated conversation |
 | `GET /api/conversations?limit=50&cursor=...` | `200 { conversations, nextCursor }`, newest creation first |
 | `GET /api/conversations/:id` | `200 { conversation, activeTurn, recovery }`, including the current checkpoint when running |
-| `GET /api/conversations/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running answer |
+| `GET /api/conversations/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running answer; `429` when the account already holds four open streams |
 | `GET /api/conversations/:id/research-requests` | `200 { requests }` with open exact queries, status (`pending`/`approved`), each request's `queryHash`, and expiry |
 | `POST /api/conversations/:id/research-requests/:requestId/approve`, `{ queryHash }` | `200 { status: "approved" }` for the current owner's open (`pending` or `approved`) exact request; replay is idempotent |
 | `POST /api/conversations/:id/research-requests/:requestId/deny`, `{ queryHash }` | `200 { status: "denied" }`, revoking an approved request before execution starts and clearing its payload |
@@ -119,7 +119,9 @@ starts a second run for the same inputs. Runtime trouble does not fail the read.
 
 `GET /api/conversations/:id/stream` relays the running answer's model text as it is written.
 It applies the same authentication and ownership checks as a read and returns `404` for a
-foreign or missing conversation. The stream is read-only: it never saves progress, publishes
+foreign or missing conversation. One account can hold four streams open at once on a server
+instance; another returns `429 RATE_LIMITED` until one ends. Instances do not share this count.
+The stream is read-only: it never saves progress, publishes
 or starts work, so clients keep polling the read route, which stays the source of truth.
 Events use the server-sent events format:
 
