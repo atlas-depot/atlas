@@ -50,22 +50,6 @@
   --atlas-nav-width: 60px;
 }
 
-.atlas-notes-shell > .workspace-header {
-  position: absolute;
-  z-index: 2;
-  inset: 12px 14px auto auto;
-  min-height: 0;
-  justify-content: flex-end;
-  max-width: calc(100% - var(--atlas-nav-width) - 32px);
-  padding: 0;
-  border: 0;
-  pointer-events: none;
-}
-
-.atlas-notes-shell > .workspace-header :is(button, a) {
-  pointer-events: auto;
-}
-
 .atlas-notes-shell .workspace-save-controls,
 .atlas-notes-shell .workspace-save-status {
   justify-content: flex-start;
@@ -91,11 +75,6 @@
   top: 0;
   padding-block: 8px;
   background: var(--background);
-}
-
-.atlas-notes-shell[data-chat-view="sidebar"] > .workspace-header {
-  inset-inline-end: calc(var(--atlas-chat-width) + 14px);
-  max-width: calc(100% - var(--atlas-chat-width) - var(--atlas-nav-width) - 32px);
 }
 
 .atlas-notes-shell .workspace-save-controls > div:empty {
@@ -185,6 +164,18 @@
   scrollbar-width: thin;
 }
 
+/* An open notes or search panel follows the items directly instead of the foot. */
+.atlas-navigation:has(> .atlas-navigator:not([hidden])) .atlas-nav-content {
+  flex: none;
+}
+
+/* Expanded, the account icon starts on the same line as the item icons. */
+.atlas-navigation[data-collapsed="false"] .atlas-nav-footer button {
+  width: auto;
+  justify-content: flex-start;
+  padding-inline: 10px;
+}
+
 .atlas-navigation .atlas-nav-item {
   width: 100%;
   min-width: 0;
@@ -205,37 +196,18 @@
   flex: none;
 }
 
-.atlas-navigation .atlas-nav-locked {
-  min-height: 34px;
-  color: var(--muted-foreground);
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.atlas-navigation .atlas-nav-locked .atlas-nav-lock {
-  width: 12px;
-  height: 12px;
-  margin-inline-start: auto;
-}
-
 .atlas-nav-item[data-current="true"],
 .atlas-nav-item[aria-expanded="true"]:not([title="Chat"]) {
   background: var(--atlas-selected);
   color: var(--foreground);
 }
 
-.atlas-nav-group {
-  padding: 12px 10px 4px;
-  color: var(--muted-foreground);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
+/* Collapsed, the header shares the 44px column of the items so every icon centers on one axis. */
 .atlas-navigation[data-collapsed="true"] .atlas-nav-header {
   flex-direction: column;
   justify-content: flex-start;
+  align-items: center;
+  width: 44px;
 }
 
 .atlas-navigation[data-collapsed="true"] .atlas-brand {
@@ -250,11 +222,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-.atlas-navigation[data-collapsed="true"]
-  :is(.atlas-nav-group, .atlas-nav-locked, .atlas-nav-footer) {
-  display: none;
 }
 
 .atlas-navigation[data-collapsed="true"] :is(.atlas-nav-item, .atlas-capture) {
@@ -286,17 +253,19 @@
   align-content: start;
   min-height: 0;
   overflow: auto;
-  padding: 92px clamp(32px, 7vw, 96px) 48px;
+  padding: 64px clamp(32px, 7vw, 96px) 24px;
 }
 
 .atlas-notes-shell[data-chat-view="sidebar"] .workspace-content {
   padding-inline: max(32px, calc((100% - 640px) / 2));
 }
 
+/* One centered column, whether the navigation or chat is open or not. */
 .atlas-notes-shell .workspace-content > * {
   grid-row: auto;
   width: 100%;
   max-width: 724px;
+  margin-inline: auto;
 }
 
 .atlas-notes-shell[data-chat-view="sidebar"] .workspace-content > * {
@@ -315,22 +284,41 @@
   min-height: 44px;
   padding-block: 0;
   color: var(--foreground);
-  font-size: clamp(28px, 3vw, 40px);
-  font-weight: 600;
+  font-family: ui-serif, "New York", Charter, Georgia, serif;
+  font-size: clamp(30px, 3.2vw, 40px);
+  font-weight: 500;
   line-height: 1.225;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.015em;
 }
 
 .atlas-notes-shell .note-editor-plane .document-title::placeholder {
   color: var(--muted-foreground);
 }
 
+.note-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .atlas-edited {
-  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--muted-foreground);
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
+}
+
+.atlas-edited svg {
+  width: 14px;
+  height: 14px;
 }
 
 .atlas-note-modes {
@@ -363,9 +351,6 @@
   color: var(--foreground);
 }
 
-.atlas-notes-shell[data-note-mode="enhanced"]:has(.ai-draft-panel:not([hidden]))
-  > .workspace-header
-  .atlas-edited,
 .atlas-notes-shell[data-note-mode="enhanced"]
   .note-detail:has(.ai-draft-panel:not([hidden]))
   :is(.atlas-edited, .atlas-original-actions, .atlas-original-heading, .atlas-original-editor) {
@@ -384,8 +369,7 @@
 .atlas-notes-shell .note-actions-anchor > button {
   position: absolute;
   inset: 0 0 auto auto;
-  background: var(--background);
-  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--muted-foreground);
 }
 
 .atlas-notes-shell .note-actions-anchor > button:focus-visible {
@@ -416,11 +400,42 @@
   color: var(--muted-foreground);
 }
 
-.atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor h2 {
-  font-size: 21px;
+/* BlockNote omits data-level on H1; H4-H6 keep BlockNote's own sizes. */
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"]:is(
+    :not([data-level]),
+    [data-level="2"],
+    [data-level="3"]
+  ) {
   font-weight: 600;
-  line-height: 28px;
   letter-spacing: -0.028em;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"]:not([data-level]) {
+  --level: 26px;
+  line-height: 34px;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"][data-level="2"] {
+  --level: 21px;
+  line-height: 28px;
+}
+
+.atlas-notes-shell
+  .note-editor-plane
+  .rich-note-editor
+  .bn-block-content[data-content-type="heading"][data-level="3"] {
+  --level: 17px;
+  line-height: 24px;
+  letter-spacing: -0.012em;
 }
 
 .atlas-notes-shell .note-editor-plane .rich-note-editor .bn-editor blockquote {
@@ -552,78 +567,57 @@
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   }
 
-  .atlas-notes-shell .atlas-navigation {
+  /* Touch layouts: one menu button opens the navigation as a drawer. */
+  .atlas-notes-shell .atlas-navigation[data-collapsed="true"] {
     flex-direction: row;
     align-items: center;
-    gap: 4px;
-    min-height: 58px;
-    padding: 7px 62px 7px 10px;
+    min-height: 52px;
+    padding: 4px 8px;
     border: 0;
-    border-bottom: 1px solid var(--border);
+    background: transparent;
   }
 
-  .atlas-notes-shell .atlas-navigation .atlas-nav-header {
-    flex-direction: row;
-  }
-
-  .atlas-notes-shell .atlas-nav-content {
-    display: flex;
-    flex: initial;
-    overflow: visible;
-  }
-
-  .atlas-notes-shell .atlas-navigation :is(.atlas-nav-group, .atlas-nav-locked, .atlas-nav-footer) {
+  .atlas-notes-shell .atlas-navigation[data-collapsed="true"] > :not(.atlas-nav-header),
+  .atlas-notes-shell .atlas-navigation[data-collapsed="true"] .atlas-brand {
     display: none;
   }
 
-  .atlas-notes-shell .atlas-navigation :is(.atlas-nav-item, .atlas-capture) {
-    width: 44px;
-    padding-inline: 0;
-    justify-content: center;
+  .atlas-notes-shell .atlas-navigation[data-collapsed="false"] {
+    position: fixed;
+    /* Above the note's actions (45), below menus and popovers opened from it (50). */
+    z-index: 48;
+    inset: 0 auto 0 0;
+    width: min(320px, 86vw);
+    padding-top: max(12px, env(safe-area-inset-top));
+    border-inline-end: 1px solid var(--border);
+    background: var(--atlas-nav);
   }
 
-  .atlas-notes-shell
-    .atlas-navigation
-    :is(.atlas-brand small, .atlas-nav-item > span, .atlas-capture > span) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  /* Behind the drawer, inside its stacking context: dims the page and closes on tap. */
+  .atlas-notes-shell .atlas-drawer-backdrop {
+    position: fixed;
+    z-index: -1;
+    inset: 0 0 0 min(320px, 86vw);
+    border: 0;
+    background: #00000066;
   }
 
-  .atlas-notes-shell .atlas-navigation .atlas-navigator {
-    inset: calc(100% + 7px) 10px auto;
+  .atlas-notes-shell .atlas-navigation[data-collapsed="false"] .atlas-navigator:not([hidden]) {
+    position: static;
     width: auto;
-    max-height: 65dvh;
+    max-height: none;
+    flex: 1 1 auto;
+    box-shadow: none;
   }
 
-  /* The open notes or search panel must cover the sticky note actions (z-index 45). */
-  .atlas-notes-shell .atlas-navigation:has(> .atlas-navigator:not([hidden])) {
-    z-index: 46;
-  }
-
-  .atlas-notes-shell > .workspace-header {
-    z-index: 4;
-    inset: 62px 12px auto;
-    max-width: none;
-  }
-
-  .atlas-notes-shell > .workspace-header > button:last-child {
-    position: absolute;
-    top: -55px;
-    right: 0;
+  /* The note's actions sit in the top bar, opposite the menu button. */
+  .atlas-notes-shell .atlas-original-actions > button {
+    position: fixed;
+    inset: max(4px, env(safe-area-inset-top)) 8px auto auto;
   }
 
   .atlas-notes-shell .note-editor-plane {
     position: relative;
-  }
-
-  .atlas-notes-shell .note-editor-plane > .atlas-edited {
-    position: absolute;
-    inset: 12px 52px auto auto;
-    margin: 0;
   }
 
   .atlas-notes-shell .workspace-content {
@@ -692,4 +686,67 @@
 
 .atlas-notes-shell[data-example="true"] .note-editor-plane .rich-note-editor .bn-editor {
   font-size: 16px;
+}
+
+/* The note's bottom bar: one Ask pill floating over the end of the page. */
+.note-ask {
+  position: sticky;
+  z-index: 5;
+  inset-block-end: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-block-start: 24px;
+}
+
+.note-ask-bar {
+  display: flex;
+  flex: 0 1 640px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 48px;
+  padding-inline: 18px 7px;
+  border-radius: 999px;
+  background: var(--atlas-nav);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 8px 24px #0000001f;
+}
+
+.note-ask-bar:focus-within {
+  box-shadow:
+    0 0 0 1px var(--muted-foreground),
+    0 8px 24px #0000001f;
+}
+
+.note-ask-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 16px;
+}
+
+.note-ask-bar input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.note-ask-bar button,
+.note-ask-action {
+  border-radius: 999px;
+}
+
+.note-ask-action {
+  flex: none;
+  background: var(--atlas-nav);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+/* The account stays at the foot of the navigation whatever is open above it. */
+.atlas-nav-footer {
+  margin-block-start: auto;
 }

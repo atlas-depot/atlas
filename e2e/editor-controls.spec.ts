@@ -270,6 +270,32 @@ for (const scenario of [
     });
   });
 
+test("saved headings keep one size per level, largest first", async ({ page }) => {
+  const heading = (level: number) => ({
+    id: `heading-${level}`,
+    type: "heading" as const,
+    props: { level },
+    content: text(`Heading ${level}`),
+    children: [],
+  });
+  await openDocument(page, [1, 2, 3, 4, 5, 6].map(heading));
+  const sizes: number[] = [];
+  for (const level of [1, 2, 3, 4, 5, 6]) {
+    const block = page.locator(`[data-id="heading-${level}"] .bn-block-content`);
+    await expect(block).toBeVisible();
+    sizes.push(
+      Number(
+        await page.evaluate(
+          `parseFloat(getComputedStyle(document.querySelector('[data-id="heading-${level}"] .bn-block-content')).fontSize)`,
+        ),
+      ),
+    );
+  }
+  for (let index = 1; index < sizes.length; index++) {
+    expect(sizes[index], `H${index + 1} is smaller than H${index}`).toBeLessThan(sizes[index - 1]);
+  }
+});
+
 test("block color checkmarks update immediately and persist", async ({ page }) => {
   // Keep both color sections in view so a pointer action does not scroll the menu's anchor.
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -405,7 +431,10 @@ test.describe("mobile block controls", () => {
         .filter({ hasText: "A paragraph aligned with the title" })
         .boundingBox();
       expect(Math.abs(paragraphText!.x - title!.x)).toBeLessThanOrEqual(2);
-      const bodyGap = paragraphText!.y - (title!.y + title!.height);
+      // The body starts right under the title, or under its control row when one is shown.
+      const row = await page.locator(".note-control-row").boundingBox();
+      const above = row ?? title!;
+      const bodyGap = paragraphText!.y - (above.y + above.height);
       expect(bodyGap).toBeGreaterThanOrEqual(0);
       expect(bodyGap).toBeLessThanOrEqual(32);
       const quote = page.locator('[data-content-type="quote"]');
@@ -468,6 +497,7 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   const state = await openDocument(page, [paragraph("Studio Nami")]);
   const source = page.locator(".bn-editor .bn-inline-content").first();
   const chat = page.getByRole("region", { name: "Chat workspace" });
+  await page.getByRole("button", { name: "Open chat", exact: true }).click();
   const input = chat.getByRole("textbox", { name: "Message", exact: true });
   await input.fill("Before [place] after");
   await input.press("Home");
@@ -517,6 +547,7 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(source).toBeVisible();
   await expect(chat).toBeHidden();
+  await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
   await page.getByRole("button", { name: "Open chat", exact: true }).click();
   await expect(input).toHaveValue("Before Studio Nami after");
   expect(state.writes()).toBe(0);

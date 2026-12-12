@@ -12,7 +12,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createNoteSchema, updateNoteSchema, type Note, type CreateNote } from "../shared/notes.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
 import { formatConversationLabel } from "../src/notes/conversation-store.ts";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const browserUser = {
   id: "user_alice",
@@ -31,9 +31,26 @@ const serverNote = {
   updatedAt: "2026-10-28T09:00:00.000Z",
 };
 
+/** On touch layouts the navigation is a drawer behind the menu button; open it first. */
+async function revealNavigation(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(menu.or(page.getByRole("button", { name: "Collapse navigation" }))).toBeVisible();
+  if (await menu.isVisible()) await menu.click();
+}
+
+/** Chat beside a note is compact: history and the thread take turns in the same column. */
+async function setHistoryOpen(chat: Locator, open: boolean) {
+  // Opening history moves its toggle from the chat header into the history column.
+  const toggle = chat.getByRole("button", { name: "Conversation history", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== String(open)) await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", String(open));
+}
+
 async function openNotesList(page: Page) {
   const list = page.getByRole("navigation", { name: "Notes" });
   if (!(await list.isVisible())) {
+    await revealNavigation(page);
     await page
       .getByRole("navigation", { name: "Workspace" })
       .getByRole("button", {
@@ -48,6 +65,7 @@ async function openNotesList(page: Page) {
 async function openSearch(page: Page) {
   const search = page.getByRole("region", { name: "Search notes" });
   if (!(await search.isVisible())) {
+    await revealNavigation(page);
     await page
       .getByRole("navigation", { name: "Workspace" })
       .getByRole("button", {
@@ -63,6 +81,9 @@ async function openChat(page: Page) {
   const workspace = page.getByRole("navigation", { name: "Workspace" });
   const closed = workspace.getByRole("button", { name: "Open chat", exact: true });
   const opened = workspace.getByRole("button", { name: "Chat", exact: true });
+  const chat = page.getByRole("region", { name: "Chat workspace" });
+  if (await chat.isVisible()) return chat;
+  await revealNavigation(page);
   await expect(closed.or(opened)).toBeVisible();
   if (await closed.isVisible()) await closed.click();
   return page.getByRole("region", { name: "Chat workspace" });
@@ -108,6 +129,49 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("loading and selection", () => {
+  test("the touch drawer keeps keyboard focus inside and Escape hands it back", async ({
+    page,
+  }) => {
+    await serveNotes(page, [[serverNote, '"v1"']]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    const opener = page.getByRole("button", { name: "Expand navigation", exact: true });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const insideDrawer = () =>
+      page.evaluate("Boolean(document.activeElement?.closest('.atlas-navigation'))");
+    for (let step = 0; step < 12; step++) {
+      await page.keyboard.press("Tab");
+      expect(await insideDrawer(), `Tab ${step + 1} stays in the drawer`).toBe(true);
+    }
+    for (let step = 0; step < 12; step++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await insideDrawer(), `Shift+Tab ${step + 1} stays in the drawer`).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+    await expect(page.locator(".atlas-navigation")).toHaveAttribute("data-collapsed", "true");
+    // Escape in a popover inside the drawer closes only the popover.
+    await opener.click();
+    await page.getByRole("button", { name: /^Account, / }).click();
+    await expect(page.getByRole("dialog", { name: "Account" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Account" })).toHaveCount(0);
+    await expect(page.locator(".atlas-navigation")).toHaveAttribute("data-collapsed", "false");
+  });
+
+  test("the touch drawer lists notes in one column", async ({ page }) => {
+    const other = { ...serverNote, id: secondId, title: "B" };
+    await serveNotes(page, [[serverNote, '"v1"'], [other]]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    const rows = (await openNotesList(page)).getByRole("button");
+    await expect(rows).toHaveCount(2);
+    const [first, second] = [await rows.nth(0).boundingBox(), await rows.nth(1).boundingBox()];
+    expect(second!.x).toBeCloseTo(first!.x, 0);
+    expect(second!.y).toBeGreaterThan(first!.y + first!.height - 1);
+  });
+
   test("normal production has a neutral unavailable state and ignores fixture query switches", async ({
     page,
   }) => {
@@ -124,7 +188,7 @@ test.describe("loading and selection", () => {
     );
     await expect(page.getByRole("alert")).toBeEmpty();
     await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Capture or ask", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "New note", exact: true })).toBeDisabled();
     await expect(page.getByText(/Development preview with synthetic/)).toHaveCount(0);
   });
 
@@ -168,7 +232,7 @@ test.describe("loading and selection", () => {
     await expect(
       (await openNotesList(page)).getByRole("button", { name: "A", exact: true }),
     ).toBeEnabled();
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await (await openNotesList(page)).getByRole("button", { name: "A", exact: true }).click();
     await expectEditorContent(source, "Original text");
@@ -189,7 +253,7 @@ test.describe("loading and selection", () => {
     await expect(page.getByRole("navigation", { name: "Notes" }).getByRole("button")).toHaveCount(
       0,
     );
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
   });
 
@@ -217,7 +281,7 @@ test.describe("loading and selection", () => {
     );
     await source.fill("Edit the still-existing note");
 
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("button", { name: "Keep editing" }).click();
     await expectEditorContent(source, "Edit the still-existing note");
   });
@@ -232,7 +296,7 @@ test.describe("loading and selection", () => {
     );
     await expect(page.getByRole("alert")).not.toContainText("Saving");
     await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Capture or ask", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "New note", exact: true })).toBeDisabled();
   });
 
   test("retrying a failed different-note read requires confirmation before replacing a dirty draft", async ({
@@ -579,7 +643,8 @@ test.describe("saving and conflicts", () => {
       });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await setDeviceOffline(page, true);
     await source.fill("Previous device draft");
@@ -590,7 +655,8 @@ test.describe("saving and conflicts", () => {
     const validationWarning = page.getByRole("alert").filter({ hasText: "unsupported characters" });
     await expect(validationWarning).toContainText("The current text is only in this tab.");
     await expect(page.getByText("Offline · Keep this tab open", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
     await expectEditorContent(source, unsupported);
     const warning = page.waitForEvent("dialog");
@@ -1035,7 +1101,7 @@ test.describe("autosave and device recovery", () => {
     );
     await page.goto("/");
     const title = page.getByRole("textbox", { name: "Title", exact: true });
-    const capture = page.getByRole("button", { name: "Capture or ask", exact: true });
+    const capture = page.getByRole("button", { name: "New note", exact: true });
     await expect(title).toHaveValue("");
     await setDeviceOffline(page, true);
     await title.fill("First offline draft");
@@ -1324,7 +1390,8 @@ test.describe("create and delete", () => {
       return route.fulfill({ json: { notes: creates ? [toListRow(serverNote)] : [] } });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
     await title.fill("A");
     await page.keyboard.press("ControlOrMeta+s");
@@ -1608,7 +1675,7 @@ test.describe("create and delete", () => {
         return route.fulfill({ json: committed, headers: { ETag: `"updated-${putCount}"` } });
       });
       await page.goto("/");
-      await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+      await page.getByRole("button", { name: "New note", exact: true }).click();
       const source = page.getByRole("textbox", { name: "Note content", exact: true });
       await source.fill("Original submitted text");
       await page.keyboard.press("ControlOrMeta+s");
@@ -1655,7 +1722,8 @@ test.describe("create and delete", () => {
           });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Preserve this draft");
     await page.keyboard.press("ControlOrMeta+s");
@@ -1760,6 +1828,7 @@ test.describe("recovery and auth", () => {
       exact: true,
     });
     await expect(page.getByRole("button", { name: "Sign out" })).toBeHidden();
+    await revealNavigation(page);
     await account.press("Enter");
     const menu = page.getByRole("dialog", { name: "Account" });
     await expect(menu.getByText(browserUser.email)).toBeVisible();
@@ -1911,10 +1980,7 @@ test.describe("recovery and auth", () => {
       await expect(page.getByRole("alert").filter({ hasText: expectedAlert })).toBeVisible();
       if (operation === "list")
         await expect(page.getByRole("button", { name: "Retry loading" })).toBeEnabled();
-      else
-        await expect(
-          page.getByRole("button", { name: "Capture or ask", exact: true }),
-        ).toBeEnabled();
+      else await expect(page.getByRole("button", { name: "New note", exact: true })).toBeEnabled();
       if (operation === "save")
         await expectEditorContent(
           page.getByRole("textbox", { name: "Note content", exact: true }),
@@ -1989,7 +2055,8 @@ test.describe("recovery and auth", () => {
       return route.fulfill({ json: { notes: [] } });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Alice private draft");
     await page.keyboard.press("ControlOrMeta+s");
@@ -2008,8 +2075,8 @@ test.describe("recovery and auth", () => {
       page.getByRole("button", { name: "Account, bob@example.test", exact: true }),
     ).toBeVisible();
     await expectEditorContent(source, /^\s*$/);
-    await expect(page.getByRole("button", { name: "Capture or ask", exact: true })).toBeEnabled();
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await expect(page.getByRole("button", { name: "New note", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await source.fill("Bob separate draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("status")).toHaveText("Saved");
@@ -2043,7 +2110,8 @@ test.describe("recovery and auth", () => {
       return route.fulfill({ json: { notes: [] } });
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await revealNavigation(page);
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await source.fill("Keep my draft while offline");
     sessionFails = true;
@@ -2068,6 +2136,16 @@ test.describe("recovery and auth", () => {
 });
 
 test.describe("search and source opening", () => {
+  test("the touch Search button opens the drawer with the cursor in the query field", async ({
+    page,
+  }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Search notes", exact: true }).click();
+    await expect(page.getByRole("searchbox", { name: "Search saved notes" })).toBeFocused();
+  });
+
   test("disables source opening during a save without erasing the search", async ({ page }) => {
     await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
     let releaseSave!: () => void;
@@ -2465,9 +2543,7 @@ test.describe("search and source opening", () => {
     await expect(searchRegion.getByText("Database Runbook")).toBeVisible();
     await searchRegion.getByRole("searchbox").fill("new query");
     await expect(searchRegion.getByText("Results for “pgvector failover”")).toBeVisible();
-    await expect(
-      searchRegion.getByText("Storage Recovery - Block block-pgvector - Revision 2"),
-    ).toBeVisible();
+    await expect(searchRegion.getByText("Storage Recovery - Revision 2")).toBeVisible();
     await expect(
       searchRegion.getByText("Verify pgvector index coverage after failover."),
     ).toBeVisible();
@@ -2476,7 +2552,8 @@ test.describe("search and source opening", () => {
     const openedSource = page.getByRole("region", { name: "Opened source" });
     await expect(openedSource).toContainText("Database Runbook");
     await expect(openedSource).toContainText("Revision 2");
-    await expect(openedSource).toContainText("Block block-pgvector");
+    await expect(openedSource).toContainText("Storage Recovery");
+    await expect(openedSource).not.toContainText("block-pgvector");
     await expect(
       page.locator('[data-node-type="blockContainer"][data-id="block-pgvector"]'),
     ).toHaveAttribute("data-cited-block", "true");
@@ -2517,7 +2594,7 @@ test.describe("search and source opening", () => {
     };
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
     await expect(openedSource).toContainText(
-      "Cited block block-pgvector from Revision 2 no longer exists in the current note (Revision 4).",
+      "The cited passage from Revision 2 no longer exists in the current note (Revision 4).",
     );
     await expect(page.locator("[data-cited-block='true']")).toHaveCount(0);
   });
@@ -2678,7 +2755,8 @@ test.describe("search and source opening", () => {
     await search.getByRole("button", { name: "Open source" }).press("Enter");
     const source = page.getByRole("region", { name: "Opened source" });
     await expect(source).toContainText(designReview.content);
-    await expect(source).toContainText(`UTF-16 range 0-${designReview.content.length}`);
+    // Offsets locate the passage internally; the panel shows only what a reader can use.
+    await expect(source).not.toContainText("UTF-16");
     await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
   });
 
@@ -3092,7 +3170,7 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await chatRegion.getByRole("button", { name: "Full screen chat", exact: true }).click();
+    await setHistoryOpen(chatRegion, true);
     await expect(chatRegion.getByRole("alert")).toContainText(
       "Could not load saved conversations. Check your connection and try again.",
     );
@@ -3125,16 +3203,6 @@ test.describe("saved conversations and chat history", () => {
     await expect(
       chatRegion.getByText("Source note was deleted; stored excerpt was removed."),
     ).toBeVisible();
-
-    // Toggle full-screen and sidebar chat without losing conversation state or unsent input.
-    const messageInput = chatRegion.getByRole("textbox", { name: "Message", exact: true });
-    await messageInput.fill("Draft question kept across layout toggle");
-    await expect(chatRegion).toHaveAttribute("data-chat-presentation", "fullscreen");
-    await expect(messageInput).toHaveValue("Draft question kept across layout toggle");
-    await chatRegion.getByRole("button", { name: "Sidebar chat", exact: true }).click();
-    await expect(chatRegion).toHaveAttribute("data-chat-presentation", "sidebar");
-    await expect(messageInput).toHaveValue("Draft question kept across layout toggle");
-    await messageInput.fill("");
 
     // Open live citation source and verify cited block is highlighted and visible.
     const openSourceButtons = chatRegion.getByRole("button", { name: "Open source", exact: true });
@@ -3245,7 +3313,7 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await chatRegion.getByRole("button", { name: "Full screen chat", exact: true }).click();
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await expect(chatRegion.getByText("Question 50")).toBeVisible();
     await expect(
@@ -3407,7 +3475,7 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await chatRegion.getByRole("button", { name: "Full screen chat", exact: true }).click();
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await expect(
       chatRegion
@@ -3418,11 +3486,13 @@ test.describe("saved conversations and chat history", () => {
     // Type an unsent message and attempt to switch to Second thread.
     const messageInput = chatRegion.getByRole("textbox", { name: "Message", exact: true });
     await messageInput.fill("Unsent draft for First thread");
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
 
     const discardDialog = page.getByRole("alertdialog", { name: "Discard unsent message?" });
     await expect(discardDialog).toBeVisible();
     await discardDialog.getByRole("button", { name: "Keep message", exact: true }).click();
+    await setHistoryOpen(chatRegion, false);
     await expect(messageInput).toHaveValue("Unsent draft for First thread");
     await expect(
       chatRegion
@@ -3431,6 +3501,7 @@ test.describe("saved conversations and chat history", () => {
     ).toBeVisible();
 
     // Explicitly discard unsent message to switch to Second thread.
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await discardDialog.getByRole("button", { name: "Discard message", exact: true }).click();
     await expect(messageInput).toHaveValue("");
@@ -3451,12 +3522,15 @@ test.describe("saved conversations and chat history", () => {
     const slowFirstStarted = new Promise<void>((resolve) => {
       markSlowFirstStarted = resolve;
     });
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await slowFirstStarted;
+    await setHistoryOpen(chatRegion, true);
     await expect(
       chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toBeDisabled();
     resolveSlowFirstRead();
+    await setHistoryOpen(chatRegion, false);
     await expect(
       chatRegion
         .getByRole("list", { name: "Conversation messages" })
@@ -3466,6 +3540,7 @@ test.describe("saved conversations and chat history", () => {
 
     // Now make Second thread missing (404) and click it: First thread's messages must clear immediately.
     missingSecondMode = true;
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await expect(chatRegion.getByRole("alert")).toContainText(
       "This conversation is no longer available.",
@@ -3475,6 +3550,7 @@ test.describe("saved conversations and chat history", () => {
         .getByRole("list", { name: "Conversation messages" })
         .getByText("Unique message from First thread"),
     ).toHaveCount(0);
+    await setHistoryOpen(chatRegion, true);
     await expect(
       chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toHaveCount(0);
@@ -3628,7 +3704,7 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await chatRegion.getByRole("button", { name: "Full screen chat", exact: true }).click();
+    await setHistoryOpen(chatRegion, true);
     await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await expect(
       chatRegion
@@ -3637,6 +3713,9 @@ test.describe("saved conversations and chat history", () => {
     ).toBeVisible();
 
     // Open delete confirmation and cancel first.
+    await setHistoryOpen(chatRegion, true);
+    // Row actions appear on hover, as a pointer user would reveal them.
+    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
     await chatRegion.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
     const deleteDialog = page.getByRole("alertdialog", { name: "Delete conversation?" });
     await expect(deleteDialog).toBeVisible();
@@ -3646,6 +3725,8 @@ test.describe("saved conversations and chat history", () => {
     ).toBeVisible();
 
     // Confirm deletion; first attempt fails with 503, retaining the item and exposing Retry delete.
+    // Row actions appear on hover, as a pointer user would reveal them.
+    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
     await chatRegion.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
     await deleteDialog.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(chatRegion.getByRole("alert")).toContainText(
@@ -3654,6 +3735,7 @@ test.describe("saved conversations and chat history", () => {
     await expect(
       chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toBeVisible();
+    await setHistoryOpen(chatRegion, false);
     await expect(
       chatRegion
         .getByRole("list", { name: "Conversation messages" })
@@ -3664,12 +3746,13 @@ test.describe("saved conversations and chat history", () => {
     await chatRegion.getByRole("button", { name: "Retry delete", exact: true }).click();
     await expect(chatRegion.getByText("Conversation deleted.")).toBeVisible();
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
-    ).toHaveCount(0);
-    await expect(
       chatRegion
         .getByRole("list", { name: "Conversation messages" })
         .getByText("Message inside Thread to delete"),
+    ).toHaveCount(0);
+    await setHistoryOpen(chatRegion, true);
+    await expect(
+      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toHaveCount(0);
 
     // Start a slow read of Alice's thread, then switch accounts while the read is held.
@@ -3694,7 +3777,9 @@ test.describe("saved conversations and chat history", () => {
     await page.evaluate(
       "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
     );
-    await chatRegion.getByRole("button", { name: "Conversation history", exact: true }).click();
+    // The account switch closes chat; reopen it as Bob.
+    await openChat(page);
+    await setHistoryOpen(chatRegion, true);
     await expect(
       chatRegion.getByText(
         "No saved conversations yet. Start a new conversation to ask about your notes.",
@@ -3805,7 +3890,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     );
 
     // Create "Evaluation checklist" with an explicit link to "Meeting agenda" through the editor UI.
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("textbox", { name: "Title", exact: true }).fill("Evaluation checklist");
     const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     await editor.click();
@@ -3833,7 +3918,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     );
 
     // Create unlinked "Open questions".
-    await page.getByRole("button", { name: "Capture or ask", exact: true }).click();
+    await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("textbox", { name: "Title", exact: true }).fill("Open questions");
     await page.getByRole("textbox", { name: "Note content", exact: true }).click();
     await page.keyboard.type("Which metrics stay frozen?");
@@ -3851,7 +3936,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
       "Open questions",
     );
     await expect(page.getByRole("region", { name: "Note info" })).toHaveCount(0);
-    await expect(page.locator(".workspace-header time")).toContainText("Edited");
+    await expect(page.locator(".note-control-row time")).toHaveAttribute("aria-label", /^Edited /);
     const details = await openNoteDetails(page);
     await expect(details).toContainText("User-authored");
     await expect(details).toContainText("Created");
