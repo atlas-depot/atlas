@@ -198,3 +198,16 @@ The browser hands off a completed result before editing it. Handoff records the 
 Save derives provenance from the server-owned draft, not client fields. A draft-ID/payload-hash/note-ID receipt makes concurrent and uncertain-response retries return one unchanged note. Reuse the exact Save payload after a lost response. Changed/deleted saved notes or a changed retry payload return `409`; stale temporary edits return `412`. Content-free receipts survive draft/source/note deletion until account erasure, like note creation receipts.
 
 A lost start response can safely retry the same owned source revision or recover through `organize-work`. `cleanup_pending` must be polled instead of launching another run. The older `acknowledge` endpoint retires a completed result that has not been handed off, without saving it. The editor uses handoff. No raw eve handles, runtime URLs, credentials or accounting records enter these responses.
+
+### Enhanced notes
+
+Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-notes.md)). Publishing a run never writes the note itself; deleting the note deletes its versions.
+
+| Request | Response |
+| --- | --- |
+| `POST /api/organize-runs/:id/enhance`, empty body | `200` the note's next Enhanced version and ETag; retries return the same version. `409` for a request run or a run with no result to deliver |
+| `GET /api/notes/:id/enhanced` | `200 { current, versions }`: the current version (or `null`) with ETag, and retained versions newest first. `404` for a note the owner lacks |
+| `GET /api/notes/:id/enhanced/versions/:version` | `200` one retained version; `?include=original` adds the run's input snapshot |
+| `PUT /api/notes/:id/enhanced`, `{ content }` plus `If-Match` | `200` the edited current version with `editedAt` set. `412` when the ETag is not the current version's |
+
+A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading heading that repeats the proposed title. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.
