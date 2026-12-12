@@ -69,11 +69,30 @@ export function lexicalTerms(query: string): { terms: string[]; tsquery: string 
   return { terms: kept.map(foldCase), tsquery };
 }
 
-function passageHasTerm(text: string, terms: string[]): boolean {
+/** Distinct query terms in a passage; the last term matches as a prefix, like the tsquery. */
+function matchedTermCount(text: string, terms: string[]): number {
   const last = terms.at(-1);
-  return words(text)
-    .map(foldCase)
-    .some((word) => terms.includes(word) || (last !== undefined && word.startsWith(last)));
+  if (last === undefined) return 0;
+  const passageWords = words(text).map(foldCase);
+  const exact = new Set(terms.slice(0, -1));
+  exact.delete(last);
+  const present = new Set(passageWords);
+  let count = passageWords.some((word) => word.startsWith(last)) ? 1 : 0;
+  for (const term of exact) if (present.has(term)) count++;
+  return count;
+}
+
+/**
+ * At most two excerpts from a matched note, preferring passages that contain more distinct
+ * query terms; ties keep document order. A title-only match points at the first passage.
+ */
+export function lexicalExcerpts<T extends { text: string }>(passages: T[], terms: string[]): T[] {
+  const ranked = passages
+    .map((passage) => ({ passage, matched: matchedTermCount(passage.text, terms) }))
+    .filter(({ matched }) => matched > 0)
+    // Array sort is stable, so equal counts stay in document order.
+    .sort((left, right) => right.matched - left.matched);
+  return ranked.length ? ranked.slice(0, 2).map(({ passage }) => passage) : passages.slice(0, 1);
 }
 
 /** Key order differs between stored jsonb and a fresh projection, so compare canonically. */
@@ -208,11 +227,7 @@ export function createNoteSearchStore(db: Database) {
               content: note.content,
             });
             if (projection.status !== "complete" || !projection.passages.length) continue;
-            const hits = projection.passages.filter((passage) =>
-              passageHasTerm(passage.text, terms),
-            );
-            // A title-only match still points at the note's first passage.
-            lexical.push(...(hits.length ? hits.slice(0, 2) : projection.passages.slice(0, 1)));
+            lexical.push(...lexicalExcerpts(projection.passages, terms));
           }
         }
 
