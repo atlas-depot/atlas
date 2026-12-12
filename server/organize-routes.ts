@@ -7,6 +7,7 @@ import { apiError, ifMatchSchema } from "../shared/http.ts";
 import { organizeRunResponseSchema, organizeStartResponseSchema } from "../shared/organize.ts";
 import { OrganizeClaimError } from "./db/organize-runs.ts";
 import { createDraftRoutes } from "./draft-routes.ts";
+import { createEnhancementRoutes } from "./enhancement-routes.ts";
 import type { AuthEnv } from "./auth.ts";
 import { reportStorageFailure } from "./http-errors.ts";
 import type { createDurableOrganizeRuns } from "./organize-runs.ts";
@@ -18,7 +19,7 @@ export type OrganizeService = Pick<
   Partial<
     Pick<
       ReturnType<typeof createDurableOrganizeRuns>,
-      "drafts" | "work" | "handoff" | "recover" | "listRecoverable"
+      "drafts" | "work" | "handoff" | "recover" | "listRecoverable" | "enhance" | "enhancements"
     >
   >;
 
@@ -30,6 +31,7 @@ const unavailable = () => apiError("SERVICE_UNAVAILABLE", "Organizer is temporar
 export function createOrganizeRoutes(service?: OrganizeService, onSaved?: NoteSaved) {
   const routes = new Hono<AuthEnv>();
   routes.route("/", createDraftRoutes(service, onSaved));
+  routes.route("/", createEnhancementRoutes(service));
 
   async function start(c: Context<AuthEnv>, input: string | { key: string; input: OrganizeInput }) {
     if (!service) return c.json(unavailable(), 503);

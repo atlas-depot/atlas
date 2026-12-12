@@ -9,6 +9,7 @@ import { generatedDraftSchema, organizeUsageSchema, type OrganizeUsage } from ".
 import type { openDatabase } from "./connection.ts";
 import { noteTag, storedNote, type StoredNote } from "./notes.ts";
 import { createNoteDraftStore } from "./note-drafts.ts";
+import { createNoteEnhancementStore } from "./note-enhancements.ts";
 import {
   failedOrganizeRequests,
   noteDrafts,
@@ -139,6 +140,7 @@ export class OrganizeClaimError extends Error {
 export function createOrganizeRunStore(db: Database) {
   return {
     drafts: createNoteDraftStore(db),
+    enhancements: createNoteEnhancementStore(db),
     async listActive(ownerId: string) {
       return db
         .select({ runId: organizeRuns.id, noteId: organizeRuns.noteId })
