@@ -92,22 +92,22 @@ export function createNoteEnhancementStore(db: Database) {
     > {
       const id = noteIdSchema.parse(runId);
       return db.transaction(async (tx) => {
+        // Locking the run first makes a concurrent publish of it wait, then find this version.
         const [run] = await tx
           .select()
           .from(organizeRuns)
           .where(and(eq(organizeRuns.ownerId, owner), eq(organizeRuns.id, id)))
           .for("update");
-        if (!run) return { status: "not_found" };
+        // The version outlives the run's metadata retention, so a retry after the purge still
+        // converges on it. Ownership comes from the note, not from the purged run.
         const [published] = await tx
-          .select()
+          .select({ row: columnsWithoutOriginal, noteRevision: notes.revision })
           .from(noteEnhancements)
-          .where(eq(noteEnhancements.runId, id));
-        if (published) {
-          const note = await ownedNote(tx, owner, published.noteId);
-          return note
-            ? { status: "ready", enhancement: present(published, note.revision) }
-            : { status: "not_found" };
-        }
+          .innerJoin(notes, eq(notes.id, noteEnhancements.noteId))
+          .where(and(eq(noteEnhancements.runId, id), eq(notes.ownerId, owner)));
+        if (published)
+          return { status: "ready", enhancement: present(published.row, published.noteRevision) };
+        if (!run) return { status: "not_found" };
         // Request runs have no note to enhance; they stay standalone drafts.
         if (run.noteId === null || run.sourceRevision === null) return { status: "not_ready" };
         if (!run.active || run.cleanupTarget || run.state.status !== "draft")

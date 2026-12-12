@@ -232,7 +232,7 @@ Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-n
 
 | Request | Response |
 | --- | --- |
-| `POST /api/organize-runs/:id/enhance`, empty body | `200` the note's next Enhanced version and ETag; retries return the same version. `409` for a request run or a run with no result to deliver |
+| `POST /api/organize-runs/:id/enhance`, empty body | `200` the note's next Enhanced version and ETag; retries return the same version, also after the run's metadata expires. `409` for a request run or a run with no result to deliver |
 | `GET /api/notes/:id/enhanced` | `200 { current, versions }`: the current version (or `null`) with ETag, and retained versions newest first. `404` for a note the owner lacks |
 | `GET /api/notes/:id/enhanced/versions/:version` | `200` one retained version; `?include=original` adds the run's input snapshot |
 | `PUT /api/notes/:id/enhanced`, `{ content }` plus `If-Match` | `200` the edited current version with `editedAt` set. `412` when the ETag is not the current version's |

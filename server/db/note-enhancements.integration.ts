@@ -151,6 +151,24 @@ it("publishes a run as the note's Enhanced layer without touching the note, once
   expect(await connection.db.select().from(noteEnhancements)).toHaveLength(1);
 });
 
+it("returns the published version to its owner's retry after the run's metadata is purged", async () => {
+  const f = await fixture();
+  const runId = await f.run();
+  const first = await f.enhance(runId);
+  await connection.db
+    .update(organizeRuns)
+    .set({ expiresAt: "2000-01-01T00:00:00Z" })
+    .where(eq(organizeRuns.id, runId));
+  await createOrganizeRunStore(connection.db).purgeExpired();
+  expect(await connection.db.select().from(organizeRuns)).toEqual([]);
+
+  expect(await f.enhance(runId)).toEqual(first);
+  const stranger = randomUUID();
+  expect(
+    (await f.request(`/organize-runs/${runId}/enhance`, { method: "POST" }, stranger)).status,
+  ).toBe(404);
+});
+
 it("returns the organizer's original input only when a version is read with include=original", async () => {
   const f = await fixture();
   const first = await f.enhance();
