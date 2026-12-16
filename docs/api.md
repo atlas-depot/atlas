@@ -261,9 +261,11 @@ advances, settles or cleans up the run. The text is a preview only: it is not st
 the stream is open the server rechecks at least once a second, also while the model writes
 nothing, and again when the runtime stream ends early, that the run is still the owner's active
 run; when it is not, an empty preview withdraws the text and the stream ends `closed`. A run
-with nothing running ends `idle`. Clients keep polling the read route. If a saved-note run
-stops after that text without its structured reply, the complete text is the draft body
-without a proposed title. A request run needs a title, so the same stop fails it as
-`invalid_draft`.
+with nothing running ends `idle`. Clients keep polling the read route. If the model stops
+after that text without its structured reply, the organizer reads the complete text as a draft
+body without a proposed title, for either kind of run. The API decides when it settles the run:
+a saved-note run keeps that draft, but a request run needs a title to become a note, so the API
+fails it as `invalid_draft` and keeps the request text recoverable, as for other failed
+requests.
 
 A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading level 1 or 2 heading that repeats the note's title or the proposed title, since Enhanced is shown under the note's title; a heading that is the whole content is kept. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.
