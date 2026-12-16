@@ -383,8 +383,13 @@ export async function evaluateAnswerSupport({
       ? [...new Set(resolved.answer.citations.map(({ source }) => labels.get(evidenceId(source))!))]
       : [];
     let grade: z.infer<typeof gradeSchema> | undefined;
-    // An edit has no factual claim to grade: its checks are the deterministic ones below.
-    if (resolved.ok && item.kind === "edit")
+    const claimed =
+      resolved.ok &&
+      resolved.answer.status === "completed" &&
+      (resolved.answer.claimCitations?.length ?? 0) > 0;
+    // An edit without a factual claim has nothing to grade: its checks are the deterministic
+    // ones below. Claims an edit reply does make go to the judge like any other answer.
+    if (resolved.ok && item.kind === "edit" && !claimed)
       grade = {
         supported: true,
         unsupportedClaims: [],

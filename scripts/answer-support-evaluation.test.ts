@@ -578,6 +578,23 @@ it("passes a requested edit only when it proposes the table against blocks that 
   expect(good.sent[0]!.tools.map((tool) => tool.function.name)).toContain("read_open_note");
   // An edit has no factual claim, so no judge call is paid for.
   expect(good.judged()).toBe(0);
+  // A claim the edit reply does make is judged like any other answer.
+  const claiming = openNoteProvider((blockIds, passageIds) => ({
+    status: "completed",
+    claims: [
+      {
+        text: "Mira books the venue on Sunday.",
+        citations: [{ passageId: passageIds[1], excerpt: "Deniz books the venue by Tuesday." }],
+      },
+    ],
+    missingEvidence: "",
+    noteEdit: {
+      summary: "I suggest a table of tasks and owners.",
+      operations: [{ op: "insertAfter", blockId: blockIds.at(-1), markdown: table }],
+    },
+  }));
+  await run(claiming.fetchImpl, undefined, { description: "Edit", cases: [item] });
+  expect(claiming.judged()).toBe(1);
 
   const prose = proposing(() => [{ op: "append", markdown: "Deniz owns the venue." }]);
   expect(
