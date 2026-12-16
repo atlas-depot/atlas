@@ -36,8 +36,9 @@ type Cleanup = ReturnType<typeof createConversationCleanupStore>;
 type Turn = NonNullable<Awaited<ReturnType<Turns["dispatchState"]>>>["turn"];
 
 /**
- * Atlas-authored line naming the note open beside chat. It carries only the note ID, never
- * note text, so nothing a note says can reach the prompt outside retrieved evidence.
+ * Atlas-authored line naming the note open beside chat. It carries only the note ID and, for a
+ * change request, the JSON-quoted IDs of the selected blocks, never note text, so nothing a note
+ * says can reach the prompt outside retrieved evidence.
  */
 export function composeFocus(
   focusNoteId: string | null | undefined,

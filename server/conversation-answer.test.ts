@@ -334,7 +334,7 @@ it("reads a long block ID the model mistyped by a character as the block it read
     ok: true,
     answer: { noteEdit: { operations: [{ op: "replace", blockId: first }] } },
   });
-  // Two read blocks are equally close, the ID is far from every block, or the IDs are short.
+  // Two read blocks are both within two edits, the ID is far from every block, or the IDs are short.
   for (const [blockId, blockIds] of [
     [mistyped, [first, second]],
     ["0a7a89d8-0000-4e49-a4ce-e33113138f80", [first]],
