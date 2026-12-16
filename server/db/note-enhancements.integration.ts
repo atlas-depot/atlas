@@ -71,9 +71,10 @@ async function fixture() {
       return {
         status: "draft",
         draft: {
-          // The organizer proposes its own title but opens with the note's title.
+          // The organizer proposes its own title. It opens with the note's title first, then
+          // with its own.
           title: "Search rollout",
-          markdown: `# Weekly sync\n\n- Version ${generated}: ship search, then titles.`,
+          markdown: `# ${generated === 1 ? "Weekly sync" : "Search rollout"}\n\n- Version ${generated}: ship search, then titles.`,
           sources: [],
         },
         completedAt: Date.now(),
@@ -283,7 +284,9 @@ it("edits only the current version under If-Match and records the hand edit", as
 it(`keeps the last ${ENHANCEMENT_VERSION_LIMIT} versions and deletes them with the note`, async () => {
   const f = await fixture();
   for (let index = 0; index <= ENHANCEMENT_VERSION_LIMIT; index += 1) await f.enhance();
-  const { versions } = noteEnhancementsSchema.parse((await f.read()).body);
+  const { current, versions } = noteEnhancementsSchema.parse((await f.read()).body);
+  // A heading repeating the proposed title is dropped on publish, like the note's own.
+  expect(current?.content).toMatch(/^- Version \d+: ship search, then titles\.$/);
   expect(versions.map((item) => item.version)).toEqual(
     Array.from(
       { length: ENHANCEMENT_VERSION_LIMIT },
