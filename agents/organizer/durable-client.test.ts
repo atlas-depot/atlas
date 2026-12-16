@@ -777,12 +777,11 @@ await test("a body written as text without the structured reply is still the dra
   if (textOnly.status === "draft") assert.equal(textOnly.draft.markdown, "# Kept source facts");
 
   // Live runs also wrote the structured reply itself as text. It is the reply, not a body.
-  const serialized = (value: object) =>
+  const written = (value: string) =>
     failedTurn(finished).map((item) =>
-      item.type === "content.completed"
-        ? event({ ...item, data: { ...item.data, value: JSON.stringify(value) } })
-        : item,
+      item.type === "content.completed" ? event({ ...item, data: { ...item.data, value } }) : item,
     );
+  const serialized = (value: object) => written(JSON.stringify(value));
   const asText = await fixture({
     events: [consumed, ...serialized({ title: "Plan", markdown: "## Steps" })],
   }).adapter.inspect(reference);
@@ -796,6 +795,13 @@ await test("a body written as text without the structured reply is still the dra
     await fixture({ events: [consumed, ...serialized({ markdown: 1 })] }).adapter.inspect(
       reference,
     ),
+    { status: "failed", reason: "invalid_draft", usage: { complete: false } },
+  );
+  // A reply the model stopped writing is as malformed as an invalid one, never a body.
+  assert.deepEqual(
+    await fixture({
+      events: [consumed, ...written('{"title":"Plan","markdown":"## St')],
+    }).adapter.inspect(reference),
     { status: "failed", reason: "invalid_draft", usage: { complete: false } },
   );
   // JSON without the reply's fields is an ordinary body.
@@ -858,6 +864,11 @@ await test("a draft preview relays only its own delivery's text until that deliv
     commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
     delta("turn-1", "body", "{") +
     delta("turn-1", "body", "draft} placeholder");
+  // A JSON body without the reply's fields is shown once it can no longer become the reply.
+  const jsonBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", '{"enabled":') +
+    delta("turn-1", "body", "true}");
   const adapter = createDurableEveOrganizer({
     baseUrl: "https://organizer.example.com",
     serviceToken,
@@ -888,6 +899,11 @@ await test("a draft preview relays only its own delivery's text until that deliv
     for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
       shown.push(preview.text);
     assert.deepEqual(shown, ["", "{draft} placeholder"]);
+    stream = jsonBody;
+    const json = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      json.push(preview.text);
+    assert.deepEqual(json, ["", '{"enabled":true}']);
   } finally {
     globalThis.fetch = original;
   }

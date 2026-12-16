@@ -266,6 +266,8 @@ after that text without its structured reply, the organizer reads the complete t
 body without a proposed title, for either kind of run. The API decides when it settles the run:
 a saved-note run keeps that draft, but a request run needs a title to become a note, so the API
 fails it as `invalid_draft` and keeps the request text recoverable, as for other failed
-requests.
+requests. Text that is the reply itself written as a JSON object is read as that reply, and the
+stream shows nothing while text can still become one. A JSON object the model leaves unfinished
+fails as `invalid_draft`; a complete JSON object without the reply's fields stays a body.
 
 A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading level 1 or 2 heading that repeats the note's title or the proposed title, since Enhanced is shown under the note's title; a heading that is the whole content is kept. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.
