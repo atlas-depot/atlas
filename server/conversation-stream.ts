@@ -7,7 +7,7 @@ const HEARTBEAT_MS = 15_000;
 const MAX_STREAM_MS = 55_000;
 /** Previews written closer together than this are sent as one event. */
 const FLUSH_MS = 50;
-/** Answer streams one owner may hold open at once: enough for a few tabs. */
+/** Streams one owner may hold open at once in one pool: enough for a few tabs. */
 export const MAX_OPEN_STREAMS_PER_OWNER = 4;
 
 const encoder = new TextEncoder();
@@ -15,8 +15,9 @@ const frame = (event: string, data: object) =>
   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
 /**
- * Counts open answer streams per owner in this server instance's memory. Instances do not share
- * it, so the cap holds per instance. Returns a release, or undefined when the owner is at the cap.
+ * Counts open streams per owner in this server instance's memory. Each call makes a separate
+ * pool, and instances do not share it, so the cap holds per pool and instance. Returns a
+ * release, or undefined when the owner is at the cap.
  */
 export function createStreamSlots() {
   const open = new Map<string, number>();
