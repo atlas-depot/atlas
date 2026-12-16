@@ -757,10 +757,14 @@ await test("an admitted but unconsumed delivery exposes a stable starting timest
   });
 });
 
-const failedTurn = (events: SessionStreamEvent[]) =>
+// eve's code for a turn that ended without the structured reply.
+const failedTurn = (events: SessionStreamEvent[], code = "OUTPUT_SCHEMA_NOT_FULFILLED") =>
   events.map((value) =>
     value.type === "turn.settled"
-      ? event({ ...value, data: { ...value.data, outcome: "failed" } })
+      ? event({
+          ...value,
+          data: { ...value.data, outcome: "failed", error: { code, message: "Failed." } },
+        })
       : value,
   );
 
@@ -803,7 +807,9 @@ await test("a body written as text without the structured reply is still the dra
   const rejectedProposal = failedTurn(
     proposalEvents({ title: "Plan", markdown: "Test 30 notes." }),
   );
-  for (const events of [truncated, rejectedProposal])
+  // A turn that failed for another reason after complete text, such as a failing hook.
+  const otherFailure = failedTurn(finished, "HOOK_FAILED");
+  for (const events of [truncated, rejectedProposal, otherFailure])
     assert.deepEqual(await fixture({ events: [consumed, ...events] }).adapter.inspect(reference), {
       status: "failed",
       reason: "generation_failed",

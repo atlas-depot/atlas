@@ -13,7 +13,7 @@ import {
   ExpiredSubmission,
   type ReaderClient,
 } from "./eve-transport.ts";
-import { createAnswerPreview } from "./answer-client.ts";
+import { createAnswerPreview, NO_REPLY_CODE } from "./answer-client.ts";
 import { API_PRINCIPAL } from "./job.ts";
 import { researchResultSchema } from "./research.ts";
 
@@ -395,9 +395,14 @@ function observeDraft(
     (event) => event?.type === "content.completed" && event.data.kind === "result",
   );
   // The model writes the body as text for the live preview and sometimes stops there, which
-  // eve settles as a failed turn. That complete text is still the draft; any other failed
-  // turn is not. Older deliveries also returned Markdown as one or more text parts.
-  if (turn.data.outcome !== "completed" && (turn.data.outcome !== "failed" || structured))
+  // eve settles as a failed turn without the structured reply. That complete text is still the
+  // draft; a turn that failed for any other reason is not. Older deliveries also returned
+  // Markdown as one or more text parts.
+  const noReply =
+    turn.data.outcome === "failed" &&
+    !structured &&
+    (turn.data as { error?: { code?: unknown } }).error?.code === NO_REPLY_CODE;
+  if (turn.data.outcome !== "completed" && !noReply)
     return { status: "failed", reason: "generation_failed" };
   let proposal: z.infer<typeof draftProposalSchema> | undefined;
   const text: string[] = [];
