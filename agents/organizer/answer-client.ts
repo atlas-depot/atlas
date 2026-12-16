@@ -245,6 +245,8 @@ export function observeAnswer(
   let openNote: OpenNoteRead | undefined;
   const evidence = new Map<string, AnswerEvidence>();
   let searched = false;
+  // Reading the open note grounds a proposal, but only a note search can establish no support.
+  let readNote = false;
   let researchMissing = false;
   let result: { value: unknown } | undefined;
   for (const event of scoped) {
@@ -271,7 +273,7 @@ export function observeAnswer(
       const read =
         event.data.outcome === "completed" ? readOpenNoteEvidence(event.data.output) : undefined;
       if (read) {
-        searched = true;
+        readNote = true;
         openNote = read.read;
         for (const passage of read.evidence) evidence.set(passage.id, passage);
       }
@@ -295,7 +297,9 @@ export function observeAnswer(
     }
   }
   if (!result) return { status: "failed", text };
-  if (!searched && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
+  const noSupport = z.object({ status: z.literal("no-support") }).safeParse(result.value).success;
+  const grounded = searched || (readNote && !noSupport);
+  if (!grounded && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
     return { status: "failed", text };
   return {
     status: "result",

@@ -151,6 +151,25 @@ await test("the last completed read of the open note is the revision an edit may
   );
   // An edit reply with no retrieval at all is not general knowledge, so the attempt fails.
   assert.equal(observeAnswer(events(), deliveries).status, "failed");
+  // A read of the open note grounds a proposal but not a claim that the notes hold nothing.
+  const noSupport = { status: "no-support", claims: [], missingEvidence: "Not recorded." };
+  const answered = (...calls: SessionStreamEvent[]) =>
+    observeAnswer(
+      [
+        consumed("delivery-1", "turn-1"),
+        ...calls,
+        reply("turn-1", noSupport),
+        turnSettled("turn-1"),
+        settled("delivery-1", "turn-1"),
+      ],
+      deliveries,
+    ).status;
+  const opened = search("turn-1", "read-1", "read_open_note", read(source));
+  assert.equal(answered(...opened), "failed");
+  assert.equal(
+    answered(...opened, ...search("turn-1", "search-1", "search_notes", { passages: [] })),
+    "result",
+  );
 });
 
 await test("a successful research tool contributes distinct, server-verified web evidence", () => {
