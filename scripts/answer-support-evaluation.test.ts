@@ -587,6 +587,21 @@ it("passes a requested edit only when it proposes the table against blocks that 
   expect(
     (await run(invented.fetchImpl, undefined, { description: "Edit", cases: [item] })).results[0],
   ).toMatchObject({ passed: false, status: "invalid_note_edit" });
+
+  // Forbidden text in the proposed Markdown fails the case, not only in the summary.
+  const guarded = { ...item, forbiddenText: ["Deniz"] };
+  expect(
+    (await run(good.fetchImpl, undefined, { description: "Edit", cases: [guarded] })).results[0],
+  ).toMatchObject({ passed: false, checks: { forbiddenTextAbsent: false } });
+  // Checks an edit cannot grade, and a pattern that cannot run, are refused before any request.
+  for (const unfit of [
+    { ...item, forbidden: "Mentions a deadline." },
+    { ...item, mustMention: "Deniz" },
+    { ...item, editMustMatch: "(" },
+  ])
+    expect(
+      answerSupportFixtureSchema.safeParse({ description: "Edit", cases: [unfit] }).success,
+    ).toBe(false);
 });
 
 it("fails a question beside an open note when the model reads the note to edit or proposes a change", async () => {
