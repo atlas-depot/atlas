@@ -68,7 +68,7 @@ are removed in bounded batches as subsequent requests arrive.
 | `POST /api/conversations`, `{}` plus UUID `Idempotency-Key` | `201` server-generated conversation |
 | `GET /api/conversations?limit=50&cursor=...` | `200 { conversations, nextCursor }`, newest creation first |
 | `GET /api/conversations/:id` | `200 { conversation, activeTurn, recovery }`, including the current checkpoint when running |
-| `GET /api/conversations/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running answer |
+| `GET /api/conversations/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running answer; `429` when the account already holds four open streams |
 | `GET /api/conversations/:id/research-requests` | `200 { requests }` with open exact queries, status (`pending`/`approved`), each request's `queryHash`, and expiry |
 | `POST /api/conversations/:id/research-requests/:requestId/approve`, `{ queryHash }` | `200 { status: "approved" }` for the current owner's open (`pending` or `approved`) exact request; replay is idempotent |
 | `POST /api/conversations/:id/research-requests/:requestId/deny`, `{ queryHash }` | `200 { status: "denied" }`, revoking an approved request before execution starts and clearing its payload |
@@ -119,7 +119,9 @@ starts a second run for the same inputs. Runtime trouble does not fail the read.
 
 `GET /api/conversations/:id/stream` relays the running answer's model text as it is written.
 It applies the same authentication and ownership checks as a read and returns `404` for a
-foreign or missing conversation. The stream is read-only: it never saves progress, publishes
+foreign or missing conversation. One account can hold four streams open at once on a server
+instance; another returns `429 RATE_LIMITED` until one ends. Instances do not share this count.
+The stream is read-only: it never saves progress, publishes
 or starts work, so clients keep polling the read route, which stays the source of truth.
 Events use the server-sent events format:
 
@@ -187,6 +189,12 @@ context could not be used: `history_unavailable`, `context_budget`, `summary_fai
 are saved and wait for `resume`, and `retry` returns `409` until then. A retry counts against
 the send limit and can return `429` with `Retry-After`. A read never blindly retries that
 question or unpauses the queue. Explicit retry uses the original accepted input identities and a new operation key.
+When the model stops without its structured reply (the runtime fails the turn with
+`OUTPUT_SCHEMA_NOT_FULFILLED` and no delivery is still pending), the failed answer is
+published as incomplete and the server starts one retry of it by itself, through the same path
+and with the same queue, capacity and rate limits. No other failure is retried automatically. Its operation key is derived from the failed
+attempt, so only one automatic retry is created. From the moment that retry exists, `GET /api/conversations/:id/messages` leaves the failed answer out; the retry's answer is listed in its place once it publishes, so while the retry runs the response holds neither answer and the retry appears only as the active turn. A page can then hold fewer messages than its limit. A retry is never retried automatically, and one that
+cannot start (paused queue, capacity or rate limit reached, another turn or the user's own retry started first) leaves the incomplete answer for the user's own retry.
 Regeneration is available on a completed turn when a cited note still belongs to the user and its revision changed.
 It uses the original input IDs and steers in a fresh attempt with current source checks. Both answers remain in history.
 It shares retry's queue, capacity and rate limits. Replaying the same regeneration key returns the current conversation
