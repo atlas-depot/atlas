@@ -95,7 +95,7 @@ export function NoteSearchWorkspace({
   const enabledRef = useRef(enabled);
   const instantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** The trimmed query typing last scheduled searches for; null once they were cancelled. */
+  /** The trimmed query the last typed or submitted search is for; null once cancelled. */
   const targetQueryRef = useRef<string | null>("");
   /** The query whose full result is on screen, so returning to it needs no new request. */
   const fullOutcomeQueryRef = useRef<string | null>(null);
@@ -146,7 +146,8 @@ export function NoteSearchWorkspace({
   /**
    * The latest request wins. A failed word-only search keeps the visible results, since the
    * full search follows. A failed full search reports a retryable error; when typing started
-   * it, word matches already shown for the query stay visible below the error.
+   * it, word matches already shown for the query stay visible below the error. A failure for
+   * a query the user has since edited is dropped.
    */
   async function runSearch(
     rawQuery: string,
@@ -164,6 +165,7 @@ export function NoteSearchWorkspace({
     setSubmittedQuery(trimmed);
     setSearching(!background);
     if (!background) {
+      targetQueryRef.current = trimmed;
       setFailure(null);
       setPendingFullQuery(null);
     }
@@ -200,7 +202,7 @@ export function NoteSearchWorkspace({
         onUnauthenticated();
         return;
       }
-      if (mode === "instant") return;
+      if (mode === "instant" || trimmed !== targetQueryRef.current) return;
       setPendingFullQuery(null);
       setFailure({ message: searchFailureMessage(error), query: trimmed, background });
     } finally {
@@ -214,7 +216,6 @@ export function NoteSearchWorkspace({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     cancelScheduledSearches();
-    targetQueryRef.current = query.trim();
     void runSearch(query);
   }
 
@@ -225,12 +226,13 @@ export function NoteSearchWorkspace({
     if (trimmed === targetQueryRef.current) return;
     cancelScheduledSearches();
     targetQueryRef.current = trimmed;
+    // A failure belongs to the query that produced it, not to the edited one.
+    setFailure(null);
     if (!trimmed || trimmed === fullOutcomeQueryRef.current) {
       requestIdRef.current += 1;
       inFlightIdRef.current = 0;
       setSearching(false);
       setPendingFullQuery(null);
-      setFailure(null);
       // Returning to the query whose full result is still shown keeps that result.
       if (!trimmed) {
         fullOutcomeQueryRef.current = null;

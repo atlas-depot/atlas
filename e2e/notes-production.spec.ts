@@ -2986,6 +2986,42 @@ test.describe("search and source opening", () => {
     expect(searches).toEqual([{ query: "budget", mode: "full" }]);
   });
 
+  test("drops a search failure once the query changes", async ({ page }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    await page.route("**/api/note-search", async (route) => {
+      if (route.request().postDataJSON().query === "atlas") await firstGate;
+      return route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "30" },
+        json: { error: { code: "RATE_LIMITED", message: "Too many search requests." } },
+      });
+    });
+    const start = new Date("2026-12-12T09:00:00.000Z");
+    await page.clock.install({ time: start });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByLabel("Search saved notes");
+    await expect(input).toBeEnabled();
+    // Frozen timers keep the edited query's typing searches from starting.
+    await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+    await input.fill("atlas");
+    await input.press("Enter");
+    await expect(search.getByText("Searching…")).toBeVisible();
+    await input.fill("atlas demo");
+    releaseFirst();
+    await expect(search.getByText("Searching…")).toHaveCount(0);
+    await expect(search.getByRole("alert")).toHaveCount(0);
+
+    await input.press("Enter");
+    await expect(search.getByRole("alert")).toBeVisible();
+    await input.fill("atlas demo plan");
+    await expect(search.getByRole("alert")).toHaveCount(0);
+  });
+
   test("distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection", async ({
     page,
   }) => {
