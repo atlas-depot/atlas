@@ -80,7 +80,7 @@ search is rejected.
 | `GET /api/conversations/:id/messages?limit=50&cursor=...` | `200 { messages, nextCursor }`, ascending immutable sequence |
 | `DELETE /api/conversations/:id`, empty body | `204` after content deletion and durable cleanup-intent recording |
 | `POST /api/conversations/:id/messages`, `{ text, policy?, focusNoteId?, selection? }` plus UUID `Idempotency-Key` | `202 { message, conversation, activeTurn, recovery }` |
-| `PUT /api/conversations/:id/messages/:messageId/note-edit`, `{ status, accepted, rejected }` | `200` with the assistant message; `404` for a foreign or missing conversation, message or proposal |
+| `PUT /api/conversations/:id/messages/:messageId/note-edit`, `{ status, accepted, rejected }` | `200` with the assistant message; `400` for counts that do not fit the proposal; `404` for a foreign or missing conversation, message or proposal |
 | `POST /api/conversations/:id/stop`, empty body | `200 { conversation, activeTurn, recovery }` with the queue paused |
 | `POST /api/conversations/:id/resume`, empty body | `200 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/retry`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
@@ -134,10 +134,11 @@ selection when the message carried one; any other proposal fails the attempt. `s
 `pending`, `stale` once the note's ETag differs from `baseVersion`, or the reviewed outcome
 `applied` or `dismissed`. The client shows a pending proposal inside the note and saves accepted
 blocks through `PUT /api/notes/:id` with `If-Match`, like any other edit. The `note-edit` route
-only records how the review ended for the chat history: `applied` needs `accepted > 0`,
-`dismissed` means everything was rejected, and `pending` with zero counts reopens a review
-whose accepted changes were undone. It grants nothing, proves nothing about the note and the
-last write wins. Deleting the note deletes its proposals.
+only records how the review ended for the chat history. `accepted + rejected` never exceeds the
+number of operations, `applied` needs `accepted > 0`, `dismissed` means every change was
+rejected (`rejected` equals the number of operations), and `pending` with zero counts reopens a
+review whose accepted changes were undone. It grants nothing, proves nothing about the note and
+the last write wins. Deleting the note deletes its proposals.
 
 `GET /api/conversations/:id` continues existing work: it reads the private runtime once,
 saves progress or publishes the finished answer, and starts the next queued inputs. It never

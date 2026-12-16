@@ -149,6 +149,7 @@ export function createConversationRoutes(
         messageId.data,
         review.data,
       );
+      if (result.status === "invalid") return c.json(invalid(), 400);
       return result.status === "saved"
         ? c.json(conversationMessageSchema.parse(result.value))
         : c.json(notFound(), 404);

@@ -238,6 +238,15 @@ it("shows an unreviewed proposal as stale once the note moved, and keeps a recor
   expect(await f.store.reviewNoteEdit(stranger, f.id, message.id, review)).toEqual({
     status: "not_found",
   });
+  // The counts are of this proposal's one change, and a dismissal rejects all of it.
+  for (const unfit of [
+    { status: "applied" as const, accepted: 1, rejected: 1 },
+    { status: "dismissed" as const, accepted: 0, rejected: 0 },
+  ])
+    expect(await f.store.reviewNoteEdit(f.owner, f.id, message.id, unfit)).toEqual({
+      status: "invalid",
+    });
+  expect((await f.answer()).noteEdit).toMatchObject({ state: "stale", accepted: 0 });
   expect(await f.store.reviewNoteEdit(f.owner, f.id, message.id, review)).toMatchObject({
     status: "saved",
     value: { noteEdit: { state: "applied", accepted: 1, rejected: 0 } },

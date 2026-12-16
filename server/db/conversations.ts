@@ -211,6 +211,7 @@ export function createConversationStore(db: Database) {
      * Records how the owner's review of a proposal ended, for the chat record. It never writes
      * the note and is not evidence that anything was saved: accepted text reaches the note
      * only through the note API. A later review of the same proposal replaces the outcome.
+     * Counts that do not fit the proposal's operations are refused as invalid.
      */
     async reviewNoteEdit(owner: string, id: string, messageId: string, review: NoteEditReview) {
       const input = noteEditReviewSchema.parse(review);
@@ -218,17 +219,27 @@ export function createConversationStore(db: Database) {
       return db.transaction(async (tx) => {
         const [parent] = await tx.select().from(conversations).where(owned(owner, id));
         if (!parent) return { status: "not_found" as const };
-        const [updated] = await tx
+        const proposal = and(
+          eq(conversationNoteEdits.conversationId, parent.id),
+          eq(conversationNoteEdits.messageId, message),
+        );
+        const [edit] = await tx
+          .select({ operations: conversationNoteEdits.operations })
+          .from(conversationNoteEdits)
+          .where(proposal)
+          .for("update");
+        if (!edit) return { status: "not_found" as const };
+        // The counts are of this proposal's own changes, and a dismissal rejected all of them.
+        const total = edit.operations.length;
+        if (
+          input.accepted + input.rejected > total ||
+          (input.status === "dismissed" && input.rejected !== total)
+        )
+          return { status: "invalid" as const };
+        await tx
           .update(conversationNoteEdits)
           .set({ ...input, updatedAt: new Date().toISOString() })
-          .where(
-            and(
-              eq(conversationNoteEdits.conversationId, parent.id),
-              eq(conversationNoteEdits.messageId, message),
-            ),
-          )
-          .returning({ messageId: conversationNoteEdits.messageId });
-        if (!updated) return { status: "not_found" as const };
+          .where(proposal);
         const value = await readConversationMessage(tx, parent.ownerId, parent.id, message);
         return value ? { status: "saved" as const, value } : { status: "not_found" as const };
       });

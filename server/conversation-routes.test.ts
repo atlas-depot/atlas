@@ -140,6 +140,10 @@ describe("conversation HTTP boundary", () => {
       messageId,
       review,
     );
+    // Counts that do not fit the stored proposal are refused, not recorded.
+    store.reviewNoteEdit.mockResolvedValueOnce({ status: "invalid" });
+    expect((await put({ status: "dismissed", accepted: 0, rejected: 5 })).status).toBe(400);
+    expect(store.reviewNoteEdit).toHaveBeenCalledTimes(2);
   });
   it("sanitizes storage failures and rejects unexpected metadata in public results", async () => {
     const { app, store } = fixture();
