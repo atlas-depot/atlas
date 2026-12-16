@@ -107,6 +107,9 @@ describe("public authentication routes", () => {
     // No transaction starts on a host that cannot finish it.
     expect(foreign.headers.get("Set-Cookie")).toBeNull();
     expect(startLogin).not.toHaveBeenCalled();
+    // Without a forwarding proxy the browser's host arrives as Host.
+    const direct = await login("/api/auth/login", { Host: "other.example.test" });
+    expect(direct.headers.get("Location")).toBe(`${appOrigin}/api/auth/login?canonical=1`);
 
     for (const [path, headers] of [
       ["/api/auth/login", { "X-Forwarded-Host": "app.example.test" }],
