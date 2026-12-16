@@ -13,7 +13,7 @@ import { createConversationTurns } from "./db/conversation-turns.ts";
 import { createConversationAnswers } from "./conversation-answers.ts";
 import { createConversationContextStore } from "./db/conversation-contexts.ts";
 import { createNoteSearchStore } from "./db/note-search.ts";
-import { createSearchAdmission } from "./db/note-search-admission.ts";
+import { createSearchAdmission, instantSearchBudget } from "./db/note-search-admission.ts";
 import { createSearchEmbeddingClient } from "./search-embedding-client.ts";
 import { readServerEnv } from "./env.ts";
 import { createBearerAuthenticator } from "./workos.ts";
@@ -91,6 +91,9 @@ export async function createServerRuntime(configuration: ReturnType<typeof readS
     indexing: database ? createNoteIndexJobs(database.db) : undefined,
     search: database ? createNoteSearchStore(database.db) : undefined,
     admitSearch: database ? createSearchAdmission(database.db) : undefined,
+    admitInstantSearch: database
+      ? createSearchAdmission(database.db, instantSearchBudget)
+      : undefined,
     embedSearch: configuration.organizer
       ? createSearchEmbeddingClient({
           baseUrl: configuration.organizer.runtimeUrl,

@@ -27,36 +27,75 @@ const searchVector = sql`${notes}."search_vector"`;
 const RRF_K = 60;
 
 /**
- * Letter and digit runs of the query, all required. The last term is a prefix so results
- * follow typing. Requiring every term keeps a question's filler words ("in", "the") from
- * matching most notes; natural-language questions are left to the semantic ranking.
- * Only these runs reach to_tsquery, so query syntax characters can never be injected.
+ * Word runs: a letter or digit, then letters, combining marks and digits. Postgres' text-search
+ * parser keeps combining marks inside a word (Devanagari vowel signs, a decomposed accent), so
+ * splitting on them would look for fragments the index never stored.
  */
-export function lexicalTerms(query: string): { terms: string[]; tsquery: string | null } {
-  const words = (
-    query
-      .normalize("NFC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? []
-  ).slice(0, MAX_TERMS);
-  const terms = words.filter((word, index) => word.length > 1 || index === words.length - 1);
-  if (!terms.length) return { terms, tsquery: null };
-  const tsquery = terms
-    .map((term, index) => (index === terms.length - 1 ? `${term}:*` : term))
-    .join(" & ");
-  return { terms, tsquery };
+const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
+
+function words(text: string): string[] {
+  return text.normalize("NFC").match(WORD) ?? [];
 }
 
-function passageHasTerm(text: string, terms: string[]): boolean {
-  const words =
-    text
-      .normalize("NFC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? [];
+/**
+ * Lowercases one code point at a time: the simple case mapping that Postgres' libc and builtin
+ * locale providers apply to text-search lexemes. JavaScript's full mapping turns "İ" into "i"
+ * plus U+0307, but the index stores "İstanbul" as "istanbul".
+ */
+function foldCase(word: string): string {
+  let folded = "";
+  for (const char of word) {
+    const lower = char.toLowerCase();
+    // A full mapping longer than the letter ("İ" to "i" + U+0307) starts with the simple one.
+    const simple = lower.codePointAt(0);
+    folded +=
+      lower.length > char.length && simple !== undefined ? String.fromCodePoint(simple) : lower;
+  }
+  return folded;
+}
+
+/**
+ * Word runs of the query, all required. The last term is a prefix so results follow typing.
+ * Requiring every term keeps a question's filler words ("in", "the") from matching most notes;
+ * natural-language questions are left to the semantic ranking. The tsquery keeps the typed
+ * letters: to_tsquery folds their case with the same dictionary and collation that built the
+ * stored vector, so both sides agree whatever the database locale. `terms` are folded here only
+ * to pick excerpts. Only word runs reach to_tsquery, so query syntax can never be injected.
+ */
+export function lexicalTerms(query: string): { terms: string[]; tsquery: string | null } {
+  const typed = words(query).slice(0, MAX_TERMS);
+  const kept = typed.filter((word, index) => word.length > 1 || index === typed.length - 1);
+  if (!kept.length) return { terms: [], tsquery: null };
+  const tsquery = kept
+    .map((word, index) => (index === kept.length - 1 ? `${word}:*` : word))
+    .join(" & ");
+  return { terms: kept.map(foldCase), tsquery };
+}
+
+/** Distinct query terms in a passage; the last term matches as a prefix, like the tsquery. */
+function matchedTermCount(text: string, terms: string[]): number {
   const last = terms.at(-1);
-  return words.some(
-    (word) => terms.includes(word) || (last !== undefined && word.startsWith(last)),
-  );
+  if (last === undefined) return 0;
+  const passageWords = words(text).map(foldCase);
+  const exact = new Set(terms.slice(0, -1));
+  exact.delete(last);
+  const present = new Set(passageWords);
+  let count = passageWords.some((word) => word.startsWith(last)) ? 1 : 0;
+  for (const term of exact) if (present.has(term)) count++;
+  return count;
+}
+
+/**
+ * At most two excerpts from a matched note, preferring passages that contain more distinct
+ * query terms; ties keep document order. A title-only match points at the first passage.
+ */
+export function lexicalExcerpts<T extends { text: string }>(passages: T[], terms: string[]): T[] {
+  const ranked = passages
+    .map((passage) => ({ passage, matched: matchedTermCount(passage.text, terms) }))
+    .filter(({ matched }) => matched > 0)
+    // Array sort is stable, so equal counts stay in document order.
+    .sort((left, right) => right.matched - left.matched);
+  return ranked.length ? ranked.slice(0, 2).map(({ passage }) => passage) : passages.slice(0, 1);
 }
 
 /** Key order differs between stored jsonb and a fresh projection, so compare canonically. */
@@ -191,11 +230,7 @@ export function createNoteSearchStore(db: Database) {
               content: note.content,
             });
             if (projection.status !== "complete" || !projection.passages.length) continue;
-            const hits = projection.passages.filter((passage) =>
-              passageHasTerm(passage.text, terms),
-            );
-            // A title-only match still points at the note's first passage.
-            lexical.push(...(hits.length ? hits.slice(0, 2) : projection.passages.slice(0, 1)));
+            lexical.push(...lexicalExcerpts(projection.passages, terms));
           }
         }
 

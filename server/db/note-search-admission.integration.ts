@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vite-plus/test";
 import { createApp } from "../app.ts";
 import { setupIndexTestDatabase } from "./index-test-database.ts";
-import { createSearchAdmission } from "./note-search-admission.ts";
+import { createSearchAdmission, instantSearchBudget } from "./note-search-admission.ts";
 import { noteSearchAdmissions } from "./schema.ts";
 
 const database = setupIndexTestDatabase();
@@ -26,6 +26,21 @@ it("admits only twenty concurrent requests across independent pools and isolates
   for (const result of results) {
     if (!result.allowed) expect(result.retryAfterSeconds).toBeGreaterThan(0);
   }
+});
+
+it("gives typing searches a separate thirty-per-ten-seconds budget across pools", async () => {
+  const owner = randomUUID();
+  const first = createSearchAdmission(database.db, instantSearchBudget);
+  const second = createSearchAdmission(database.other, instantSearchBudget);
+  const results = await Promise.all(
+    Array.from({ length: 35 }, (_, index) => (index % 2 ? first(owner) : second(owner))),
+  );
+  expect(results.filter((result) => result.allowed)).toHaveLength(30);
+  for (const result of results) {
+    if (!result.allowed) expect(result.retryAfterSeconds).toBeLessThanOrEqual(10);
+  }
+  // Typing never spends the embedding budget.
+  expect(await createSearchAdmission(database.db)(owner)).toEqual({ allowed: true });
 });
 
 it("expires individual admissions rather than resetting a minute bucket", async () => {
