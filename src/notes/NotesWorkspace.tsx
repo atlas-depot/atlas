@@ -269,9 +269,11 @@ export function NotesWorkspace({
   const [askText, setAskText] = useState("");
   /**
    * A question from the note waiting for the note to save, because Atlas reads the saved note.
-   * `saving` records that a save it waits for has started.
+   * `submitted` is the text of the latest save it waits for, once one has started.
    */
-  const [waitingAsk, setWaitingAsk] = useState<{ ask: NoteAsk; saving: boolean } | null>(null);
+  const [waitingAsk, setWaitingAsk] = useState<{ ask: NoteAsk; submitted: Draft | null } | null>(
+    null,
+  );
   /** Blocks the next Ask is limited to, chosen with "Ask Atlas to edit" in this editor. */
   const [askSelection, setAskSelection] = useState<{ editor: number; blockIds: string[] } | null>(
     null,
@@ -1069,7 +1071,8 @@ export function NotesWorkspace({
     // Queued at once, even while it waits: chat ties it to the conversation open now, and never
     // sends it into another one the user opens while the note saves.
     setAsks((queued) => [...queued, ask]);
-    if (saved && dirty) setWaitingAsk({ ask, saving: saveState === "saving" });
+    if (saved && dirty)
+      setWaitingAsk({ ask, submitted: saveState === "saving" ? savingSnapshot : null });
     else releaseAsk();
   }
 
@@ -1093,19 +1096,23 @@ export function NotesWorkspace({
    * bar, and the save status says what went wrong.
    */
   const advanceWaitingAsk = useEffectEvent(() => {
-    if (!waitingAsk || busy || busyRef.current || pending || deleteOpen) return;
-    const { ask, saving } = waitingAsk;
-    if (saved?.note.id !== ask.focusNoteId || (saving && saveState !== "idle")) {
-      // The save failed, or the note it was asked about is no longer open.
-      withdrawAsk(ask);
-      return;
-    }
-    if (!dirty) {
+    if (!waitingAsk || !draft || busy || busyRef.current || pending || deleteOpen) return;
+    const { ask, submitted } = waitingAsk;
+    if (!dirty && saved?.note.id === ask.focusNoteId) {
       setWaitingAsk(null);
       releaseAsk();
       return;
     }
-    setWaitingAsk({ ask, saving: true });
+    if (
+      saved?.note.id !== ask.focusNoteId ||
+      (submitted && (saveState !== "idle" || sameContent(draft, submitted)))
+    ) {
+      // The note it was asked about is no longer open, or the save it waited for failed. A save
+      // that went through yet left this same text unsaved is not repeated in a loop either.
+      withdrawAsk(ask);
+      return;
+    }
+    setWaitingAsk({ ask, submitted: draft });
     void save().then((result) => {
       // A save that cannot run changes no state this waits on, so it gives the question back here.
       if (!result && mounted.current) withdrawAsk(ask);
