@@ -350,8 +350,10 @@ export function createDurableOrganizeRuns({
     },
     /**
      * Relays a running run's live text. Read-only: reads still settle, publish and clean up.
-     * A preview is sent only while the owner's run is still active on the same delivery; when
-     * that stops, an empty preview withdraws the text before the relay ends.
+     * A preview is sent only while the owner's run is still active on the same delivery. That
+     * is rechecked at least once a second, also while the model is quiet, and when the runtime
+     * stream ends early; when the run has stopped, an empty preview withdraws the text before
+     * the relay ends.
      */
     async *follow(
       ownerId: string,
@@ -370,8 +372,8 @@ export function createDurableOrganizeRuns({
         return;
       }
       let checkedAt = now();
-      const current = async () => {
-        if (now() - checkedAt < PREVIEW_ACCESS_MS) return true;
+      const current = async (fresh: boolean) => {
+        if (!fresh && now() - checkedAt < PREVIEW_ACCESS_MS) return true;
         const record = await store.read(ownerId, runId);
         if (
           !record?.active ||
@@ -383,22 +385,51 @@ export function createDurableOrganizeRuns({
         checkedAt = now();
         return true;
       };
+      const relay = new AbortController();
+      const stop = () => relay.abort();
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+      const previews = runtime
+        .follow({ sessionId: found.runtime.sessionId, deliveryId }, relay.signal)
+        [Symbol.asyncIterator]();
+      // A runtime failure ends the relay like an early close. Reads still own the result, and
+      // no content or provider detail is logged.
+      const pull = () =>
+        previews
+          .next()
+          .catch((): IteratorReturnResult<undefined> => ({ done: true, value: undefined }));
       try {
-        const reference = { sessionId: found.runtime.sessionId, deliveryId };
-        for await (const preview of runtime.follow(reference, signal)) {
-          if (!(await current())) {
+        let next = pull();
+        for (;;) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const step = await Promise.race([
+            next,
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), PREVIEW_ACCESS_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          if (signal.aborted) break;
+          // A quiet model or an early end can follow a stop, so those check afresh.
+          if (!(await current(!step || step.done === true))) {
             yield { type: "preview", turnId: runId, text: "" };
-            yield { type: "end", reason: "closed" };
-            return;
+            break;
           }
-          yield { type: "preview", turnId: runId, text: preview.text };
-          if (preview.settled) {
+          if (!step) continue;
+          if (step.done) break;
+          next = pull();
+          yield { type: "preview", turnId: runId, text: step.value.text };
+          if (step.value.settled) {
             yield { type: "end", reason: "finished" };
             return;
           }
         }
       } catch {
-        // Reads still own the result. No content or provider detail is logged.
+        // The run could not be checked: withdraw rather than keep text that may be stale.
+        yield { type: "preview", turnId: runId, text: "" };
+      } finally {
+        signal.removeEventListener("abort", stop);
+        relay.abort();
       }
       yield { type: "end", reason: "closed" };
     },

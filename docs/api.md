@@ -255,7 +255,8 @@ Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-n
 reply, in the same event format as the conversation stream with the run ID as `turnId`. It
 returns `404` for a foreign or missing run and never reads, advances or cleans up the run. The
 text is a preview only: it is not stored, and the published version or draft replaces it. While
-it is sent the server rechecks about once a second that the run is still the owner's active
+the stream is open the server rechecks at least once a second, also while the model writes
+nothing, and again when the runtime stream ends early, that the run is still the owner's active
 run; when it is not, an empty preview withdraws the text and the stream ends `closed`. A run
 with nothing running ends `idle`. Clients keep polling the read route. If the model stops
 after that text without its structured reply, the complete text is the draft body, untitled.
