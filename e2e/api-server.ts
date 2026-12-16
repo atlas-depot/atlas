@@ -244,9 +244,14 @@ export default async function setup() {
               openNote: {
                 noteId: openNote.note.id.toLowerCase(),
                 version,
-                blockIds: passages.flatMap(({ source }) =>
-                  source.kind === "block" ? [source.blockId] : [],
-                ),
+                // A long block is split into parts; the real read names each block once.
+                blockIds: [
+                  ...new Set(
+                    passages.flatMap(({ source }) =>
+                      source.kind === "block" ? [source.blockId] : [],
+                    ),
+                  ),
+                ],
               },
               result: { status: "completed", claims: [], missingEvidence: "", noteEdit },
             };
