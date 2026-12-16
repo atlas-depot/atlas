@@ -8,6 +8,7 @@ import {
   resolveAnswer,
   type AnswerObservation,
   type AnswerRuntime,
+  automaticRetryOperation,
 } from "./conversation-answer.ts";
 import type { createConversationCleanupStore } from "./db/conversation-cleanup.ts";
 import type { createConversationTurns } from "./db/conversation-turns.ts";
@@ -327,6 +328,19 @@ export function createConversationAnswers({
       if (observation.status === "expired")
         await contexts.recover(owner, conversationId, turn.id, "runtime_expired");
       await turns.finalize(owner, conversationId, turn.id, finalization(observation, turn));
+      // The model sometimes writes its preview text and stops without the reply. Nothing was
+      // wrong with the inputs, so they are repeated once in a fresh session through the same
+      // path as a user's Retry. A retry is never retried, and one that cannot start (paused
+      // queue, owner at capacity, send budget spent, another turn or the user's own retry
+      // started first) leaves the failed answer as it is.
+      if (observation.status === "failed" && observation.noReply && !turn.retryOfId) {
+        const inputIds = await turns.attemptInputs(owner, conversationId, turn.id);
+        if (inputIds?.length)
+          await turns.startAttempt(owner, conversationId, automaticRetryOperation(turn.id), {
+            inputIds,
+            retryOfId: turn.id,
+          });
+      }
     }
   }
 

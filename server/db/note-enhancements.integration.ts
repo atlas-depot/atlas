@@ -71,8 +71,10 @@ async function fixture() {
       return {
         status: "draft",
         draft: {
-          title: "Weekly sync",
-          markdown: `# Weekly sync\n\n- Version ${generated}: ship search, then titles.`,
+          // The organizer proposes its own title. It opens with the note's title first, then
+          // with its own.
+          title: "Search rollout",
+          markdown: `# ${generated === 1 ? "Weekly sync" : "Search rollout"}\n\n- Version ${generated}: ship search, then titles.`,
           sources: [],
         },
         completedAt: Date.now(),
@@ -137,7 +139,7 @@ it("publishes a run as the note's Enhanced layer without touching the note, once
     basedOnRevision: 1,
     stale: false,
     editedAt: null,
-    // The repeated title heading is dropped; the note already shows its title.
+    // The heading repeating the note's title is dropped; Enhanced is shown under that title.
     content: "- Version 1: ship search, then titles.",
   });
   expect(await f.enhance(runId)).toEqual(first);
@@ -149,6 +151,34 @@ it("publishes a run as the note's Enhanced layer without touching the note, once
     200,
   );
   expect(await connection.db.select().from(noteEnhancements)).toHaveLength(1);
+});
+
+it("returns the published version to its owner's retry after the run's metadata is purged", async () => {
+  const f = await fixture();
+  const runId = await f.run();
+  const first = await f.enhance(runId);
+  await connection.db
+    .update(organizeRuns)
+    .set({ expiresAt: "2000-01-01T00:00:00Z" })
+    .where(eq(organizeRuns.id, runId));
+  await createOrganizeRunStore(connection.db).purgeExpired();
+  expect(await connection.db.select().from(organizeRuns)).toEqual([]);
+
+  expect(await f.enhance(runId)).toEqual(first);
+  const stranger = randomUUID();
+  expect(
+    (await f.request(`/organize-runs/${runId}/enhance`, { method: "POST" }, stranger)).status,
+  ).toBe(404);
+});
+
+it("returns the organizer's original input only when a version is read with include=original", async () => {
+  const f = await fixture();
+  const first = await f.enhance();
+  const version = async (query = "") =>
+    (await f.request(`/notes/${f.noteId}/enhanced/versions/${first.version}${query}`)).json();
+  expect(await version()).not.toHaveProperty("original");
+  expect((await f.read()).body).not.toHaveProperty("current.original");
+  expect(await version("?include=original")).toHaveProperty("original");
 });
 
 it("keeps versions newest first, marks a version stale after the note changes and hides it from others", async () => {
@@ -236,6 +266,13 @@ it("edits only the current version under If-Match and records the hand edit", as
   expect(saved.editedAt).not.toBeNull();
   expect(saved.etag).not.toBe(first.etag);
   expect((await put(first.etag, "Lost update")).status).toBe(412);
+  // Saving the same content again is not an edit: the tag and the edit time stay.
+  const repeated = await put(saved.etag, "Edited by hand");
+  expect(repeated.status).toBe(200);
+  expect(noteEnhancementSchema.parse(await repeated.json())).toMatchObject({
+    etag: saved.etag,
+    editedAt: saved.editedAt,
+  });
   // A regenerated version leaves the edited one in history and is not itself edited.
   const next = await f.enhance();
   expect(next).toMatchObject({ version: 2, editedAt: null });
@@ -261,7 +298,9 @@ it("keeps Enhanced text that is valid JSON as text", async () => {
 it(`keeps the last ${ENHANCEMENT_VERSION_LIMIT} versions and deletes them with the note`, async () => {
   const f = await fixture();
   for (let index = 0; index <= ENHANCEMENT_VERSION_LIMIT; index += 1) await f.enhance();
-  const { versions } = noteEnhancementsSchema.parse((await f.read()).body);
+  const { current, versions } = noteEnhancementsSchema.parse((await f.read()).body);
+  // A heading repeating the proposed title is dropped on publish, like the note's own.
+  expect(current?.content).toMatch(/^- Version \d+: ship search, then titles\.$/);
   expect(versions.map((item) => item.version)).toEqual(
     Array.from(
       { length: ENHANCEMENT_VERSION_LIMIT },
@@ -285,8 +324,10 @@ it("does not publish a request run, which has no note to enhance", async () => {
   expect((await f.request(`/organize-runs/${runId}/enhance`, { method: "POST" })).status).toBe(409);
 });
 
-it("drops only a leading heading that repeats the title", () => {
-  expect(withoutRepeatedTitle("## weekly  SYNC\n\nBody", "Weekly sync")).toBe("Body");
-  expect(withoutRepeatedTitle("# Other\n\nBody", "Weekly sync")).toBe("# Other\n\nBody");
-  expect(withoutRepeatedTitle("# Weekly sync", "Weekly sync")).toBe("# Weekly sync");
+it("drops only a leading heading that repeats the note's or the proposed title", () => {
+  const titles = ["Weekly sync", "Search rollout"];
+  expect(withoutRepeatedTitle("## weekly  SYNC\n\nBody", titles)).toBe("Body");
+  expect(withoutRepeatedTitle("# Search rollout\n\nBody", titles)).toBe("Body");
+  expect(withoutRepeatedTitle("# Other\n\nBody", titles)).toBe("# Other\n\nBody");
+  expect(withoutRepeatedTitle("# Weekly sync", titles)).toBe("# Weekly sync");
 });
