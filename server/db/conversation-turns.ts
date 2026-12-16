@@ -434,7 +434,8 @@ export function createConversationTurns(db: Database) {
           .select({
             id: conversationMessages.id,
             text: conversationMessages.text,
-            focusNoteId: conversationMessages.focusNoteId,
+            // A focus note deleted since the message was sent is dropped, not named.
+            focusNoteId: notes.id,
             steer: conversationTurnInputs.steer,
             deliveryId: conversationTurnInputs.deliveryId,
           })
@@ -442,6 +443,10 @@ export function createConversationTurns(db: Database) {
           .innerJoin(
             conversationMessages,
             eq(conversationMessages.id, conversationTurnInputs.messageId),
+          )
+          .leftJoin(
+            notes,
+            and(eq(notes.id, conversationMessages.focusNoteId), eq(notes.ownerId, parent.ownerId)),
           )
           .where(eq(conversationTurnInputs.turnId, turn.id))
           .orderBy(asc(conversationTurnInputs.ordinal));

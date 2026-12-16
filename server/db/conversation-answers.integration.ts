@@ -318,6 +318,57 @@ it("counts the steer focus instruction before sending a prompt at the byte limit
   expect((await f.store.read(f.owner, f.id))?.recovery?.reason).toBe("context_budget");
 });
 
+it("leads a retry and a regeneration with the note open when the question was asked", async () => {
+  const f = await fixture();
+  const notes = createNoteStore(database.db);
+  const open = await f.note("Demo day", "Onat prepares the deck.");
+  const focus = `search_notes noteId "${open.noteId}"`;
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Who?", focusNoteId: open.noteId });
+  f.fake.observe({ status: "failed", text: "" });
+  await f.first.refresh(f.owner, f.id);
+  const failed = (await f.history()).at(-1)!;
+  if (failed.role !== "assistant") throw new Error("Missing incomplete answer");
+
+  f.fake.observe({ status: "running", text: "" });
+  const retried = await f.first.retry(f.owner, f.id, failed.turnId, randomUUID());
+  if (retried.status !== "saved") throw new Error("Retry not started");
+  expect(f.fake.calls.submit.at(-1)).toMatchObject({ key: retried.value.id });
+  expect(f.fake.calls.submit.at(-1)?.message).toContain(focus);
+
+  f.fake.observe(f.result([open], [{ source: open.source, excerpt: "Onat" }]));
+  await f.first.refresh(f.owner, f.id);
+  expect(
+    await notes.update(f.owner, open.noteId, open.revision, {
+      title: "Demo day",
+      content: "Talha prepares the deck.",
+    }),
+  ).toMatchObject({ status: "saved" });
+  f.fake.observe({ status: "running", text: "" });
+  const regenerated = await f.first.regenerate(f.owner, f.id, retried.value.id, randomUUID());
+  if (regenerated.status !== "saved") throw new Error("Regeneration not started");
+  expect(f.fake.calls.submit.at(-1)).toMatchObject({ key: regenerated.value.id });
+  expect(f.fake.calls.submit.at(-1)?.message).toContain(focus);
+});
+
+it("answers without the open note when it is deleted before the question runs", async () => {
+  const f = await fixture();
+  const notes = createNoteStore(database.db);
+  const open = await f.note("Demo day", "Onat prepares the deck.");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "First" });
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Who?", focusNoteId: open.noteId });
+  expect(await notes.delete(f.owner, open.noteId, open.revision)).toEqual({ status: "deleted" });
+
+  f.fake.observe(f.result([], [], "Nothing saved."));
+  await f.first.refresh(f.owner, f.id);
+  expect(f.fake.calls.submit).toHaveLength(2);
+  const prompt = f.fake.calls.submit[1]!.message;
+  expect(prompt).toMatch(/Who\?$/);
+  expect(prompt).not.toContain(open.noteId);
+  expect(prompt).not.toContain("Open note");
+  await f.first.refresh(f.owner, f.id);
+  expect((await f.history()).at(-1)).toMatchObject({ role: "assistant", status: "no-support" });
+});
+
 it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {
   const f = await fixture();
   const other = await fixture();
