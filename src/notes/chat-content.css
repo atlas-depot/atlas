@@ -360,7 +360,10 @@
   font-weight: 500;
 }
 
-/* Workspace buttons keep a 44px target; let it overlap so the line stays as tall as its text. */
+/*
+ * Workspace buttons keep a 44px target. The overlap holds the line to 24px and stays clear of
+ * the composer's buttons below it.
+ */
 .chat-workspace .chat-focus-dismiss {
   margin-block: -0.625rem;
   margin-inline-end: 0.25rem;
