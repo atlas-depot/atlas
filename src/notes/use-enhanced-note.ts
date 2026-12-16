@@ -96,6 +96,9 @@ export function useEnhancedNote({
   const finishedRuns = useRef(new Set<string>());
   const cancelRequested = useRef(new Set<string>());
   const flight = useRef<Promise<boolean> | null>(null);
+  // Counts accepted saves and publishes, so a read that began before one cannot replace it.
+  const accepted = useRef(0);
+  const versionRequest = useRef(0);
   const startingRef = useRef(false);
   const recovered = useRef(false);
   // A keyed start keeps its key until the outcome is known, so a retry cannot start twice.
@@ -137,6 +140,7 @@ export function useEnhancedNote({
       versions: merged.toSorted((left, right) => right.version - left.version),
     };
     layerRef.current = next;
+    accepted.current += 1;
     setLayer(next);
   }, []);
 
@@ -155,10 +159,13 @@ export function useEnhancedNote({
   useEffect(() => {
     if (!client || !visible || !enabled || noteId === null) return;
     let active = true;
+    const began = accepted.current;
     client.readEnhanced(noteId).then(
       (value) => {
         if (!active || !alive.current || noteIdRef.current !== noteId) return;
         const known = layerRef.current?.noteId === noteId ? layerRef.current.current : null;
+        // A save or publish accepted since this read began is newer than what it saw.
+        if (known && accepted.current !== began) return;
         const edited =
           localRef.current !== null &&
           known !== null &&
@@ -166,8 +173,9 @@ export function useEnhancedNote({
           !same(localRef.current.content, known.content);
         if (value.current && known && value.current.etag === known.etag) {
           acceptCurrent(value.current, value.versions);
-        } else if (edited || flight.current) {
+        } else if (edited || (flight.current && layerRef.current?.noteId === noteId)) {
           // Keep unsaved hand edits on their base revision; the next save reports a conflict.
+          // A save still in flight for the note just left does not hold this note's read back.
           setLayer((previous) =>
             previous && previous.noteId === noteId
               ? { ...previous, status: "ready", versions: value.versions }
@@ -218,6 +226,7 @@ export function useEnhancedNote({
       void client.updateEnhanced(left.noteId, left.content, leftLayer.current.etag).catch(() => {});
     }
     previousNote.current = noteId;
+    versionRequest.current += 1;
     setViewing(null);
     setVersionError(false);
     setRegenerateOpen(false);
@@ -233,12 +242,13 @@ export function useEnhancedNote({
       setSaving(true);
       try {
         for (;;) {
+          // Text the editor rejects is not saved, and is not reported as saved either.
+          if (!validRef.current) return false;
           const submitted = localRef.current;
           const base = layerRef.current?.current;
           if (
             !submitted ||
             !base ||
-            !validRef.current ||
             !enabledRef.current ||
             submitted.noteId !== base.noteId ||
             submitted.version !== base.version ||
@@ -270,11 +280,12 @@ export function useEnhancedNote({
         setSaveError(kind === "conflict" ? "conflict" : kind === "missing" ? "missing" : "failed");
         return false;
       } finally {
-        flight.current = null;
         if (alive.current) setSaving(false);
       }
     };
+    // Cleared here, after the assignment below: a run with nothing to save ends before it.
     const promise = run().then((result) => {
+      flight.current = null;
       if (result && alive.current) setSaveError(null);
       return result;
     });
@@ -345,10 +356,13 @@ export function useEnhancedNote({
             return;
           }
           if (!alive.current) return;
+          // The run ends, and the editor unlocks, only after a pending save of hand edits:
+          // text typed in between would be replaced by the published version.
+          const leftEdits = flight.current;
+          if (leftEdits) await leftEdits;
+          if (!alive.current) return;
           finishRun(run.runId);
           if (noteIdRef.current === published.noteId) {
-            const leftEdits = flight.current;
-            if (leftEdits) await leftEdits;
             acceptCurrent(published);
             resetLocal(published);
             setViewing(null);
@@ -420,15 +434,22 @@ export function useEnhancedNote({
     });
   }, []);
 
-  /** Runs started in another tab or before a reload continue here. */
-  const recover = useCallback(async () => {
-    if (!client || !enabledRef.current) return;
+  /** Runs started in another tab or before a reload continue here. Returns their notes. */
+  const recover = useCallback(async (): Promise<string[]> => {
+    if (!client || !enabledRef.current) return [];
     try {
       const work = await client.list();
-      if (!alive.current) return;
-      for (const run of work.runs) if (run.noteId) track(run.noteId, run.runId);
+      if (!alive.current) return [];
+      const tracked: string[] = [];
+      for (const run of work.runs)
+        if (run.noteId && !finishedRuns.current.has(run.runId)) {
+          track(run.noteId, run.runId);
+          tracked.push(run.noteId);
+        }
+      return tracked;
     } catch {
       /* A later start or reload reconnects. */
+      return [];
     }
   }, [client, track]);
 
@@ -440,10 +461,11 @@ export function useEnhancedNote({
 
   const generating = runs.find((run) => run.noteId === noteId) ?? null;
 
-  async function generate(instruction = "") {
-    if (!client || startingRef.current || !enabled || !canStart || generating) return;
+  /** Resolves true once a run for the note is tracked, so the caller can drop its instruction. */
+  async function generate(instruction = ""): Promise<boolean> {
+    if (!client || startingRef.current || !enabled || !canStart || generating) return false;
     const text = instruction.trim() ? instruction : "";
-    if (text.length > MAX_INSTRUCTION_LENGTH) return;
+    if (text.length > MAX_INSTRUCTION_LENGTH) return false;
     startingRef.current = true;
     setStarting(true);
     setGenerationError(null);
@@ -451,9 +473,9 @@ export function useEnhancedNote({
     let boundNote = noteId;
     try {
       // Hand edits reach the current version first, so they stay in Previous versions.
-      if (dirty && !(await persist())) return;
+      if (dirty && !(await persist())) return false;
       const snapshot = await prepareSource();
-      if (!snapshot || !alive.current) return;
+      if (!snapshot || !alive.current) return false;
       boundNote = snapshot.note.id;
       let started: { runId: string };
       if (text) {
@@ -471,8 +493,9 @@ export function useEnhancedNote({
       } else started = await client.start(boundNote, snapshot.etag);
       startKeys.current.delete(boundNote);
       if (alive.current) track(boundNote, started.runId, text);
+      return true;
     } catch (cause) {
-      if (!alive.current) return;
+      if (!alive.current) return false;
       const kind = classifyFailure(cause);
       let message = "Could not confirm that Enhance started. Try again.";
       if (cause instanceof NotesRequestError && cause.status === 429) {
@@ -485,10 +508,12 @@ export function useEnhancedNote({
       if (kind === "conflict" || kind === "creation-conflict" || kind === "missing")
         startKeys.current.delete(boundNote ?? "");
       // The start may have reached the server: reconnect to it rather than starting twice.
-      await recover();
-      if (!alive.current) return;
-      if (!runsRef.current.some((run) => run.noteId === boundNote))
-        setGenerationError({ noteId: boundNote, message, instruction: text });
+      // Its answer is used directly: the tracked run is not in the rendered list yet.
+      const reconnected = boundNote !== null && (await recover()).includes(boundNote);
+      if (!alive.current) return false;
+      if (reconnected || runsRef.current.some((run) => run.noteId === boundNote)) return true;
+      setGenerationError({ noteId: boundNote, message, instruction: text });
+      return false;
     } finally {
       startingRef.current = false;
       if (alive.current) setStarting(false);
@@ -522,14 +547,18 @@ export function useEnhancedNote({
     if (!client || noteId === null) return;
     setVersionError(false);
     if (version === current?.version) {
+      versionRequest.current += 1;
       setViewing(null);
       return;
     }
+    // Only the latest choice is shown; an earlier, slower response is dropped.
+    const request = ++versionRequest.current;
     try {
       const value = await client.readEnhancedVersion(noteId, version);
-      if (alive.current && noteIdRef.current === value.noteId) setViewing(value);
+      if (alive.current && request === versionRequest.current && noteIdRef.current === value.noteId)
+        setViewing(value);
     } catch {
-      if (alive.current) setVersionError(true);
+      if (alive.current && request === versionRequest.current) setVersionError(true);
     }
   }
 
@@ -566,7 +595,8 @@ export function useEnhancedNote({
     generating,
     starting,
     generationError: generationError?.noteId === noteId ? generationError : null,
-    canGenerate: Boolean(client) && enabled && canStart && !starting && !generating,
+    // Text the editor rejects cannot reach history, so it is fixed before a new version.
+    canGenerate: Boolean(client) && enabled && canStart && !starting && !generating && editorValid,
     /** The current version carries hand edits, saved or not yet saved. */
     edited: Boolean(current?.editedAt) || dirty,
     dirty,
@@ -590,6 +620,7 @@ export function useEnhancedNote({
     cancel,
     openVersion,
     showCurrent: () => {
+      versionRequest.current += 1;
       setViewing(null);
       setVersionError(false);
     },

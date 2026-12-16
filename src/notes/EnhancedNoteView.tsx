@@ -56,9 +56,10 @@ export function EnhancedNoteView({
   const tooLong = instruction.length > MAX_INSTRUCTION_LENGTH;
   const regenerate = () => {
     if (tooLong) return;
-    const text = instruction;
-    setInstruction("");
-    void model.generate(text);
+    // The typed instruction is kept until the run has started.
+    void model.generate(instruction).then((started) => {
+      if (started) setInstruction("");
+    });
   };
   const status = progress(model);
 
