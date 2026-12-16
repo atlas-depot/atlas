@@ -308,6 +308,12 @@ test("hand edits autosave with If-Match and a 412 keeps the text until the user 
   await page.waitForTimeout(1_000);
   expect(state.enhancedPuts).toHaveLength(2);
 
+  // Leaving the note with text that could not be saved asks first.
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  const leave = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await leave.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expectEditorContent(enhancedEditor(page), "My second wording");
+
   await enhancedRegion(page).getByRole("button", { name: "Load latest" }).click();
   await page.getByRole("button", { name: "Keep my text", exact: true }).click();
   await expectEditorContent(enhancedEditor(page), "My second wording");
