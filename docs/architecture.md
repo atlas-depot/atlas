@@ -1,6 +1,6 @@
 # Architecture
 
-Atlas has an authenticated React/TypeScript notes workspace and a Hono API connected to PostgreSQL and a private eve organizer. WorkOS browser sign-in uses a short-lived sealed `atlas_login_transaction` cookie during login and stores only the sealed HttpOnly session cookie after the callback: `__Host-atlas_session` on HTTPS, `atlas_session` on loopback HTTP. In the connected flow, a saved note keeps its AI-generated Enhanced versions beside the user's own text, and a request produces an editable AI draft saved as a separate note.
+Atlas has an authenticated React/TypeScript notes workspace and a Hono API connected to PostgreSQL and a private eve organizer. WorkOS browser sign-in uses a short-lived sealed `atlas_login_transaction` cookie during login and stores only the sealed HttpOnly session cookie after the callback: `__Host-atlas_session` on HTTPS, `atlas_session` on loopback HTTP. In the connected flow, a saved note keeps its AI-generated Enhanced versions beside the user's own text, and a request produces a temporary editable AI draft that becomes a separate note only when the user saves it.
 
 ## Accepted decisions
 
