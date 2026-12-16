@@ -106,10 +106,17 @@ export type ChatNoteEdit = {
 type FocusNote = { id: string; title: string; unsaved: boolean };
 
 /**
- * Unsent composer text. An Ask offered as a draft keeps the note it was asked from, edited or
- * not, until the text is cleared or sent.
+ * Unsent composer text. An Ask offered as a draft keeps the note it was asked from, and the
+ * blocks selected there, edited or not, until the text is cleared or sent.
  */
-type ComposerDraft = { text: string; askedFrom?: { noteId: string | undefined } };
+type ComposerDraft = {
+  text: string;
+  askedFrom?: { noteId: string | undefined; selection?: NoteSelection };
+};
+const draftOf = ({ text, focusNoteId, selection }: Ask): ComposerDraft => ({
+  text,
+  askedFrom: { noteId: focusNoteId, ...(selection ? { selection } : {}) },
+});
 
 export function ChatWorkspace({
   client,
@@ -981,7 +988,7 @@ export function ChatWorkspace({
 
   /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
   function offerAskAsDraft(ask: Ask) {
-    setComposer({ text: ask.text, askedFrom: { noteId: ask.focusNoteId } });
+    setComposer(draftOf(ask));
   }
 
   /** Clearing the text drops the note an offered Ask was asked from. */
@@ -997,11 +1004,12 @@ export function ChatWorkspace({
   }
 
   async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
-    // A failed Ask stays in the composer with its note, so a manual retry repeats it exactly.
-    const draft = input ? { text: input.text, askedFrom: { noteId: input.focusNoteId } } : composer;
+    // A failed Ask stays in the composer with its note and selection, so a manual retry repeats
+    // it exactly, under the same retry key.
+    const draft = input ? draftOf(input) : composer;
     const { text } = draft;
     const noteId = resolveFocus(draft)?.id;
-    const selection = noteId ? input?.selection : undefined;
+    const selection = noteId ? draft.askedFrom?.selection : undefined;
     const selectionKey = JSON.stringify(selection?.blockIds ?? null);
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;

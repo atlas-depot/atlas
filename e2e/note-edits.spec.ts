@@ -118,10 +118,17 @@ type Workspace = {
   reviews: NoteEditReview[];
   /** Bodies of the messages sent to the conversation. */
   sends: { text: string; focusNoteId?: string; selection?: { blockIds: string[] } }[];
+  /** The Idempotency-Key header of each of those sends. */
+  sendKeys: string[];
   etag: () => string;
 };
 
-async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = originalBlocks) {
+async function serveWorkspace(
+  page: Page,
+  kind: Kind,
+  blocks: NoteBlocks = originalBlocks,
+  { failFirstSend = false } = {},
+) {
   let note: Note = {
     id: noteId,
     title: "Launch",
@@ -131,7 +138,14 @@ async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = origi
   };
   let revision = 1;
   const etag = () => `"${noteId}:${revision}"`;
-  const workspace: Workspace = { saves: [], ifMatch: [], reviews: [], sends: [], etag };
+  const workspace: Workspace = {
+    saves: [],
+    ifMatch: [],
+    reviews: [],
+    sends: [],
+    sendKeys: [],
+    etag,
+  };
   await serveEmptyOrganizeWork(page);
   await page.route("**/api/auth/session", (route) =>
     route.fulfill({
@@ -194,6 +208,9 @@ async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = origi
           return route.fulfill({ json: { messages: history, nextCursor: null } });
         const payload = request.postDataJSON() as Workspace["sends"][number];
         workspace.sends.push(payload);
+        workspace.sendKeys.push(request.headers()["idempotency-key"]!);
+        if (failFirstSend && workspace.sends.length === 1)
+          return route.fulfill({ status: 503, json: { error: "unavailable" } });
         // The first exchange keeps the fixed IDs the tests use; later ones count up.
         const sequence = history.length + 1;
         const id = (prefix: string, at: number) =>
@@ -283,8 +300,13 @@ const keys = {
   reject: reviewKey("Backspace"),
 };
 
-async function openNote(page: Page, kind: Kind, blocks?: NoteBlocks) {
-  const workspace = await serveWorkspace(page, kind, blocks);
+async function openNote(
+  page: Page,
+  kind: Kind,
+  blocks?: NoteBlocks,
+  options?: Parameters<typeof serveWorkspace>[3],
+) {
+  const workspace = await serveWorkspace(page, kind, blocks, options);
   await page.goto("/");
   await expect(page.getByRole("textbox", { name: "Note content", exact: true })).toContainText(
     "Launch checklist",
@@ -1040,4 +1062,33 @@ test("a later proposal opens in the note after a review the user chose in chat e
   await expect(chatStatus(page)).toHaveCount(2);
   await expect(position(page)).toHaveText("Change 1 of 1");
   await expect(current(page).first()).toHaveAttribute("data-pending-change", "replace:owner");
+});
+
+test("a failed Ask keeps its selection and retry key when sent again from chat", async ({
+  page,
+}) => {
+  const { sends, sendKeys } = await openNote(page, "selection", undefined, {
+    failFirstSend: true,
+  });
+  await block(page, "owner").locator("p").click({ clickCount: 3 });
+  await page.getByRole("button", { name: "Ask Atlas to edit", exact: true }).click();
+  const request = page.getByRole("textbox", {
+    name: "Tell Atlas what to change in the selection",
+    exact: true,
+  });
+  await request.fill("Make this firmer");
+  await request.press("Enter");
+  await expect(page.getByText("Could not send your message.", { exact: false })).toBeVisible();
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await expect(composer).toHaveValue("Make this firmer");
+  await composer.press("Enter");
+  await expect(chatStatus(page)).toBeVisible();
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toEqual({
+    text: "Make this firmer",
+    policy: "queue",
+    focusNoteId: noteId,
+    selection: { blockIds: ["owner"] },
+  });
+  expect(sendKeys[1]).toBe(sendKeys[0]);
 });
