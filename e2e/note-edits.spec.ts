@@ -15,7 +15,6 @@ import { serveEmptyOrganizeWork } from "./notes-editor.ts";
 const noteId = "fa100001-1234-4000-8000-0000000000b1";
 const otherNoteId = "fa100001-1234-4000-8000-0000000000b2";
 const conversationId = "ca100001-1234-4000-8000-0000000000b1";
-const answerId = "ca200001-1234-4000-8000-0000000000b2";
 const created = "2026-10-28T09:00:00.000Z";
 const props = { backgroundColor: "default", textColor: "default", textAlignment: "left" } as const;
 const wordyText =
@@ -95,7 +94,8 @@ const proposals = {
   table: [{ op: "append", markdown: "| Task | Owner |\n| --- | --- |\n| Copy | Marketing |" }],
   selection: [{ op: "replace", blockId: "owner", markdown: "Marketing signs off the final copy." }],
 } satisfies Record<string, NoteEditOperation[]>;
-type Kind = keyof typeof proposals | "stale" | "other-note";
+/** "repeat" answers every message with the selection proposal, not only the first one. */
+type Kind = keyof typeof proposals | "stale" | "other-note" | "repeat";
 
 type SavedBlock = {
   id: string;
@@ -194,22 +194,26 @@ async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = origi
           return route.fulfill({ json: { messages: history, nextCursor: null } });
         const payload = request.postDataJSON() as Workspace["sends"][number];
         workspace.sends.push(payload);
+        // The first exchange keeps the fixed IDs the tests use; later ones count up.
+        const sequence = history.length + 1;
+        const id = (prefix: string, at: number) =>
+          at <= 2 ? `${prefix}-0000000000b${at}` : `${prefix}-${at.toString(16).padStart(12, "0")}`;
         const question: ConversationMessage = {
-          id: "ca200001-1234-4000-8000-0000000000b1",
-          sequence: 1,
+          id: id("ca200001-1234-4000-8000", sequence),
+          sequence,
           role: "user",
           text: payload.text,
           deliveryPolicy: "queue",
           createdAt: created,
         };
-        // One proposal per test: a later message is an ordinary question.
-        if (history.length === 0)
+        // One proposal per test unless it repeats: a later message is an ordinary question.
+        if (history.length === 0 || kind === "repeat")
           history.push(question, {
-            id: answerId,
-            sequence: 2,
+            id: id("ca200001-1234-4000-8000", sequence + 1),
+            sequence: sequence + 1,
             role: "assistant",
             text: "I suggest a few changes.",
-            turnId: "ca300001-1234-4000-8000-0000000000b1",
+            turnId: id("ca300001-1234-4000-8000", sequence),
             status: "completed",
             reason: null,
             inputIds: [question.id],
@@ -220,7 +224,11 @@ async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = origi
               // A stale proposal was written against the revision before the one that is open.
               baseVersion: kind === "stale" ? `"${noteId}:${revision - 1}"` : etag(),
               operations:
-                kind === "stale" || kind === "other-note" ? proposals.fresh : proposals[kind],
+                kind === "stale" || kind === "other-note"
+                  ? proposals.fresh
+                  : kind === "repeat"
+                    ? proposals.selection
+                    : proposals[kind],
               state: "pending",
               accepted: 0,
               rejected: 0,
@@ -228,10 +236,13 @@ async function serveWorkspace(page: Page, kind: Kind, blocks: NoteBlocks = origi
           });
         return route.fulfill({ status: 202, json: { ...read(), message: question } });
       }
-      if (path === `/api/conversations/${conversationId}/messages/${answerId}/note-edit`) {
+      const reviewed = new RegExp(
+        `^/api/conversations/${conversationId}/messages/([0-9a-f-]+)/note-edit$`,
+      ).exec(path);
+      if (reviewed) {
         const review = noteEditReviewSchema.parse(request.postDataJSON());
         workspace.reviews.push(review);
-        const answer = history[1];
+        const answer = history.find((message) => message.id === reviewed[1]);
         if (answer?.role !== "assistant" || !answer.noteEdit) throw new Error("No proposal.");
         const { status, accepted, rejected } = review;
         answer.noteEdit = { ...answer.noteEdit, state: status, accepted, rejected };
@@ -1013,3 +1024,20 @@ for (const viewport of viewports)
     // The next question is about the whole note again.
     await expect(page.getByRole("textbox", { name: "Ask anything", exact: true })).toBeVisible();
   });
+
+test("a later proposal opens in the note after a review the user chose in chat ends", async ({
+  page,
+}) => {
+  const { reviews } = await openWithProposal(page, "repeat");
+  await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
+  await action(page, "Reject change").click();
+  await expect(review(page)).toHaveCount(0);
+  await expect.poll(() => reviews).toEqual([{ status: "dismissed", accepted: 0, rejected: 1 }]);
+
+  const bar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await bar.fill("Make it firmer again");
+  await bar.press("Enter");
+  await expect(chatStatus(page)).toHaveCount(2);
+  await expect(position(page)).toHaveText("Change 1 of 1");
+  await expect(current(page).first()).toHaveAttribute("data-pending-change", "replace:owner");
+});

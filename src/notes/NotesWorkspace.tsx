@@ -268,7 +268,11 @@ export function NotesWorkspace({
   // Proposals of the open conversation, the one under review in the note, and what the user
   // did with reviewed ones in this session.
   const [chatNoteEdits, setChatNoteEdits] = useState<ChatNoteEdit[]>([]);
-  const [requestedReview, setRequestedReview] = useState<string | null>(null);
+  /** The proposal the user chose in chat, and the newest one for its note at that moment. */
+  const [requestedReview, setRequestedReview] = useState<{
+    messageId: string;
+    newest: string | undefined;
+  } | null>(null);
   const [review, setReview] = useState<
     (ChatNoteEdit & { editor: number; request: NoteEditReviewRequest }) | null
   >(null);
@@ -372,16 +376,22 @@ export function NotesWorkspace({
     () => !editorValid || hasUnsavedChanges(draft, saved?.note ?? null),
     [draft, saved, editorValid],
   );
-  // The proposal to review in the open note: the one the user asked for in chat, else the
-  // newest for this note. Only a pending one enters the note; any other state stays in chat.
+  // The proposal to review in the open note: the one the user asked for in chat while it is
+  // pending and no newer proposal arrived, else the newest for this note. Only a pending one
+  // enters the note; any other state stays in chat.
   const reviewCandidate = useMemo(() => {
     const openId = saved?.note.id.toLowerCase();
     if (!openId) return null;
     const forNote = chatNoteEdits.filter((edit) => edit.proposal.noteId.toLowerCase() === openId);
-    const chosen = forNote.find((edit) => edit.messageId === requestedReview) ?? forNote.at(-1);
-    return chosen && (noteEditReviews[chosen.messageId] ?? chosen.proposal).state === "pending"
-      ? chosen
-      : null;
+    const pending = (edit?: ChatNoteEdit): edit is ChatNoteEdit =>
+      edit !== undefined && (noteEditReviews[edit.messageId] ?? edit.proposal).state === "pending";
+    const newest = forNote.at(-1);
+    const requested =
+      requestedReview && requestedReview.newest === newest?.messageId
+        ? forNote.find((edit) => edit.messageId === requestedReview.messageId)
+        : undefined;
+    const chosen = pending(requested) ? requested : newest;
+    return pending(chosen) ? chosen : null;
   }, [chatNoteEdits, noteEditReviews, requestedReview, saved?.note.id]);
   if (
     reviewCandidate &&
@@ -1049,7 +1059,12 @@ export function NotesWorkspace({
 
   /** From chat: show a pending proposal in its note, opening the note when needed. */
   function reviewNoteEditInNote(edit: ChatNoteEdit) {
-    setRequestedReview(edit.messageId);
+    const noteId = edit.proposal.noteId.toLowerCase();
+    setRequestedReview({
+      messageId: edit.messageId,
+      newest: chatNoteEdits.findLast((other) => other.proposal.noteId.toLowerCase() === noteId)
+        ?.messageId,
+    });
     // The review bar lives beside the note, which a touch layout or fullscreen chat covers.
     if (!desktop) setChatOpen(false);
     else setChatPresentation("sidebar");
