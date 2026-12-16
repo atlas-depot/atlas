@@ -21,6 +21,7 @@ export async function followPreviewStream(
   url: string,
   { signal, onPreview }: { signal: AbortSignal; onPreview: (preview: StreamPreview) => void },
 ): Promise<ConversationStreamEndReason> {
+  if (signal.aborted) return "closed";
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal.addEventListener("abort", abort, { once: true });
@@ -67,17 +68,22 @@ export async function followPreviewStream(
       const next = conversationStreamPreviewSchema.safeParse(value);
       if (!next.success) return "closed";
       const { turnId, offset, text } = next.data;
-      if (offset === 0) preview = { turnId, text };
+      let joined: string;
+      if (offset === 0) joined = text;
       else if (turnId === preview.turnId && offset === preview.text.length)
-        preview = { turnId, text: preview.text + text };
+        joined = preview.text + text;
       // A gap means an event was lost: reconnecting restarts from a full preview.
       else return "closed";
-      return preview.text.length > MAX_PREVIEW ? "closed" : undefined;
+      // Text past the cap is never shown.
+      if (joined.length > MAX_PREVIEW) return "closed";
+      preview = { turnId, text: joined };
+      return undefined;
     };
     try {
       for (;;) {
         const chunk = await reader.read();
-        if (chunk.done) return "closed";
+        // A read can resolve after the caller stopped; its text must not reach the caller.
+        if (chunk.done || controller.signal.aborted) return "closed";
         watch();
         buffer += chunk.value;
         const lines = buffer.split("\n");
