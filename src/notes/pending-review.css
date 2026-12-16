@@ -1,0 +1,91 @@
+/*
+ * The review bar for chat-proposed note changes. It is docked over the bottom of the
+ * note column, so it overlays the note and never takes its space.
+ */
+.atlas-review {
+  z-index: 5;
+  grid-area: 1 / 2;
+  align-self: end;
+  justify-self: center;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  width: max-content;
+  max-width: min(52rem, calc(100% - 1.5rem));
+  /* As the chat composer does: clear of the home indicator when the page reaches under it. */
+  margin-block-end: max(1rem, env(safe-area-inset-bottom));
+  padding-inline: var(--card-spacing);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+
+.atlas-review-status {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.atlas-review-position {
+  margin: 0;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-review-detail {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.1rem;
+}
+
+.atlas-review-actions {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* A quieter frame, not quieter text: the hint keeps the contrast of the label beside it. */
+.atlas-review-key {
+  flex: none;
+  padding: 0 0.25rem;
+  border: 1px solid color-mix(in oklab, currentColor 35%, transparent);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  line-height: 1rem;
+}
+
+.atlas-review-step-key {
+  color: var(--muted-foreground);
+}
+
+/*
+ * The note can scroll its last lines clear of the bar; this adds space only after the end. The
+ * bar measures itself into --atlas-review-inset.
+ */
+.notes-body:has(> .atlas-review) > .workspace-content {
+  padding-block-end: var(--atlas-review-inset, 7rem);
+}
+
+.atlas-notes-shell[data-chat-view="fullscreen"] .atlas-review {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .atlas-review {
+    grid-area: 2 / 1;
+  }
+}
+
+@media (max-width: 639px), (pointer: coarse) {
+  .atlas-review-key {
+    display: none;
+  }
+
+  .atlas-review-actions > button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

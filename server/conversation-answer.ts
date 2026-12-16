@@ -11,15 +11,37 @@ import {
   researchToolResultSchema,
   type AnswerEvidenceSource,
 } from "../shared/evidence.ts";
-import { notePassageSourceSchema } from "../shared/passages.ts";
+import {
+  NOTE_EDIT_LIMITS,
+  noteEditOperationsSchema,
+  noteEditSummarySchema,
+  type NoteEditOperation,
+} from "../shared/note-edits.ts";
+import { noteIdSchema } from "../shared/notes.ts";
+import { notePassageSourceSchema, notePassageVersionSchema } from "../shared/passages.ts";
 
 /** Evidence the server itself returned to the model during one attempt. */
 export type AnswerEvidence = { id: string; text: string; source: AnswerEvidenceSource };
 
+/** The open note as the model last read it in one attempt: the only blocks an edit may name. */
+export type OpenNoteRead = { noteId: string; version: string; blockIds: string[] };
+
+/**
+ * The note a turn may propose changes to, from Atlas storage: the note open when the newest
+ * input was sent, and the blocks the user selected there, if any. Never model-supplied.
+ */
+export type NoteEditFocus = { noteId: string; blockIds: readonly string[] | null };
+
 /** What one bounded read of the runtime shows. `result` is still unvalidated model output. */
 export type AnswerObservation =
   | { status: "running"; text: string }
-  | { status: "result"; result: unknown; evidence: AnswerEvidence[]; researchUnavailable?: true }
+  | {
+      status: "result";
+      result: unknown;
+      evidence: AnswerEvidence[];
+      researchUnavailable?: true;
+      openNote?: OpenNoteRead;
+    }
   | { status: "cancelled"; text: string }
   /**
    * `noReply` marks a turn whose model wrote text and stopped without its structured reply.
@@ -80,11 +102,13 @@ export const answerResultSchema = z
     missingEvidence: conversationTextSchema,
     // Checked apart from the answer: a bad title is dropped, never a reason to reject the answer.
     title: z.unknown().optional(),
+    // Checked against the turn's focus note in resolveAnswer. A bad proposal rejects the answer.
+    noteEdit: z.unknown().optional(),
   })
-  .refine(({ status, claims, missingEvidence }) =>
+  .refine(({ status, claims, missingEvidence, noteEdit }) =>
     status === "completed"
-      ? claims.length > 0
-      : claims.length === 0 && missingEvidence.trim().length > 0,
+      ? claims.length > 0 || noteEdit !== undefined
+      : claims.length === 0 && missingEvidence.trim().length > 0 && noteEdit === undefined,
   )
   .refine(
     ({ claims }) => claims.reduce((count, claim) => count + claim.citations.length, 0) <= 100,
@@ -96,6 +120,7 @@ export function isGeneralKnowledgeOnly(result: unknown): boolean {
   return (
     parsed.success &&
     parsed.data.status === "completed" &&
+    parsed.data.noteEdit === undefined &&
     !parsed.data.missingEvidence.trim() &&
     parsed.data.claims.every((claim) => claim.basis === "general-knowledge")
   );
@@ -163,7 +188,52 @@ export const answerOutputSchema = {
     status: {
       type: "string",
       enum: ["no-support", "completed"],
-      description: "After writing the claims array, use no-support if empty, otherwise completed.",
+      description:
+        "After writing the claims array, use completed when it has claims or noteEdit proposes a change, otherwise no-support.",
+    },
+    noteEdit: {
+      type: "object",
+      additionalProperties: false,
+      required: ["summary", "operations"],
+      description:
+        "Only when the user's current message asks to change the open note and read_open_note returned its blocks. Omit it otherwise. Atlas shows the operations in the note for the user to accept or reject one by one; nothing is saved by this reply.",
+      properties: {
+        summary: {
+          type: "string",
+          minLength: 1,
+          maxLength: NOTE_EDIT_LIMITS.summary,
+          description: "One or two plain sentences telling the user what the changes do.",
+        },
+        operations: {
+          type: "array",
+          minItems: 1,
+          maxItems: NOTE_EDIT_LIMITS.operations,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["op"],
+            properties: {
+              op: {
+                type: "string",
+                enum: ["replace", "insertAfter", "insertAtStart", "append", "delete"],
+                description:
+                  "replace and delete act on blockId. insertAfter adds new blocks after blockId. insertAtStart and append add new blocks at the start or end of the note and take no blockId.",
+              },
+              blockId: {
+                type: "string",
+                maxLength: 128,
+                description: "A source.blockId returned by read_open_note in this turn.",
+              },
+              markdown: {
+                type: "string",
+                maxLength: NOTE_EDIT_LIMITS.markdown,
+                description:
+                  "The new text as Markdown (GFM tables, lists and headings are supported). Omit it for delete.",
+              },
+            },
+          },
+        },
+      },
     },
     title: {
       type: "string",
@@ -240,16 +310,147 @@ export function readResearchEvidence(
   return { status: "completed", evidence };
 }
 
+const openNoteOutputSchema = z.object({
+  note: z.object({ noteId: noteIdSchema, version: notePassageVersionSchema }),
+  passages: z
+    .array(z.object({ id: z.string(), text: z.string().min(1), source: notePassageSourceSchema }))
+    .max(1_000),
+});
+
+/**
+ * Reads one recorded read_open_note result. Every passage must belong to the note and version
+ * the result names, so a block ID is never accepted for a note or revision it was not read from.
+ */
+export function readOpenNoteEvidence(
+  output: unknown,
+): { read: OpenNoteRead; evidence: AnswerEvidence[] } | undefined {
+  const parsed = openNoteOutputSchema.safeParse(output);
+  if (!parsed.success) return undefined;
+  const { note, passages } = parsed.data;
+  const noteId = note.noteId.toLowerCase();
+  const blockIds = new Set<string>();
+  const evidence: AnswerEvidence[] = [];
+  for (const { text, source } of passages) {
+    if (source.noteId.toLowerCase() !== noteId || source.version !== note.version) return undefined;
+    if (source.kind === "block") blockIds.add(source.blockId);
+    evidence.push({ id: evidenceId(source), text, source });
+  }
+  return { read: { noteId, version: note.version, blockIds: [...blockIds] }, evidence };
+}
+
+// The model's vocabulary is flat because conditional JSON Schema is not portable across
+// providers. It is narrowed to the stored operation type here.
+const draftOperationSchema = z.strictObject({
+  op: z.enum(["replace", "insertAfter", "insertAtStart", "append", "delete"]),
+  blockId: z.string().nullish(),
+  markdown: z.string().nullish(),
+});
+const noteEditDraftInputSchema = z.strictObject({
+  summary: noteEditSummarySchema,
+  operations: z.array(draftOperationSchema).min(1).max(NOTE_EDIT_LIMITS.operations),
+});
+
+/** Edit distance between two block IDs, stopping early once it exceeds the limit. */
+function editDistance(left: string, right: string, limit: number): number {
+  if (Math.abs(left.length - right.length) > limit) return limit + 1;
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row++) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column++)
+      current[column] = Math.min(
+        previous[column]! + 1,
+        current[column - 1]! + 1,
+        previous[column - 1]! + Number(left[row - 1] !== right[column - 1]),
+      );
+    if (Math.min(...current) > limit) return limit + 1;
+    previous = current;
+  }
+  return previous[right.length]!;
+}
+
+/** Shorter IDs are too close to each other for a near match to identify one block. */
+const MISTYPED_ID_MIN_LENGTH = 16;
+const MISTYPED_ID_EDITS = 2;
+
+/**
+ * Models copy long generated block IDs imperfectly: a live run dropped one character of a UUID
+ * and the whole answer failed. A target that is not a read block but is within two edits of
+ * exactly one read block is that block. Anything further, shorter or ambiguous is not repaired,
+ * and the result still has to be a block this turn read and the selection allows.
+ */
+function readBlockId(blockId: string, read: readonly string[]): string {
+  if (read.includes(blockId)) return blockId;
+  const near = read.filter(
+    (id) =>
+      id.length >= MISTYPED_ID_MIN_LENGTH &&
+      editDistance(id, blockId, MISTYPED_ID_EDITS) <= MISTYPED_ID_EDITS,
+  );
+  return near.length === 1 ? near[0]! : blockId;
+}
+
+export type ResolvedNoteEdit = {
+  noteId: string;
+  baseVersion: string;
+  operations: NoteEditOperation[];
+};
+
+/**
+ * Checks a proposed edit against what Atlas itself knows: the turn's focus note, the blocks the
+ * model was actually given for it, and the user's selection. The note and its version come
+ * from those records, never from the reply. It does not judge whether the edit is a good one.
+ */
+export function resolveNoteEdit(
+  value: unknown,
+  openNote: OpenNoteRead | undefined,
+  focus: NoteEditFocus | null,
+): { summary: string; edit: ResolvedNoteEdit } | undefined {
+  const draft = noteEditDraftInputSchema.safeParse(value);
+  if (!draft.success || !focus || !openNote) return undefined;
+  if (openNote.noteId !== focus.noteId.toLowerCase()) return undefined;
+  const narrowed: unknown[] = [];
+  for (const { op, blockId: named, markdown } of draft.data.operations) {
+    const blockId = typeof named === "string" ? readBlockId(named, openNote.blockIds) : named;
+    // A field the operation does not use is a contradiction, not something to guess around.
+    const positioned = op === "replace" || op === "insertAfter" || op === "delete";
+    if (positioned !== (typeof blockId === "string")) return undefined;
+    if ((op === "delete") !== (markdown == null || markdown === "")) return undefined;
+    if (op === "delete") narrowed.push({ op, blockId });
+    else if (op === "append") narrowed.push({ op, markdown });
+    else if (op === "insertAtStart") narrowed.push({ op: "insertAfter", blockId: null, markdown });
+    else narrowed.push({ op, blockId, markdown });
+  }
+  const operations = noteEditOperationsSchema.safeParse(narrowed);
+  if (!operations.success) return undefined;
+  const read = new Set(openNote.blockIds);
+  const selected = focus.blockIds === null ? null : new Set(focus.blockIds);
+  for (const operation of operations.data) {
+    const target = operation.op === "append" ? null : operation.blockId;
+    // With a selection, the change stays inside it: no text at the start or end of the note.
+    if (target === null ? selected !== null : !read.has(target) || selected?.has(target) === false)
+      return undefined;
+  }
+  return {
+    summary: draft.data.summary,
+    edit: { noteId: openNote.noteId, baseVersion: openNote.version, operations: operations.data },
+  };
+}
+
 export type ResolvedAnswer =
   | {
       status: "completed";
       text: string;
       citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[];
-      claimCitations: ClaimCitations;
+      /** Absent only when the answer is a proposed edit with no factual claim. */
+      claimCitations?: ClaimCitations;
+      noteEdit?: ResolvedNoteEdit;
       title?: string;
     }
   | { status: "no-support"; text: string; citations: []; title?: string };
-export type AnswerRejection = "malformed_result" | "unknown_source" | "excerpt_mismatch";
+export type AnswerRejection =
+  | "malformed_result"
+  | "unknown_source"
+  | "excerpt_mismatch"
+  | "invalid_note_edit";
 
 /**
  * Checks identity and provenance only: every citation must name a passage this attempt
@@ -259,6 +460,7 @@ export function resolveAnswer(
   result: unknown,
   evidence: readonly AnswerEvidence[],
   researchUnavailable = false,
+  noteEdit: { openNote?: OpenNoteRead; focus: NoteEditFocus | null } = { focus: null },
 ): { ok: true; answer: ResolvedAnswer } | { ok: false; reason: AnswerRejection } {
   const parsed = answerResultSchema.safeParse(result);
   if (!parsed.success) return { ok: false, reason: "malformed_result" };
@@ -295,13 +497,31 @@ export function resolveAnswer(
   }
   if (missingEvidence.trim()) text = text ? `${text}\n\n${missingEvidence}` : missingEvidence;
   if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";
+  let edit: ResolvedNoteEdit | undefined;
+  if (parsed.data.noteEdit !== undefined) {
+    // A proposal for another note, an unread block or outside the selection fails the attempt.
+    const resolved = resolveNoteEdit(parsed.data.noteEdit, noteEdit.openNote, noteEdit.focus);
+    if (!resolved) return { ok: false, reason: "invalid_note_edit" };
+    edit = resolved.edit;
+    text = text ? `${text}\n\n${resolved.summary}` : resolved.summary;
+  }
   if (!conversationTextSchema.safeParse(text).success)
     return { ok: false, reason: "malformed_result" };
   const title = normalizeConversationTitle(parsed.data.title);
   const named = title === undefined ? {} : { title };
   return status === "no-support"
     ? { ok: true, answer: { status, text, citations: [], ...named } }
-    : { ok: true, answer: { status, text, citations, claimCitations, ...named } };
+    : {
+        ok: true,
+        answer: {
+          status,
+          text,
+          citations,
+          ...(claimCitations.length > 0 && { claimCitations }),
+          ...(edit && { noteEdit: edit }),
+          ...named,
+        },
+      };
 }
 
 /**

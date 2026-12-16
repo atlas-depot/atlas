@@ -202,6 +202,28 @@
   overflow-wrap: anywhere;
 }
 
+/* What became of changes an answer proposed for a note. */
+.chat-note-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  margin-block-start: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  color: var(--chat-ink);
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-note-edit p {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+
 .chat-running-banner {
   display: flex;
   align-items: center;

@@ -201,6 +201,10 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         verified();
         return conversationClient.send(...args);
       },
+      reviewNoteEdit: async (...args) => {
+        verified();
+        return conversationClient.reviewNoteEdit(...args);
+      },
       regenerate: async (...args) => {
         verified();
         return conversationClient.regenerate(...args);

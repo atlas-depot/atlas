@@ -821,3 +821,17 @@
 .atlas-nav-footer {
   margin-block-start: auto;
 }
+
+.note-ask-scope {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  line-height: 1.5rem;
+  white-space: nowrap;
+}

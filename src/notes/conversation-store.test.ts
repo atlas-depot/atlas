@@ -322,6 +322,47 @@ describe("conversation client and presentation helpers", () => {
     });
     expect(general).toMatchObject({ badge: "Answer", isComplete: true, warning: null });
 
+    // A reply that only proposes note changes claims nothing, so it is not a supported answer.
+    const noteEdit = {
+      noteId,
+      baseVersion: `"${noteId}:1"`,
+      operations: [{ op: "append" as const, markdown: "Done." }],
+      state: "pending" as const,
+      accepted: 0,
+      rejected: 0,
+    };
+    expect(
+      describeAssistantMessageState({
+        id: messageId,
+        sequence: 2,
+        text: "I suggest a closing line.",
+        createdAt: "2026-11-10T12:02:00.000Z",
+        role: "assistant",
+        turnId,
+        status: "completed",
+        reason: null,
+        inputIds: [operationKey],
+        citations: [],
+        noteEdit,
+      }).badge,
+    ).toBe("Suggested changes");
+    expect(
+      describeAssistantMessageState({
+        id: messageId,
+        sequence: 2,
+        text: "Canberra. I suggest a closing line.",
+        createdAt: "2026-11-10T12:02:00.000Z",
+        role: "assistant",
+        turnId,
+        status: "completed",
+        reason: null,
+        inputIds: [operationKey],
+        citations: [],
+        claimCitations: [{ start: 0, end: 9, citationIndexes: [], basis: "general-knowledge" }],
+        noteEdit,
+      }).badge,
+    ).toBe("Answer");
+
     const noSupport = describeAssistantMessageState({
       id: messageId,
       sequence: 3,

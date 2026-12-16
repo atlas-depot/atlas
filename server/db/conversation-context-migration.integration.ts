@@ -54,6 +54,7 @@ const database = setupIndexTestDatabase(async ({ db }) => {
     "0015_note-search-vector",
     "0016_note-enhancements",
     "0017_conversation-focus-note",
+    "0020_conversation-note-edits",
   ])
     await db.execute(
       sql.raw(await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), "utf8")),

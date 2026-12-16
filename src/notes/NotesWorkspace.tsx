@@ -46,7 +46,14 @@ import { SignInLink } from "@/auth/SignInLink";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 import { markNoteSelection } from "./note-text-drag";
-import { ChatWorkspace } from "./ChatWorkspace";
+import { ChatWorkspace, type ChatNoteEdit } from "./ChatWorkspace";
+import type { NoteEditReviewRequest, PendingNoteEdits } from "./BlockNoteEditor";
+import { PendingReviewBar } from "./PendingReviewBar";
+import {
+  NOTE_EDIT_LIMITS,
+  type NoteEditProposal,
+  type NoteEditReview,
+} from "../../shared/note-edits";
 import type { ConversationClient } from "./conversation-store";
 import { NoteSearchWorkspace } from "./NoteSearchWorkspace";
 import type { NoteSearchClient } from "./note-search-store";
@@ -102,6 +109,12 @@ type ReadFailure = {
 };
 type CopyLinkNotice = { noteId: string; message: string };
 type SaveState = "idle" | "saving" | RequestFailure;
+/** A question or change request sent from the note's Ask bar. */
+type NoteAsk = {
+  text: string;
+  focusNoteId: string | undefined;
+  selection?: { blockIds: string[] };
+};
 const BlockNoteEditor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
 );
@@ -251,7 +264,33 @@ export function NotesWorkspace({
     setWasDesktop(desktop);
     if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
   }
-  const [asks, setAsks] = useState<{ text: string; focusNoteId: string | undefined }[]>([]);
+  const [asks, setAsks] = useState<NoteAsk[]>([]);
+  /** Text of the note's Ask bar, kept here so a question that could not be sent stays in it. */
+  const [askText, setAskText] = useState("");
+  /**
+   * A question from the note waiting for the note to save, because Atlas reads the saved note.
+   * `submitted` is the text of the latest save it waits for, once one has started.
+   */
+  const [waitingAsk, setWaitingAsk] = useState<{ ask: NoteAsk; submitted: Draft | null } | null>(
+    null,
+  );
+  /** Blocks the next Ask is limited to, chosen with "Ask Atlas to edit" in this editor. */
+  const [askSelection, setAskSelection] = useState<{ editor: number; blockIds: string[] } | null>(
+    null,
+  );
+  // Proposals of the open conversation, the one under review in the note, and what the user
+  // did with reviewed ones in this session.
+  const [chatNoteEdits, setChatNoteEdits] = useState<ChatNoteEdit[]>([]);
+  /** The proposal the user chose in chat, and the newest one for its note at that moment. */
+  const [requestedReview, setRequestedReview] = useState<{
+    messageId: string;
+    newest: string | undefined;
+  } | null>(null);
+  const [review, setReview] = useState<
+    (ChatNoteEdit & { editor: number; request: NoteEditReviewRequest }) | null
+  >(null);
+  const [pendingNoteEdits, setPendingNoteEdits] = useState<PendingNoteEdits | null>(null);
+  const [noteEditReviews, setNoteEditReviews] = useState<Record<string, NoteEditProposal>>({});
   const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const [navExpanded, setNavExpanded] = useState<boolean | null>(null);
   const navCollapsed = !(navExpanded ?? desktop);
@@ -350,6 +389,43 @@ export function NotesWorkspace({
     () => !editorValid || hasUnsavedChanges(draft, saved?.note ?? null),
     [draft, saved, editorValid],
   );
+  // The proposal to review in the open note: the one the user asked for in chat while it is
+  // pending and no newer proposal arrived, else the newest for this note. Only a pending one
+  // enters the note; any other state stays in chat.
+  const reviewCandidate = useMemo(() => {
+    const openId = saved?.note.id.toLowerCase();
+    if (!openId) return null;
+    const forNote = chatNoteEdits.filter((edit) => edit.proposal.noteId.toLowerCase() === openId);
+    const pending = (edit?: ChatNoteEdit): edit is ChatNoteEdit =>
+      edit !== undefined && (noteEditReviews[edit.messageId] ?? edit.proposal).state === "pending";
+    const newest = forNote.at(-1);
+    const requested =
+      requestedReview && requestedReview.newest === newest?.messageId
+        ? forNote.find((edit) => edit.messageId === requestedReview.messageId)
+        : undefined;
+    const chosen = pending(requested) ? requested : newest;
+    return pending(chosen) ? chosen : null;
+  }, [chatNoteEdits, noteEditReviews, requestedReview, saved?.note.id]);
+  if (
+    reviewCandidate &&
+    saved &&
+    (review?.messageId !== reviewCandidate.messageId || review.editor !== editorKey)
+  ) {
+    const { messageId, proposal } = reviewCandidate;
+    setReview({
+      ...reviewCandidate,
+      editor: editorKey,
+      request: {
+        key: messageId,
+        noteId: proposal.noteId,
+        operations: proposal.operations,
+        // Decided once, here. A note with unsaved edits or a newer saved revision is not the
+        // text Atlas read, so the proposal is shown as out of date and cannot be accepted.
+        moved: dirty || saved.etag !== proposal.baseVersion,
+      },
+    });
+  }
+  const reviewing = (pendingNoteEdits?.changes.length ?? 0) > 0;
   const valid = useMemo(() => {
     if (!editorValid || draft === null) return false;
     // A block document enters the draft only after blockNoteDocumentSchema accepted it: the
@@ -968,6 +1044,145 @@ export function NotesWorkspace({
     deleteOpen,
     save,
   ]);
+
+  const scopedBlocks = askSelection?.editor === editorKey ? askSelection.blockIds : null;
+  function askAtlasToEdit(blockIds: string[]) {
+    if (blockIds.length === 0) return;
+    setAskSelection({
+      editor: editorKey,
+      blockIds: blockIds.slice(0, NOTE_EDIT_LIMITS.selectionBlocks),
+    });
+    requestAnimationFrame(() => askInputRef.current?.focus());
+  }
+
+  /**
+   * Sends a question or a change request from the note. Atlas reads the saved note, so a note
+   * with unsaved edits is saved first and the question waits until the text it was asked about
+   * is saved: a proposal written against older text would arrive out of date, or miss a block
+   * the user just added. A note without unsaved edits sends at once.
+   */
+  function askFromNote(text: string) {
+    const selection = scopedBlocks ? { blockIds: scopedBlocks } : undefined;
+    const ask = {
+      text,
+      focusNoteId: saved?.note.id,
+      ...(saved && selection ? { selection } : {}),
+    };
+    // Queued at once, even while it waits: chat ties it to the conversation open now, and never
+    // sends it into another one the user opens while the note saves.
+    setAsks((queued) => [...queued, ask]);
+    if (saved && dirty)
+      setWaitingAsk({ ask, submitted: saveState === "saving" ? savingSnapshot : null });
+    else releaseAsk();
+  }
+
+  /** The Ask goes out: the bar is cleared and chat opens. */
+  function releaseAsk() {
+    setAskText("");
+    setAskSelection(null);
+    openChat();
+  }
+
+  /** A waiting Ask that will not be sent leaves the queue; its text stays in the Ask bar. */
+  function withdrawAsk(ask: NoteAsk) {
+    setWaitingAsk((current) => (current?.ask === ask ? null : current));
+    setAsks((queued) => queued.filter((queuedAsk) => queuedAsk !== ask));
+  }
+
+  /**
+   * Moves a waiting question on once nothing else is in flight: it waits for a save already
+   * running, saves edits typed since, and is sent when the note has no unsaved edits. When the
+   * save fails or cannot run, nothing is sent: the question and its selection stay in the Ask
+   * bar, and the save status says what went wrong.
+   */
+  const advanceWaitingAsk = useEffectEvent(() => {
+    if (!waitingAsk || !draft || busy || busyRef.current || pending || deleteOpen) return;
+    const { ask, submitted } = waitingAsk;
+    if (!dirty && saved?.note.id === ask.focusNoteId) {
+      setWaitingAsk(null);
+      releaseAsk();
+      return;
+    }
+    if (
+      saved?.note.id !== ask.focusNoteId ||
+      (submitted && (saveState !== "idle" || sameContent(draft, submitted)))
+    ) {
+      // The note it was asked about is no longer open, or the save it waited for failed. A save
+      // that went through yet left this same text unsaved is not repeated in a loop either.
+      withdrawAsk(ask);
+      return;
+    }
+    setWaitingAsk({ ask, submitted: draft });
+    void save().then((result) => {
+      // A save that cannot run changes no state this waits on, so it gives the question back here.
+      if (!result && mounted.current) withdrawAsk(ask);
+    });
+  });
+  useEffect(() => {
+    if (!waitingAsk) return;
+    const frame = requestAnimationFrame(() => advanceWaitingAsk());
+    return () => cancelAnimationFrame(frame);
+  }, [waitingAsk, busy, dirty, saveState, saved, pending, deleteOpen]);
+
+  /** From chat: show a pending proposal in its note, opening the note when needed. */
+  function reviewNoteEditInNote(edit: ChatNoteEdit) {
+    const noteId = edit.proposal.noteId.toLowerCase();
+    setRequestedReview({
+      messageId: edit.messageId,
+      newest: chatNoteEdits.findLast((other) => other.proposal.noteId.toLowerCase() === noteId)
+        ?.messageId,
+    });
+    // A review changes the user's own text: show it in "My notes".
+    setNoteMode("plain");
+    // The review bar lives beside the note, which a touch layout or fullscreen chat covers.
+    if (!desktop) setChatOpen(false);
+    else setChatPresentation("sidebar");
+    if (edit.proposal.noteId.toLowerCase() !== saved?.note.id.toLowerCase())
+      requestOpenLinkedNote(edit.proposal.noteId);
+    else requestAnimationFrame(() => pendingNoteEdits?.focusEditor());
+  }
+
+  // Tell chat what became of the proposal under review. This is bookkeeping for the chat
+  // record: the note itself is written only by the save path, under the note's If-Match.
+  const reviewReports = useRef<{ sent: Record<string, string>; queue: Promise<unknown> }>({
+    sent: {},
+    queue: Promise.resolve(),
+  });
+  useEffect(() => {
+    if (
+      !conversations?.reviewNoteEdit ||
+      !review ||
+      review.editor !== editorKey ||
+      pendingNoteEdits?.proposalKey !== review.messageId
+    )
+      return;
+    const { accepted, rejected, changes } = pendingNoteEdits;
+    const outcome: NoteEditReview =
+      accepted > 0
+        ? { status: "applied", accepted, rejected }
+        : changes.length === 0
+          ? { status: "dismissed", accepted: 0, rejected }
+          : { status: "pending", accepted: 0, rejected: 0 };
+    const key = JSON.stringify(outcome);
+    const reports = reviewReports.current;
+    const { conversationId, messageId, proposal } = review;
+    if (
+      (reports.sent[messageId] ??
+        JSON.stringify({ status: "pending", accepted: 0, rejected: 0 })) === key
+    )
+      return;
+    reports.sent[messageId] = key;
+    setNoteEditReviews((current) => ({
+      ...current,
+      [messageId]: { ...proposal, state: outcome.status, accepted, rejected: outcome.rejected },
+    }));
+    // In order: a later outcome must not be overtaken by an earlier one still in flight. The
+    // chat record is advisory, so a failed report is dropped: the note is unaffected and chat
+    // keeps showing what the user did in this session.
+    reports.queue = reports.queue
+      .then(() => conversations.reviewNoteEdit?.(conversationId, messageId, outcome))
+      .catch(() => undefined);
+  }, [conversations, review, editorKey, pendingNoteEdits]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2097,6 +2312,15 @@ export function NotesWorkspace({
                       onHistoryChange={setNoteHistory}
                       onValidityChange={setEditorValid}
                       onOpenNoteLink={requestOpenLinkedNote}
+                      noteId={saved?.note.id}
+                      proposal={review?.editor === editorKey ? review.request : undefined}
+                      onPendingEditsChange={setPendingNoteEdits}
+                      onAskAtlasToEdit={
+                        // Only blocks of a saved block document can be named to Atlas.
+                        saved && canShowChat && typeof draft.content !== "string"
+                          ? askAtlasToEdit
+                          : undefined
+                      }
                     />
                   </Suspense>
                   {!valid && (
@@ -2129,14 +2353,16 @@ export function NotesWorkspace({
                 </CardContent>
               </Card>
             )}
-            {(draft || saved) && canShowChat && !(chatOpen && !desktop) && (
+            {(draft || saved) && canShowChat && !(chatOpen && !desktop) && !reviewing && (
               <NoteAskBar
                 inputRef={askInputRef}
+                text={askText}
+                onTextChange={setAskText}
+                waiting={waitingAsk !== null}
                 disabled={!requestsEnabled || writeBlocked}
-                onAsk={(text) => {
-                  setAsks((current) => [...current, { text, focusNoteId: saved?.note.id }]);
-                  openChat();
-                }}
+                selectionCount={scopedBlocks?.length ?? 0}
+                onClearSelection={() => setAskSelection(null)}
+                onAsk={askFromNote}
                 leading={
                   !desktop &&
                   search && (
@@ -2176,8 +2402,15 @@ export function NotesWorkspace({
             )}
           </div>
         </div>
+        {/* The bar acts on "My notes", so it is shown only while that text is. */}
+        {reviewing && pendingNoteEdits && noteMode === "plain" && (
+          <PendingReviewBar edits={pendingNoteEdits} />
+        )}
         {canShowChat && (
           <ChatWorkspace
+            noteEditReviews={noteEditReviews}
+            onNoteEditsChange={setChatNoteEdits}
+            onReviewNoteEdit={reviewNoteEditInNote}
             focusNote={
               // The server leaves out a deleted note, so chat must not name one known to be gone.
               saved && saveState !== "missing"
@@ -2185,6 +2418,7 @@ export function NotesWorkspace({
                 : undefined
             }
             asks={asks}
+            waitingAsk={waitingAsk?.ask}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))
             }

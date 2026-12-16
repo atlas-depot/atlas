@@ -15,7 +15,7 @@ import {
 import type { openDatabase } from "./connection.ts";
 import { noteCreateRequests, notes } from "./schema.ts";
 import { requestNoteIndex } from "./note-index-intents.ts";
-import { conversationCitations } from "./conversation-schema.ts";
+import { conversationCitations, conversationNoteEdits } from "./conversation-schema.ts";
 import { invalidateSourceContext } from "./conversation-contexts.ts";
 
 type Database = ReturnType<typeof openDatabase>["db"];
@@ -227,6 +227,8 @@ export function createNoteStore(db: Database) {
           .update(conversationCitations)
           .set({ excerpt: null, deleted: true })
           .where(eq(conversationCitations.noteId, noteId));
+        // A proposal quotes and rewrites this note's text, so it goes with the note.
+        await tx.delete(conversationNoteEdits).where(eq(conversationNoteEdits.noteId, noteId));
         await tx.delete(notes).where(and(scope, eq(notes.revision, expected)));
         return { status: "deleted" };
       });

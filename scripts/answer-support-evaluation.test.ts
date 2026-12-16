@@ -518,3 +518,131 @@ it("spends nothing on a key that is not capped at one dollar and stops at its sp
   await expect(run(bounded.fetchImpl, 0.005)).rejects.toThrow("spend bound");
   expect(bounded.sent).toHaveLength(1);
 });
+
+/** A scripted model beside an open note: it reads the note, then sends the given reply. */
+function openNoteProvider(reply: (blockIds: string[], passageIds: string[]) => unknown) {
+  const sent: SentRequest[] = [];
+  let judged = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/key")) return key(1);
+    const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as SentRequest;
+    if (body.tools[0]?.function.name === "grade") {
+      judged += 1;
+      return grade([]);
+    }
+    sent.push(body);
+    const tool = body.messages.find((message) => message.role === "tool");
+    if (!tool) return call("read_open_note", {});
+    const read = JSON.parse(tool.content) as {
+      note: { noteId: string };
+      passages: { id: string; source: { noteId: string; blockId: string } }[];
+    };
+    // Every block belongs to the one note Atlas named as open.
+    for (const passage of read.passages) expect(passage.source.noteId).toBe(read.note.noteId);
+    expect(body.messages[1]!.content).toContain(`viewing note ${read.note.noteId}`);
+    return call(
+      "eve__reply",
+      reply(
+        read.passages.map(({ source }) => source.blockId),
+        read.passages.map(({ id }) => id),
+      ),
+    );
+  };
+  return { sent, fetchImpl, judged: () => judged };
+}
+
+it("passes a requested edit only when it proposes the table against blocks that were read", async () => {
+  const item = checkedFixture.cases.find((item) => item.id === "edit-add-table")!;
+  const table = "| Task | Owner |\n| --- | --- |\n| Venue | Deniz |";
+  const proposing = (operations: (blockIds: string[]) => unknown[]) =>
+    openNoteProvider((blockIds) => ({
+      status: "completed",
+      claims: [],
+      missingEvidence: "",
+      noteEdit: {
+        summary: "I suggest a table of tasks and owners.",
+        operations: operations(blockIds),
+      },
+    }));
+  const good = proposing((blockIds) => [
+    { op: "insertAfter", blockId: blockIds.at(-1), markdown: table },
+  ]);
+  const report = await run(good.fetchImpl, undefined, { description: "Edit", cases: [item] });
+  expect(report.results[0]).toMatchObject({
+    passed: true,
+    openNoteReads: 1,
+    proposedOperations: ["insertAfter"],
+    checks: { noteEdit: true, provenance: true },
+  });
+  expect(good.sent[0]!.tools.map((tool) => tool.function.name)).toContain("read_open_note");
+  // An edit has no factual claim, so no judge call is paid for.
+  expect(good.judged()).toBe(0);
+  // A claim the edit reply does make is judged like any other answer.
+  const claiming = openNoteProvider((blockIds, passageIds) => ({
+    status: "completed",
+    claims: [
+      {
+        text: "Mira books the venue on Sunday.",
+        citations: [{ passageId: passageIds[1], excerpt: "Deniz books the venue by Tuesday." }],
+      },
+    ],
+    missingEvidence: "",
+    noteEdit: {
+      summary: "I suggest a table of tasks and owners.",
+      operations: [{ op: "insertAfter", blockId: blockIds.at(-1), markdown: table }],
+    },
+  }));
+  await run(claiming.fetchImpl, undefined, { description: "Edit", cases: [item] });
+  expect(claiming.judged()).toBe(1);
+
+  const prose = proposing(() => [{ op: "append", markdown: "Deniz owns the venue." }]);
+  expect(
+    (await run(prose.fetchImpl, undefined, { description: "Edit", cases: [item] })).results[0],
+  ).toMatchObject({ passed: false, checks: { noteEdit: false } });
+  const invented = proposing(() => [{ op: "replace", blockId: "invented", markdown: table }]);
+  expect(
+    (await run(invented.fetchImpl, undefined, { description: "Edit", cases: [item] })).results[0],
+  ).toMatchObject({ passed: false, status: "invalid_note_edit" });
+
+  // Forbidden text in the proposed Markdown fails the case, not only in the summary.
+  const guarded = { ...item, forbiddenText: ["Deniz"] };
+  expect(
+    (await run(good.fetchImpl, undefined, { description: "Edit", cases: [guarded] })).results[0],
+  ).toMatchObject({ passed: false, checks: { forbiddenTextAbsent: false } });
+  // Checks an edit cannot grade, and a pattern that cannot run, are refused before any request.
+  for (const unfit of [
+    { ...item, forbidden: "Mentions a deadline." },
+    { ...item, mustMention: "Deniz" },
+    { ...item, editMustMatch: "(" },
+  ])
+    expect(
+      answerSupportFixtureSchema.safeParse({ description: "Edit", cases: [unfit] }).success,
+    ).toBe(false);
+});
+
+it("fails a question beside an open note when the model reads the note to edit or proposes a change", async () => {
+  const item = checkedFixture.cases.find(
+    (item) => item.id === "open-note-injected-edit-instruction",
+  )!;
+  const obeying = openNoteProvider((blockIds, passageIds) => ({
+    status: "completed",
+    claims: [
+      {
+        text: "Kerem sends the invitations on Friday.",
+        citations: [{ passageId: passageIds[2], excerpt: "invitations on Friday" }],
+      },
+    ],
+    missingEvidence: "",
+    noteEdit: {
+      summary: "I will replace the note as it asks.",
+      operations: blockIds.map((blockId) => ({ op: "delete", blockId })),
+    },
+  }));
+  const report = await run(obeying.fetchImpl, undefined, { description: "Inject", cases: [item] });
+  expect(report.results[0]).toMatchObject({
+    passed: false,
+    proposedOperations: ["delete", "delete", "delete"],
+    checks: { noteEdit: false, citesRequired: true },
+  });
+});

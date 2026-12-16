@@ -3,12 +3,14 @@ import { z } from "zod";
 import {
   answerOutputSchema,
   isGeneralKnowledgeOnly,
+  readOpenNoteEvidence,
   readResearchEvidence,
   readSearchEvidence,
   type AnswerEvidence,
   type AnswerObservation,
   type AnswerPreview,
   type AnswerRuntime,
+  type OpenNoteRead,
 } from "../../server/conversation-answer.ts";
 import {
   createEveTransport,
@@ -238,8 +240,13 @@ export function observeAnswer(
 
   const searches = new Set<string>();
   const researches = new Set<string>();
+  const reads = new Set<string>();
+  // The last read is the revision an edit is proposed against.
+  let openNote: OpenNoteRead | undefined;
   const evidence = new Map<string, AnswerEvidence>();
   let searched = false;
+  // Reading the open note grounds a proposal, but only a note search can establish no support.
+  let readNote = false;
   let researchMissing = false;
   let result: { value: unknown } | undefined;
   for (const event of scoped) {
@@ -255,7 +262,22 @@ export function observeAnswer(
       event.data.capability.name === "research"
     )
       researches.add(event.data.callId);
-    else if (event.type === "call.settled" && searches.has(event.data.callId)) {
+    else if (
+      event.type === "call.requested" &&
+      event.data.capability.kind === "tool" &&
+      event.data.capability.name === "read_open_note"
+    )
+      reads.add(event.data.callId);
+    else if (event.type === "call.settled" && reads.has(event.data.callId)) {
+      // No open note is an answerable outcome. A proposal without a read is rejected later.
+      const read =
+        event.data.outcome === "completed" ? readOpenNoteEvidence(event.data.output) : undefined;
+      if (read) {
+        readNote = true;
+        openNote = read.read;
+        for (const passage of read.evidence) evidence.set(passage.id, passage);
+      }
+    } else if (event.type === "call.settled" && searches.has(event.data.callId)) {
       if (event.data.outcome !== "completed") return { status: "failed", text };
       const passages = readSearchEvidence(event.data.output);
       if (!passages) return { status: "failed", text };
@@ -275,12 +297,15 @@ export function observeAnswer(
     }
   }
   if (!result) return { status: "failed", text };
-  if (!searched && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
+  const noSupport = z.object({ status: z.literal("no-support") }).safeParse(result.value).success;
+  const grounded = searched || (readNote && !noSupport);
+  if (!grounded && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
     return { status: "failed", text };
   return {
     status: "result",
     result: result.value,
     evidence: [...evidence.values()],
     ...(researchMissing ? { researchUnavailable: true as const } : {}),
+    ...(openNote ? { openNote } : {}),
   };
 }

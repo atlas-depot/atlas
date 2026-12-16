@@ -71,6 +71,7 @@ import {
   Code,
   CodeBlock,
   DotsSixVertical,
+  Sparkle,
   SpinnerGap,
   Table,
   Link,
@@ -105,6 +106,38 @@ import { LiveBlockColorsItem } from "./color-picker";
 import { parseInternalNoteHref } from "./note-metadata";
 
 const OpenNoteLinkContext = createContext<((noteId: string) => void) | undefined>(undefined);
+const AskAtlasToEditContext = createContext<((blockIds: string[]) => void) | undefined>(undefined);
+
+/**
+ * Starts a change request scoped to the selection. Atlas only proposes: the request goes
+ * through chat and comes back as pending changes the user reviews in the note.
+ */
+function AskAtlasToEditButton() {
+  const editor = useBlockNoteEditor();
+  const Components = useComponentsContext()!;
+  const onAsk = useContext(AskAtlasToEditContext);
+  if (!onAsk || !editor.isEditable) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Ask Atlas to edit"
+      mainTooltip="Ask Atlas to edit"
+      isSelected={false}
+      icon={<Sparkle size={18} aria-hidden="true" />}
+      onClick={() => {
+        const blocks = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
+        // A proposal changes whole top-level blocks, so nested selections name their ancestor.
+        const ids = blocks.map((block) => {
+          let top = block;
+          for (let parent = editor.getParentBlock(top); parent; parent = editor.getParentBlock(top))
+            top = parent;
+          return top.id;
+        });
+        onAsk([...new Set(ids)]);
+      }}
+    />
+  );
+}
 
 // Icons are supplied at each semantic control. The stock control still owns
 // selection, shortcuts and focus; we never inspect or rewrite its React nodes.
@@ -226,6 +259,7 @@ export function AtlasFormattingToolbar() {
     <ComponentsContext.Provider value={components}>
       <LinkFields>
         <FormattingToolbar>
+          <AskAtlasToEditButton />
           <BlockTypeSelect items={items} />
           <ControlIcon icon={ArrowsInSimple}>
             <TableCellMergeButton />
@@ -453,8 +487,10 @@ function usesCompactBlockMenu() {
 
 export function AtlasEditorControls({
   onOpenNoteLink,
+  onAskAtlasToEdit,
 }: {
   onOpenNoteLink?: (noteId: string) => void;
+  onAskAtlasToEdit?: (blockIds: string[]) => void;
 }) {
   const editor = useBlockNoteEditor();
   const base = useComponentsContext()!;
@@ -472,35 +508,37 @@ export function AtlasEditorControls({
   );
   return (
     <OpenNoteLinkContext.Provider value={onOpenNoteLink}>
-      <ComponentsContext.Provider value={components}>
-        <FormattingToolbarController formattingToolbar={AtlasFormattingToolbar} />
-        <SideMenuController
-          sideMenu={AtlasSideMenu}
-          floatingUIOptions={compact ? compactBlockMenuOptions : undefined}
-        />
-        <LinkToolbarController linkToolbar={AtlasLinkToolbar} />
-        {"table" in editor.schema.blockSchema && (
-          <TableHandlesController
-            tableHandle={AtlasTableHandle}
-            tableCellHandle={AtlasTableCellHandle}
-            extendButton={AtlasExtendButton}
+      <AskAtlasToEditContext.Provider value={onAskAtlasToEdit}>
+        <ComponentsContext.Provider value={components}>
+          <FormattingToolbarController formattingToolbar={AtlasFormattingToolbar} />
+          <SideMenuController
+            sideMenu={AtlasSideMenu}
+            floatingUIOptions={compact ? compactBlockMenuOptions : undefined}
           />
-        )}
-        <SuggestionMenuController
-          triggerCharacter="/"
-          getItems={async (query) =>
-            filterSuggestionItems(
-              getDefaultSlashMenuItems(editor)
-                .filter((item) => item.key !== "emoji")
-                .map((item) => {
-                  const Icon = blockIcons[item.key] ?? TextT;
-                  return { ...item, icon: <Icon size={18} aria-hidden="true" /> };
-                }),
-              query,
-            )
-          }
-        />
-      </ComponentsContext.Provider>
+          <LinkToolbarController linkToolbar={AtlasLinkToolbar} />
+          {"table" in editor.schema.blockSchema && (
+            <TableHandlesController
+              tableHandle={AtlasTableHandle}
+              tableCellHandle={AtlasTableCellHandle}
+              extendButton={AtlasExtendButton}
+            />
+          )}
+          <SuggestionMenuController
+            triggerCharacter="/"
+            getItems={async (query) =>
+              filterSuggestionItems(
+                getDefaultSlashMenuItems(editor)
+                  .filter((item) => item.key !== "emoji")
+                  .map((item) => {
+                    const Icon = blockIcons[item.key] ?? TextT;
+                    return { ...item, icon: <Icon size={18} aria-hidden="true" /> };
+                  }),
+                query,
+              )
+            }
+          />
+        </ComponentsContext.Provider>
+      </AskAtlasToEditContext.Provider>
     </OpenNoteLinkContext.Provider>
   );
 }

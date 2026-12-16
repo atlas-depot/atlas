@@ -10,11 +10,13 @@ import {
   createConversationSchema,
   type ConversationPage,
 } from "../../shared/conversations.ts";
+import { noteEditReviewSchema, type NoteEditReview } from "../../shared/note-edits.ts";
 import { automaticRetryOperation } from "../conversation-answer.ts";
 import type { openDatabase } from "./connection.ts";
 import {
   conversationCreateRequests,
   conversationMessages,
+  conversationNoteEdits,
   conversations,
   conversationTurnInputs,
   conversationTurns,
@@ -25,7 +27,11 @@ import {
   parseConversationCursor,
   parseMessageCursor,
 } from "./conversation-cursors.ts";
-import { conversationTimestamp, serializeConversationMessages } from "./conversation-messages.ts";
+import {
+  conversationTimestamp,
+  readConversationMessage,
+  serializeConversationMessages,
+} from "./conversation-messages.ts";
 export { readConversationMessage } from "./conversation-messages.ts";
 
 type Database = ReturnType<typeof openDatabase>["db"];
@@ -201,6 +207,44 @@ export function createConversationStore(db: Database) {
         };
       });
     },
+    /**
+     * Records how the owner's review of a proposal ended, for the chat record. It never writes
+     * the note and is not evidence that anything was saved: accepted text reaches the note
+     * only through the note API. A later review of the same proposal replaces the outcome.
+     * Counts that do not fit the proposal's operations are refused as invalid.
+     */
+    async reviewNoteEdit(owner: string, id: string, messageId: string, review: NoteEditReview) {
+      const input = noteEditReviewSchema.parse(review);
+      const message = conversationIdSchema.parse(messageId);
+      return db.transaction(async (tx) => {
+        const [parent] = await tx.select().from(conversations).where(owned(owner, id));
+        if (!parent) return { status: "not_found" as const };
+        const proposal = and(
+          eq(conversationNoteEdits.conversationId, parent.id),
+          eq(conversationNoteEdits.messageId, message),
+        );
+        const [edit] = await tx
+          .select({ operations: conversationNoteEdits.operations })
+          .from(conversationNoteEdits)
+          .where(proposal)
+          .for("update");
+        if (!edit) return { status: "not_found" as const };
+        // The counts are of this proposal's own changes, and a dismissal rejected all of them.
+        const total = edit.operations.length;
+        if (
+          input.accepted + input.rejected > total ||
+          (input.status === "dismissed" && input.rejected !== total)
+        )
+          return { status: "invalid" as const };
+        await tx
+          .update(conversationNoteEdits)
+          .set({ ...input, updatedAt: new Date().toISOString() })
+          .where(proposal);
+        const value = await readConversationMessage(tx, parent.ownerId, parent.id, message);
+        return value ? { status: "saved" as const, value } : { status: "not_found" as const };
+      });
+    },
+
     async delete(owner: string, id: string) {
       return db.transaction(async (tx) => {
         const [row] = await tx.select().from(conversations).where(owned(owner, id)).for("update");

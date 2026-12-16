@@ -15,6 +15,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { ClaimCitations } from "../../shared/conversations.ts";
+import type { NoteEditOperation } from "../../shared/note-edits.ts";
 import type { AnswerEvidenceSource } from "../../shared/evidence.ts";
 import type { ContextMessage, ContextRecovery, SourceDependency } from "../conversation-context.ts";
 
@@ -166,6 +167,8 @@ export const conversationMessages = pgTable(
     text: text("text").notNull(),
     /** Owned note open beside chat at send time. No foreign key: a later delete keeps the turn. */
     focusNoteId: uuid("focus_note_id"),
+    /** Blocks selected in the focus note at send time: the scope a requested change may touch. */
+    selectionBlockIds: jsonb("selection_block_ids").$type<string[]>(),
     claimCitations: jsonb("claim_citations").$type<ClaimCitations>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
@@ -194,6 +197,10 @@ export const conversationMessages = pgTable(
     check(
       "conversation_messages_claim_citations_role_valid",
       sql`${table.claimCitations} IS NULL OR ${table.role} = 'assistant'`,
+    ),
+    check(
+      "conversation_messages_selection_valid",
+      sql`${table.selectionBlockIds} IS NULL OR (${table.role} = 'user' AND ${table.focusNoteId} IS NOT NULL)`,
     ),
   ],
 );
@@ -273,6 +280,48 @@ export const conversationResearchRequests = pgTable(
     check(
       "conversation_research_requests_hash_valid",
       sql`${table.queryHash} ~ '^[0-9a-f]{64}$' AND ${table.contextHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+/**
+ * Changes an answer proposed for one note. The proposal columns are immutable; only the review
+ * outcome changes. No note foreign key: deleting the note deletes its proposals explicitly, and
+ * the delivered answer text stays.
+ */
+export const conversationNoteEdits = pgTable(
+  "conversation_note_edits",
+  {
+    messageId: uuid("message_id").primaryKey(),
+    conversationId: uuid("conversation_id").notNull(),
+    noteId: uuid("note_id").notNull(),
+    /** The note ETag the model read. A different current version makes the proposal stale. */
+    baseVersion: text("base_version").notNull(),
+    operations: jsonb("operations").$type<NoteEditOperation[]>().notNull(),
+    status: text("status")
+      .$type<"pending" | "applied" | "dismissed">()
+      .notNull()
+      .default("pending"),
+    accepted: integer("accepted").notNull().default(0),
+    rejected: integer("rejected").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("conversation_note_edits_note_idx").on(table.noteId),
+    foreignKey({
+      name: "conversation_note_edits_message_parent_fk",
+      columns: [table.conversationId, table.messageId],
+      foreignColumns: [conversationMessages.conversationId, conversationMessages.id],
+    }).onDelete("cascade"),
+    check(
+      "conversation_note_edits_status_valid",
+      sql`${table.status} IN ('pending', 'applied', 'dismissed')`,
+    ),
+    check(
+      "conversation_note_edits_counts_valid",
+      sql`${table.accepted} >= 0 AND ${table.rejected} >= 0 AND ${table.accepted} + ${table.rejected} <= 20 AND (${table.status} = 'applied') = (${table.accepted} > 0) AND (${table.status} <> 'pending' OR ${table.rejected} = 0)`,
     ),
   ],
 );

@@ -93,6 +93,85 @@ await test("evidence is the recorded search output of Atlas's own turn, not what
   assert.deepEqual(observation, { status: "result", result: answer, evidence: [passage] });
 });
 
+await test("the last completed read of the open note is the revision an edit may be proposed against", () => {
+  const moved = { ...source, version: '"389e1044-164c-4931-b054-0384d66b9523:2"' };
+  const read = (from: NotePassageSource) => ({
+    status: "read",
+    note: { noteId: from.noteId, version: from.version },
+    passages: [{ id: evidenceId(from), text: passage.text, source: from }],
+    truncated: false,
+  });
+  const edit = {
+    status: "completed",
+    claims: [],
+    missingEvidence: "",
+    noteEdit: { summary: "A table.", operations: [{ op: "append", markdown: "| a |\n| - |" }] },
+  };
+  const events = (...calls: SessionStreamEvent[]) => [
+    consumed("delivery-1", "turn-1"),
+    ...calls,
+    reply("turn-1", edit),
+    turnSettled("turn-1"),
+    settled("delivery-1", "turn-1"),
+  ];
+  const observation = observeAnswer(
+    events(
+      ...search("turn-1", "read-1", "read_open_note", read(source)),
+      ...search("turn-1", "read-2", "read_open_note", read(moved)),
+    ),
+    deliveries,
+  );
+  assert.equal(observation.status, "result");
+  if (observation.status !== "result") return;
+  assert.deepEqual(observation.openNote, {
+    noteId: source.noteId,
+    version: moved.version,
+    blockIds: ["meeting-block"],
+  });
+  // A proposal with no usable read is still a result here; resolveAnswer then refuses it.
+  const unread = observeAnswer(
+    events(
+      ...search("turn-1", "search-1", "search_notes", { passages: [passage] }),
+      ...search("turn-1", "read-1", "read_open_note", {
+        status: "unavailable",
+        reason: "no_open_note",
+      }),
+    ),
+    deliveries,
+  );
+  assert.equal(unread.status, "result");
+  if (unread.status !== "result") return;
+  assert.equal(unread.openNote, undefined);
+  assert.deepEqual(
+    resolveAnswer(unread.result, unread.evidence, false, {
+      openNote: unread.openNote,
+      focus: { noteId: source.noteId, blockIds: null },
+    }),
+    { ok: false, reason: "invalid_note_edit" },
+  );
+  // An edit reply with no retrieval at all is not general knowledge, so the attempt fails.
+  assert.equal(observeAnswer(events(), deliveries).status, "failed");
+  // A read of the open note grounds a proposal but not a claim that the notes hold nothing.
+  const noSupport = { status: "no-support", claims: [], missingEvidence: "Not recorded." };
+  const answered = (...calls: SessionStreamEvent[]) =>
+    observeAnswer(
+      [
+        consumed("delivery-1", "turn-1"),
+        ...calls,
+        reply("turn-1", noSupport),
+        turnSettled("turn-1"),
+        settled("delivery-1", "turn-1"),
+      ],
+      deliveries,
+    ).status;
+  const opened = search("turn-1", "read-1", "read_open_note", read(source));
+  assert.equal(answered(...opened), "failed");
+  assert.equal(
+    answered(...opened, ...search("turn-1", "search-1", "search_notes", { passages: [] })),
+    "result",
+  );
+});
+
 await test("a successful research tool contributes distinct, server-verified web evidence", () => {
   const mixedAnswer = {
     status: "completed",

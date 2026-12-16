@@ -995,3 +995,115 @@ test("chat leads with the open note and names the conflicting note after it", as
   await expect(answer.nth(1)).toContainText("Another note records something different");
   await expect(answer.nth(1)).toContainText("Talha prepares the presentation deck.");
 });
+
+test("a requested edit is reviewed in the note: accepted blocks are saved, rejected and pending ones never are", async ({
+  page,
+}) => {
+  const paragraph = (id: string, text: string) => ({
+    id,
+    type: "paragraph",
+    props: { backgroundColor: "default", textColor: "default", textAlignment: "left" },
+    content: [{ type: "text", text, styles: {} }],
+    children: [],
+  });
+  const created = await page.request.post("/api/notes", {
+    headers: { Origin: origin, "Idempotency-Key": randomUUID() },
+    data: {
+      title: "Launch plan",
+      content: {
+        format: "blocknote",
+        schemaVersion: 1,
+        blocks: [
+          paragraph("opening", "Launch plan for the spring release, first draft."),
+          paragraph("venue", "Deniz books the venue by Tuesday."),
+          paragraph("closing", "Remember to bring the old banner."),
+        ],
+      },
+      createdAt: new Date().toISOString(),
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = noteSchema.parse(await created.json());
+  const savedText = async () => {
+    const { content } = await readNote(page, id);
+    if (typeof content === "string") throw new Error("Expected a block document.");
+    return content.blocks.map((block) =>
+      block.type === "table"
+        ? "table"
+        : (block.content as { text?: string }[]).map((item) => item.text ?? "").join(""),
+    );
+  };
+  const proposals = async () => {
+    const list = (await (await page.request.get("/api/conversations")).json()) as {
+      conversations: { id: string }[];
+    };
+    const history = conversationHistorySchema.parse(
+      await (
+        await page.request.get(`/api/conversations/${list.conversations[0]!.id}/messages`)
+      ).json(),
+    );
+    return history.messages.flatMap((message) =>
+      message.role === "assistant" && message.noteEdit
+        ? [[message.noteEdit.state, message.noteEdit.accepted, message.noteEdit.rejected]]
+        : [],
+    );
+  };
+  const original = await savedText();
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/notes/${id}`);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+    "Launch plan",
+  );
+  await page.getByRole("textbox", { name: "Ask anything" }).fill("Please tidy this note");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const chat = page.getByRole("region", { name: "Chat workspace" });
+  const review = page.getByRole("region", { name: "Review suggested changes" });
+  await expect(chat.locator(".chat-note-edit")).toContainText("3 changes suggested");
+  await expect(review).toContainText("Change 1 of 3");
+  // Past the autosave debounce: the proposal is on screen and not in the stored note.
+  await page.waitForTimeout(1_500);
+  expect(await savedText()).toEqual(original);
+  expect(await proposals()).toEqual([["pending", 0, 0]]);
+
+  await review.getByRole("button", { name: "Accept change", exact: true }).click();
+  await review.getByRole("button", { name: "Reject change", exact: true }).click();
+  await review.getByRole("button", { name: "Accept change", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  await expect
+    .poll(savedText)
+    .toEqual(["Launch plan, tightened.", "Deniz books the venue by Tuesday."]);
+  await expect.poll(proposals).toEqual([["applied", 2, 1]]);
+  await expect(chat.locator(".chat-note-edit")).toHaveText(
+    'You accepted 2 of 3 changes suggested for "Launch plan".',
+  );
+
+  // A second proposal is written against the revision the accepted changes produced.
+  const composer = chat.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Add a table of tasks and owners");
+  await composer.press("Enter");
+  await expect(review).toContainText("Change 1 of 1");
+  await expect(page.locator(".bn-editor .atlas-pending-proposal table")).toHaveCount(1);
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+    "Launch plan",
+  );
+  await expect(page.getByRole("textbox", { name: "Note content", exact: true })).toContainText(
+    "Deniz books the venue by Tuesday.",
+  );
+  await expect(page.locator(".bn-editor table")).toHaveCount(0);
+  expect(await savedText()).toEqual([
+    "Launch plan, tightened.",
+    "Deniz books the venue by Tuesday.",
+  ]);
+
+  // The note moving on makes the unreviewed proposal out of date for good.
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Launch plan v2");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByRole("status")).toHaveText("Saved");
+  expect(await proposals()).toEqual([
+    ["applied", 2, 1],
+    ["stale", 0, 0],
+  ]);
+});

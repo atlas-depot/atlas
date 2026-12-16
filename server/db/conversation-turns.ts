@@ -19,6 +19,8 @@ import {
   conversationInputIdsSchema,
   conversationTextSchema,
 } from "../../shared/conversations.ts";
+import { noteSelectionSchema } from "../../shared/note-edits.ts";
+import { noteEditFocus } from "../note-edit-focus.ts";
 import { automaticRetryOperation } from "../conversation-answer.ts";
 import { admitConversationInput, expireConversationAdmissions } from "./conversation-admission.ts";
 import type { openDatabase } from "./connection.ts";
@@ -52,11 +54,15 @@ import {
 import { createConversationResearchStore } from "./conversation-research.ts";
 
 type Database = ReturnType<typeof openDatabase>["db"];
-const inputSchema = z.strictObject({
-  text: conversationTextSchema.refine((text) => text.trim().length > 0),
-  policy: z.enum(["queue", "steer"]).default("queue"),
-  focusNoteId: z.uuid().optional(),
-});
+const inputSchema = z
+  .strictObject({
+    text: conversationTextSchema.refine((text) => text.trim().length > 0),
+    policy: z.enum(["queue", "steer"]).default("queue"),
+    focusNoteId: z.uuid().optional(),
+    selection: noteSelectionSchema.optional(),
+  })
+  .refine((input) => input.selection === undefined || input.focusNoteId !== undefined);
+
 /** One owner may hold this many running answers across all conversations. */
 export const MAX_RUNNING_TURNS_PER_OWNER = 3;
 const MAX_TURN_INPUTS = 100;
@@ -259,11 +265,14 @@ export function createConversationTurns(db: Database) {
     ) {
       const input = inputSchema.parse(value);
       const operation = conversationIdSchema.parse(operationId);
-      // Focus joins the hash only when sent, so replays of earlier messages keep their hash.
+      // Focus and selection join the hash only when sent, so replays of earlier messages
+      // keep their hash.
       const payloadHash = conversationPayloadHash(
         input.focusNoteId === undefined
           ? [input.text, input.policy]
-          : [input.text, input.policy, input.focusNoteId],
+          : input.selection === undefined
+            ? [input.text, input.policy, input.focusNoteId]
+            : [input.text, input.policy, input.focusNoteId, input.selection.blockIds],
       );
       await expireConversationAdmissions(db);
       return db.transaction(async (tx) => {
@@ -324,6 +333,8 @@ export function createConversationTurns(db: Database) {
             deliveryPolicy: input.policy,
             text: input.text,
             focusNoteId: focus?.id ?? null,
+            // A selection means nothing without its note, so it is dropped with it.
+            selectionBlockIds: focus ? (input.selection?.blockIds ?? null) : null,
           })
           .returning();
         await tx
@@ -436,6 +447,7 @@ export function createConversationTurns(db: Database) {
             text: conversationMessages.text,
             // A focus note deleted since the message was sent is dropped, not named.
             focusNoteId: notes.id,
+            selectionBlockIds: conversationMessages.selectionBlockIds,
             steer: conversationTurnInputs.steer,
             deliveryId: conversationTurnInputs.deliveryId,
           })
@@ -533,6 +545,38 @@ export function createConversationTurns(db: Database) {
         )
         .limit(2);
       return rows.length === 1 ? rows[0]!.ownerId : undefined;
+    },
+
+    /**
+     * The owner and focus note of the running attempt bound to a runtime session. The open-note
+     * tool reads this instead of taking a note identity from the model.
+     */
+    async focusOfSession(sessionId: string) {
+      const rows = await db
+        .select({ ownerId: conversations.ownerId, turnId: conversationTurns.id })
+        .from(conversationTurns)
+        .innerJoin(conversations, eq(conversations.id, conversationTurns.conversationId))
+        .where(
+          and(
+            eq(conversationTurns.sessionId, z.string().min(1).max(512).parse(sessionId)),
+            eq(conversationTurns.status, "running"),
+          ),
+        )
+        .limit(2);
+      if (rows.length !== 1) return undefined;
+      const inputs = await db
+        .select({
+          focusNoteId: conversationMessages.focusNoteId,
+          selectionBlockIds: conversationMessages.selectionBlockIds,
+        })
+        .from(conversationTurnInputs)
+        .innerJoin(
+          conversationMessages,
+          eq(conversationMessages.id, conversationTurnInputs.messageId),
+        )
+        .where(eq(conversationTurnInputs.turnId, rows[0]!.turnId))
+        .orderBy(asc(conversationTurnInputs.ordinal));
+      return { ownerId: rows[0]!.ownerId, focus: noteEditFocus(inputs) };
     },
 
     /** A saved input may have no running turn yet, including after the owner reached the cap. */

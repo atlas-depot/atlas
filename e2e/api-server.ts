@@ -28,13 +28,14 @@ import { createNoteIndexStore } from "../server/db/note-index.ts";
 import { createNoteIndexJobs } from "../server/db/note-index-jobs.ts";
 import { createNoteSearchStore } from "../server/db/note-search.ts";
 import { createSearchAdmission, instantSearchBudget } from "../server/db/note-search-admission.ts";
-import { createNoteStore } from "../server/db/notes.ts";
+import { createNoteStore, noteTag } from "../server/db/notes.ts";
 import { createOrganizeRunStore } from "../server/db/organize-runs.ts";
 import { createDurableOrganizeRuns } from "../server/organize-runs.ts";
 import { projectNotePassages } from "../server/passages.ts";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_FINGERPRINT } from "../shared/embedding.ts";
 import { apiError } from "../shared/http.ts";
 import { createAcceptanceOrganizer } from "./organizer-runtime.ts";
+import { syntheticNoteEdit } from "./synthetic-note-edit.ts";
 
 const origin = "http://127.0.0.1:4185";
 const syntheticRuntimeUrl = "https://synthetic-organizer.example.test";
@@ -219,6 +220,42 @@ export default async function setup() {
         const question = focus
           ? submitted.message.slice(submitted.message.indexOf("\n\n") + 2)
           : submitted.message;
+        // A request to change the open note: read all of its blocks, as read_open_note does,
+        // and reply with a proposal. The live model's judgment is not exercised here.
+        const openNote = focus
+          ? await createNoteStore(database.db).read(turnOwner.ownerId, focus[1]!)
+          : undefined;
+        if (openNote) {
+          const version = noteTag(openNote.note.id, openNote.revision);
+          const { passages } = projectNotePassages({
+            noteId: openNote.note.id,
+            version,
+            content: openNote.note.content,
+          });
+          const noteEdit = syntheticNoteEdit(submitted.message, passages);
+          if (noteEdit)
+            return {
+              status: "result",
+              evidence: passages.map(({ text, source }) => ({
+                id: evidenceId(source),
+                text,
+                source,
+              })),
+              openNote: {
+                noteId: openNote.note.id.toLowerCase(),
+                version,
+                // A long block is split into parts; the real read names each block once.
+                blockIds: [
+                  ...new Set(
+                    passages.flatMap(({ source }) =>
+                      source.kind === "block" ? [source.blockId] : [],
+                    ),
+                  ),
+                ],
+              },
+              result: { status: "completed", claims: [], missingEvidence: "", noteEdit },
+            };
+        }
         const query = { query: question, vector: syntheticEmbedding(question) };
         const [focused] = focus
           ? (await searchStore.candidates(turnOwner.ownerId, query, 1, focus[1])).passages

@@ -79,7 +79,8 @@ search is rejected.
 | `POST /api/conversations/:id/research-requests/:requestId/deny`, `{ queryHash }` | `200 { status: "denied" }`, revoking an approved request before execution starts and clearing its payload |
 | `GET /api/conversations/:id/messages?limit=50&cursor=...` | `200 { messages, nextCursor }`, ascending immutable sequence |
 | `DELETE /api/conversations/:id`, empty body | `204` after content deletion and durable cleanup-intent recording |
-| `POST /api/conversations/:id/messages`, `{ text, policy? }` plus UUID `Idempotency-Key` | `202 { message, conversation, activeTurn, recovery }` |
+| `POST /api/conversations/:id/messages`, `{ text, policy?, focusNoteId?, selection? }` plus UUID `Idempotency-Key` | `202 { message, conversation, activeTurn, recovery }` |
+| `PUT /api/conversations/:id/messages/:messageId/note-edit`, `{ status, accepted, rejected }` | `200` with the assistant message; `400` for counts that do not fit the proposal; `404` for a foreign or missing conversation, message or proposal |
 | `POST /api/conversations/:id/stop`, empty body | `200 { conversation, activeTurn, recovery }` with the queue paused |
 | `POST /api/conversations/:id/resume`, empty body | `200 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/retry`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
@@ -117,6 +118,27 @@ Each owner may send 20 new messages in any 60 seconds. New queued attempts wait 
 answers are running for that owner. An explicit retry counts as a running answer too: above the limit it returns `409`.
 Above the first limit the request returns `429 RATE_LIMITED` with `Retry-After`; a replay is
 not counted. Once a slot opens, a read or the maintenance sweep can start the queued work.
+
+`focusNoteId` names the note open beside chat; it is kept only when the owner can read that
+note. `selection` is `{ blockIds }`, 1 to 50 top-level blocks of that note the user selected as
+the scope of a requested change, and requires `focusNoteId`.
+
+A completed answer may carry `noteEdit`: `{ noteId, baseVersion, operations, state, accepted,
+rejected }`, a proposal to change the focus note. Atlas never applies it. `operations` holds 1
+to 20 changes to top-level blocks, each `replace` or `delete` of a `blockId`, `insertAfter` a
+`blockId` (`null` for the start of the note) or `append` to the end, with new text as Markdown
+(8,000 code units per change, 24,000 per proposal). `baseVersion` is the note's ETag when the
+model read it. The server accepts a proposal only for the turn's focus note, only against
+blocks returned by the model's own read of that note in the same attempt, and only inside the
+selection when the message carried one; any other proposal fails the attempt. `state` is
+`pending`, `stale` once the note's ETag differs from `baseVersion`, or the reviewed outcome
+`applied` or `dismissed`. The client shows a pending proposal inside the note and saves accepted
+blocks through `PUT /api/notes/:id` with `If-Match`, like any other edit. The `note-edit` route
+only records how the review ended for the chat history. `accepted + rejected` never exceeds the
+number of operations, `applied` needs `accepted > 0`, `dismissed` means every change was
+rejected (`rejected` equals the number of operations), and `pending` with zero counts reopens a
+review whose accepted changes were undone. It grants nothing, proves nothing about the note and
+the last write wins. Deleting the note deletes its proposals.
 
 `GET /api/conversations/:id` continues existing work: it reads the private runtime once,
 saves progress or publishes the finished answer, and starts the next queued inputs. It never

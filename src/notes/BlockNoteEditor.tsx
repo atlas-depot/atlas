@@ -6,6 +6,14 @@ import { noteSyntaxHighlighting } from "./code-theme";
 import { createCodePasteHandler } from "./code-detection";
 import { AtlasEditorControls, atlasShadcnComponents } from "./editor-controls";
 import { parseInternalNoteHref } from "./note-metadata";
+import {
+  PendingEditsExtension,
+  reviewShortcutHints,
+  type PendingEditsState,
+  type PendingProposal,
+  type ReviewAction,
+  type ReviewShortcuts,
+} from "./pending-edits";
 import { BlockNoteEditor as CoreEditor } from "@blocknote/core";
 import { useCreateBlockNote, useEditorState } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/shadcn";
@@ -40,6 +48,25 @@ export type NoteEditorHistory = {
   redo: (() => void) | null;
 };
 
+/** What the review bar needs from the pending changes in the open note. */
+export type PendingNoteEdits = PendingEditsState & {
+  shortcuts: ReviewShortcuts;
+  /** Acts on the current change. */
+  run: (action: ReviewAction) => void;
+  acceptAll: () => void;
+  rejectAll: () => void;
+  /** Returns focus to the note when the review bar goes away under it. */
+  focusEditor: () => void;
+  /** Keeps the caret clear of a bar covering the bottom of the note by this many pixels. */
+  setBottomInset: (pixels: number) => void;
+};
+
+/**
+ * A proposal to show for review. `moved` is decided once, when the proposal reaches the note:
+ * true when the open note is not the saved revision Atlas read.
+ */
+export type NoteEditReviewRequest = PendingProposal & { moved: boolean };
+
 type EditorProps = {
   importGeneratedMarkdown?: boolean;
   initialContent: NoteContent;
@@ -50,6 +77,12 @@ type EditorProps = {
   onValidityChange: (valid: boolean) => void;
   onHistoryChange?: (history: NoteEditorHistory | null) => void;
   onOpenNoteLink?: (noteId: string) => void;
+  /** The note this editor shows, when it is saved. Proposals for another note are refused. */
+  noteId?: string;
+  proposal?: NoteEditReviewRequest;
+  onPendingEditsChange?: (edits: PendingNoteEdits | null) => void;
+  /** Top-level blocks of the selection, for a change the user asks Atlas to make to them. */
+  onAskAtlasToEdit?: (blockIds: string[]) => void;
 };
 
 export function BlockNoteEditor(props: EditorProps) {
@@ -133,17 +166,22 @@ function RichDocumentEditor({
   onValidityChange,
   onHistoryChange,
   onOpenNoteLink,
+  noteId,
+  proposal,
+  onPendingEditsChange,
+  onAskAtlasToEdit,
   importedFromMarkdown = false,
 }: EditorProps & { document: BlockNoteDocument; importedFromMarkdown?: boolean }) {
   const contentId = useId();
   const containerRef = useRef<HTMLElement | null>(null);
+  const [reviewAnnouncement, setReviewAnnouncement] = useState("");
   // Initialize with the actual content: importing through replaceBlocks would
   // create an undo entry that could erase the note immediately after opening.
   const editor = useCreateBlockNote({
     schema,
     links,
     initialContent: document.blocks,
-    extensions: [noteSyntaxHighlighting],
+    extensions: [noteSyntaxHighlighting, PendingEditsExtension()],
     pasteHandler: createCodePasteHandler(document.blocks),
     domAttributes: {
       editor: {
@@ -174,6 +212,40 @@ function RichDocumentEditor({
     });
   }, [editor, disabled, canUndo, canRedo, onHistoryChange]);
   useEffect(() => () => onHistoryChange?.(null), [onHistoryChange]);
+
+  useEffect(() => {
+    const pendingEdits = editor.getExtension(PendingEditsExtension);
+    if (!pendingEdits || !onPendingEditsChange) return;
+    const shortcuts = reviewShortcutHints();
+    const publish = () => {
+      setReviewAnnouncement(pendingEdits.store.state.announcement);
+      onPendingEditsChange({
+        ...pendingEdits.store.state,
+        shortcuts,
+        run: (action) => void pendingEdits.run(action),
+        acceptAll: pendingEdits.acceptAll,
+        rejectAll: pendingEdits.rejectAll,
+        focusEditor: () => editor.focus(),
+        setBottomInset: pendingEdits.setBottomInset,
+      });
+    };
+    const unsubscribe = pendingEdits.store.subscribe(publish);
+    return () => {
+      unsubscribe();
+      onPendingEditsChange(null);
+    };
+  }, [editor, onPendingEditsChange]);
+  // Each proposal enters the note once. Later renders, saves and chat refreshes leave the
+  // review as the user has it.
+  const proposedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!proposal || !noteId || proposedKey.current === proposal.key) return;
+    proposedKey.current = proposal.key;
+    editor.getExtension(PendingEditsExtension)?.propose(proposal, {
+      noteId,
+      moved: proposal.moved,
+    });
+  }, [editor, proposal, noteId]);
 
   const lastDocument = useRef(JSON.stringify(editor.document));
   const initialDocument = useRef(canonicalNoteContent(document));
@@ -279,8 +351,11 @@ function RichDocumentEditor({
           }
         }}
       >
-        <AtlasEditorControls onOpenNoteLink={onOpenNoteLink} />
+        <AtlasEditorControls onOpenNoteLink={onOpenNoteLink} onAskAtlasToEdit={onAskAtlasToEdit} />
       </BlockNoteView>
+      <p className="sr-only" aria-live="polite" data-test="pending-edits-announcement">
+        {reviewAnnouncement}
+      </p>
     </section>
   );
 }

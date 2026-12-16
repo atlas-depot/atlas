@@ -49,7 +49,9 @@ import {
   type AssistantConversationMessage,
   type ConversationClient,
 } from "./conversation-store";
+import type { NoteEditProposal, NoteSelection } from "../../shared/note-edits";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { NoteEditStatus } from "./NoteEditStatus";
 import { ResearchRequests } from "./ResearchRequests";
 import { classifyFailure } from "./editor-state";
 import {
@@ -86,16 +88,35 @@ function mergeConversationMessages(
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
-type Ask = { text: string; focusNoteId: string | undefined };
+type Ask = {
+  text: string;
+  focusNoteId: string | undefined;
+  /** Blocks of the focus note the user selected as the scope of a requested change. */
+  selection?: NoteSelection;
+};
+
+/** A proposal carried by an answer of the open conversation, oldest first when listed. */
+export type ChatNoteEdit = {
+  conversationId: string;
+  messageId: string;
+  proposal: NoteEditProposal;
+};
 
 /** The note an answer leads with: its saved revision, even while the editor has unsaved edits. */
 type FocusNote = { id: string; title: string; unsaved: boolean };
 
 /**
- * Unsent composer text. An Ask offered as a draft keeps the note it was asked from, edited or
- * not, until the text is cleared or sent.
+ * Unsent composer text. An Ask offered as a draft keeps the note it was asked from, and the
+ * blocks selected there, edited or not, until the text is cleared or sent.
  */
-type ComposerDraft = { text: string; askedFrom?: { noteId: string | undefined } };
+type ComposerDraft = {
+  text: string;
+  askedFrom?: { noteId: string | undefined; selection?: NoteSelection };
+};
+const draftOf = ({ text, focusNoteId, selection }: Ask): ComposerDraft => ({
+  text,
+  askedFrom: { noteId: focusNoteId, ...(selection ? { selection } : {}) },
+});
 
 export function ChatWorkspace({
   client,
@@ -115,12 +136,27 @@ export function ChatWorkspace({
   onUnauthenticated,
   focusNote,
   asks,
+  waitingAsk,
   onAskStarted,
+  noteEditReviews,
+  onNoteEditsChange,
+  onReviewNoteEdit,
 }: {
+  /** Review outcomes of this session, newer than the loaded history, by message. */
+  noteEditReviews?: Readonly<Record<string, NoteEditProposal>>;
+  /** Reports the proposals of the open conversation whenever they change. */
+  onNoteEditsChange?: (edits: ChatNoteEdit[]) => void;
+  /** The user asks to review a pending proposal in its note. */
+  onReviewNoteEdit?: (edit: ChatNoteEdit) => void;
   /** The saved note open beside chat. */
   focusNote: FocusNote | undefined;
   /** Questions asked from the note, oldest first. */
   asks: readonly Ask[];
+  /**
+   * A queued question still waiting for its note to save. It already belongs to the
+   * conversation open when it was asked, but it does not start until released.
+   */
+  waitingAsk?: Ask;
   onAskStarted: (ask: Ask) => void;
   client: ConversationClient;
   cacheResetToken: number;
@@ -329,11 +365,32 @@ export function ChatWorkspace({
     setActiveConversationId(id);
   }
 
+  // The note workspace shows a pending proposal inside its note; chat only reports them.
+  useEffect(() => {
+    if (!onNoteEditsChange) return;
+    onNoteEditsChange(
+      activeConversationId === null
+        ? []
+        : messages.flatMap((message) =>
+            message.role === "assistant" && message.noteEdit
+              ? [
+                  {
+                    conversationId: activeConversationId,
+                    messageId: message.id,
+                    proposal: message.noteEdit,
+                  },
+                ]
+              : [],
+          ),
+    );
+  }, [messages, activeConversationId, onNoteEditsChange]);
+
   const pendingSendKeyRef = useRef<{
     conversationId: string | null;
     text: string;
     policy: "queue" | "steer";
     focusNoteId: string | undefined;
+    selection: string;
     key: string;
   } | null>(null);
   const pendingCreateKeyRef = useRef<string | null>(null);
@@ -925,7 +982,8 @@ export function ChatWorkspace({
       }
     }
     const ask = asks[0];
-    if (!ask || startedAsk.current === ask || unsentMessage || controlsBusy) return;
+    if (!ask || ask === waitingAsk || startedAsk.current === ask || unsentMessage || controlsBusy)
+      return;
     startedAsk.current = ask;
     onAskStarted(ask);
     if (askOriginRef.current.get(ask) !== conversationLeftRef.current) {
@@ -937,7 +995,7 @@ export function ChatWorkspace({
 
   /** An Ask from a conversation that has since been left becomes a draft; it is never sent here. */
   function offerAskAsDraft(ask: Ask) {
-    setComposer({ text: ask.text, askedFrom: { noteId: ask.focusNoteId } });
+    setComposer(draftOf(ask));
   }
 
   /** Clearing the text drops the note an offered Ask was asked from. */
@@ -953,10 +1011,13 @@ export function ChatWorkspace({
   }
 
   async function submitMessage(policy: "queue" | "steer" = "queue", input?: Ask) {
-    // A failed Ask stays in the composer with its note, so a manual retry repeats it exactly.
-    const draft = input ? { text: input.text, askedFrom: { noteId: input.focusNoteId } } : composer;
+    // A failed Ask stays in the composer with its note and selection, so a manual retry repeats
+    // it exactly, under the same retry key.
+    const draft = input ? draftOf(input) : composer;
     const { text } = draft;
     const noteId = resolveFocus(draft)?.id;
+    const selection = noteId ? draft.askedFrom?.selection : undefined;
+    const selectionKey = JSON.stringify(selection?.blockIds ?? null);
     if (!enabledRef.current || !text.trim() || sending || creating || deletingId !== null) {
       return;
     }
@@ -987,7 +1048,8 @@ export function ChatWorkspace({
         existingSend.conversationId === targetId &&
         existingSend.text === text &&
         existingSend.policy === policy &&
-        existingSend.focusNoteId === noteId
+        existingSend.focusNoteId === noteId &&
+        existingSend.selection === selectionKey
           ? existingSend.key
           : crypto.randomUUID();
       pendingSendKeyRef.current = {
@@ -995,12 +1057,18 @@ export function ChatWorkspace({
         text,
         policy,
         focusNoteId: noteId,
+        selection: selectionKey,
         key: sendKey,
       };
 
       const sent = await client.send(
         targetId,
-        { text, policy, ...(noteId ? { focusNoteId: noteId } : {}) },
+        {
+          text,
+          policy,
+          ...(noteId ? { focusNoteId: noteId } : {}),
+          ...(selection ? { selection } : {}),
+        },
         sendKey,
       );
       if (!isCurrentOpenRequest(watchId, targetId)) {
@@ -1732,6 +1800,27 @@ export function ChatWorkspace({
                                 )}
                               </ul>
                             ) : null}
+                            {message.status === "completed" && message.noteEdit ? (
+                              <NoteEditStatus
+                                proposal={noteEditReviews?.[message.id] ?? message.noteEdit}
+                                noteTitle={
+                                  notes.find(
+                                    (note) =>
+                                      note.id.toLowerCase() ===
+                                      message.noteEdit?.noteId.toLowerCase(),
+                                  )?.title ?? null
+                                }
+                                disabled={!enabled || !onReviewNoteEdit}
+                                onReview={() =>
+                                  message.noteEdit &&
+                                  onReviewNoteEdit?.({
+                                    conversationId: activeRead.conversation.id,
+                                    messageId: message.id,
+                                    proposal: message.noteEdit,
+                                  })
+                                }
+                              />
+                            ) : null}
                             {message.status === "completed" &&
                               message.citations.some(
                                 (citation) =>
@@ -1863,6 +1952,8 @@ export function ChatWorkspace({
               ref={composerRef}
               id={composerId}
               className="chat-composer-input"
+              // Note review shortcuts also work from here while a review is open.
+              data-review-shortcuts=""
               onDragOver={allowNoteCopy}
               rows={1}
               maxLength={100_000}
