@@ -632,3 +632,90 @@ it("recovers a completed draft after the writer process exits", async () => {
   expect(f.submissions).toHaveLength(0);
   expect(f.inspections()).toBe(0);
 });
+
+it("relays live text only for the owner's running run and withdraws it once the run stops", async () => {
+  const f = await fixture();
+  const backend = f.manager();
+  const runId = await f.start(backend);
+  await backend.read(f.owner, runId);
+  const followed: unknown[] = [];
+  let cancelDuringStream = false;
+  f.runtime.follow = async function* (reference) {
+    followed.push(reference);
+    yield { text: "Keep", settled: false };
+    if (cancelDuringStream) {
+      await backend.cancel(f.owner, runId);
+      // Past the window in which the last access check is trusted.
+      f.advance(1_001);
+    }
+    yield { text: "Keep 42.", settled: !cancelDuringStream };
+  };
+  const collect = async (owner: string) => {
+    const events = [];
+    for await (const event of backend.follow(owner, runId, new AbortController().signal))
+      events.push(event);
+    return events;
+  };
+
+  expect(await collect(randomUUID())).toEqual([{ type: "end", reason: "idle" }]);
+  expect(followed).toEqual([]);
+
+  expect(await collect(f.owner)).toEqual([
+    { type: "preview", turnId: runId, text: "Keep" },
+    { type: "preview", turnId: runId, text: "Keep 42." },
+    { type: "end", reason: "finished" },
+  ]);
+  expect(followed).toEqual([{ sessionId: `session-${runId}`, deliveryId: `delivery-${runId}` }]);
+
+  cancelDuringStream = true;
+  expect(await collect(f.owner)).toEqual([
+    { type: "preview", turnId: runId, text: "Keep" },
+    { type: "preview", turnId: runId, text: "" },
+    { type: "end", reason: "closed" },
+  ]);
+  // A stopped run opens no stream at all.
+  expect(await collect(f.owner)).toEqual([{ type: "end", reason: "idle" }]);
+  expect(followed).toHaveLength(2);
+});
+
+it("withdraws live text when the run stops while the model is quiet or its stream then ends", async () => {
+  const followStopped = async (quiet: boolean) => {
+    const f = await fixture();
+    const backend = f.manager();
+    const runId = await f.start(backend);
+    await backend.read(f.owner, runId);
+    let upstream = "open";
+    f.runtime.follow = async function* (_reference, signal) {
+      yield { text: "Keep", settled: false };
+      await backend.cancel(f.owner, runId);
+      // No more text. A quiet stream stays open until the relay stops it; another one ends.
+      await new Promise<void>((resolve) => {
+        const ended = setTimeout(resolve, quiet ? 5_000 : 0);
+        signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(ended);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      upstream = signal.aborted ? "stopped by the relay" : "ended";
+    };
+    const events = [];
+    for await (const event of backend.follow(f.owner, runId, new AbortController().signal))
+      events.push(event);
+    return { runId, events, upstream };
+  };
+
+  for (const quiet of [true, false]) {
+    const { runId, events, upstream } = await followStopped(quiet);
+    expect(events).toEqual([
+      { type: "preview", turnId: runId, text: "Keep" },
+      { type: "preview", turnId: runId, text: "" },
+      { type: "end", reason: "closed" },
+    ]);
+    // A quiet stream is withdrawn by the periodic check, not when the runtime finally ends it.
+    expect(upstream).toBe(quiet ? "stopped by the relay" : "ended");
+  }
+});

@@ -213,6 +213,62 @@ describe("conversation client and presentation helpers", () => {
     expect(previews).toEqual(["Meeting"]);
   });
 
+  // One network chunk per frame. The body ignores the request signal, like a read that has
+  // already resolved when the caller stops.
+  const streamOf = (frames: string[]) =>
+    vi.fn<typeof fetch>(async () => {
+      const chunks = frames.map((frame) => new TextEncoder().encode(frame));
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            const chunk = chunks.shift();
+            if (chunk) controller.enqueue(chunk);
+            else controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream; charset=utf-8" } },
+      );
+    });
+  const preview = (offset: number, text: string) =>
+    `event: preview\ndata: ${JSON.stringify({ turnId, offset, text })}\n\n`;
+
+  it("hands no preview to a caller that stopped following", async () => {
+    const frames = [preview(0, "Meeting"), preview(7, " at noon")];
+    const stopped = streamOf(frames);
+    const previews: string[] = [];
+    expect(
+      await createConversationClient(stopped).stream(conversationId, {
+        signal: AbortSignal.abort(),
+        onPreview: (value) => previews.push(value.text),
+      }),
+    ).toBe("closed");
+    expect(stopped).not.toHaveBeenCalled();
+
+    const following = new AbortController();
+    expect(
+      await createConversationClient(streamOf(frames)).stream(conversationId, {
+        signal: following.signal,
+        onPreview: (value) => {
+          previews.push(value.text);
+          following.abort();
+        },
+      }),
+    ).toBe("closed");
+    expect(previews).toEqual(["Meeting"]);
+  });
+
+  it("never shows a preview past its length cap", async () => {
+    const previews: number[] = [];
+    const reason = await createConversationClient(
+      streamOf([preview(0, "Meeting"), preview(7, "x".repeat(100_000))]),
+    ).stream(conversationId, {
+      signal: new AbortController().signal,
+      onPreview: (value) => previews.push(value.text.length),
+    });
+    expect(reason).toBe("closed");
+    expect(previews).toEqual([7]);
+  });
+
   it("formats conversation labels and distinguishes completed, no-support, and incomplete answers", () => {
     expect(formatConversationLabel(sampleConversation)).toBe("2026-11-10 12:00:00 UTC");
     expect(formatConversationLabel({ ...sampleConversation, title: "Library meeting" })).toBe(

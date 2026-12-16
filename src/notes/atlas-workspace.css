@@ -396,6 +396,15 @@
   padding-block: 8px;
 }
 
+/* Text still being written: muted and marked at the edge so it never reads as saved text. */
+.enhanced-note-preview {
+  min-width: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
 .enhanced-note-body:empty {
   display: none;
 }

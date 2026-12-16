@@ -107,6 +107,10 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         verified();
         return organizeClient.cancel(...args);
       },
+      stream: async (...args) => {
+        verified();
+        return organizeClient.stream(...args);
+      },
       handoff: async (...args) => {
         verified();
         return organizeClient.handoff(...args);

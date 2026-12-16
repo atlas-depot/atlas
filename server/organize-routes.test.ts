@@ -6,6 +6,9 @@ import { noteTag } from "./db/notes.ts";
 import { createOrganizeRoutes, type OrganizeService } from "./organize-routes.ts";
 import type { OrganizeRunState } from "./organize-runs.ts";
 
+// The promised cap, stated here so a changed server limit fails the test.
+const MAX_OPEN_STREAMS_PER_OWNER = 4;
+
 const noteId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";
 const ownerId = "synthetic-owner";
@@ -338,4 +341,71 @@ describe("organizer HTTP boundary", () => {
       for (const operation of Object.values(backend)) expect(operation).not.toHaveBeenCalled();
     },
   );
+  it("streams a run's live text only to its owner and only when a preview is available", async () => {
+    const follow = vi.fn<NonNullable<OrganizeService["follow"]>>(async function* () {
+      yield { type: "preview", turnId: runId, text: "## Draft" };
+      yield { type: "end", reason: "finished" };
+    });
+    const peek = vi.fn<NonNullable<OrganizeService["peek"]>>().mockResolvedValue(false);
+    const path = `/api/organize-runs/${runId}/stream`;
+
+    expect((await app(service()).request(path)).status).toBe(503);
+    expect((await app({ ...service(), follow, peek }, false).request(path)).status).toBe(401);
+    expect((await app({ ...service(), follow, peek }).request(path)).status).toBe(404);
+    expect(follow).not.toHaveBeenCalled();
+
+    peek.mockResolvedValue(true);
+    const backend = { ...service(), follow, peek };
+    const response = await app(backend).request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+    expect(await response.text()).toBe(
+      ": open\n\n" +
+        `event: preview\ndata: {"turnId":"${runId}","offset":0,"text":"## Draft"}\n\n` +
+        'event: end\ndata: {"reason":"finished"}\n\n',
+    );
+    expect(peek).toHaveBeenLastCalledWith(ownerId, runId);
+    expect(follow).toHaveBeenCalledExactlyOnceWith(ownerId, runId, expect.any(AbortSignal));
+    // Following never reads, advances or cleans up the run.
+    expect(backend.read).not.toHaveBeenCalled();
+  });
+  it(`holds at most ${MAX_OPEN_STREAMS_PER_OWNER} open preview streams per owner until one closes`, async () => {
+    // Each relay stays open until its client leaves, like a run waiting on the model.
+    const follow = vi.fn<NonNullable<OrganizeService["follow"]>>(
+      async function* (_owner, _id, signal) {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        yield { type: "end", reason: "closed" };
+      },
+    );
+    const peek = vi.fn<NonNullable<OrganizeService["peek"]>>().mockResolvedValue(true);
+    const routes = new Hono<AuthEnv>();
+    routes.use(
+      "*",
+      requireAuth(async (request) => ({ userId: request.headers.get("X-Test-Owner") ?? ownerId })),
+    );
+    routes.route("/api", createOrganizeRoutes({ ...service(), follow, peek }));
+    const clients: AbortController[] = [];
+    const open = (owner = ownerId) => {
+      const client = new AbortController();
+      clients.push(client);
+      return routes.request(`/api/organize-runs/${runId}/stream`, {
+        headers: { "X-Test-Owner": owner },
+        signal: client.signal,
+      });
+    };
+    try {
+      for (let index = 0; index < MAX_OPEN_STREAMS_PER_OWNER; index += 1)
+        expect((await open()).status).toBe(200);
+      const refused = await open();
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toMatchObject({ error: { code: "RATE_LIMITED" } });
+      expect(follow).toHaveBeenCalledTimes(MAX_OPEN_STREAMS_PER_OWNER);
+      expect((await open("other-owner")).status).toBe(200);
+
+      clients[0]!.abort();
+      await expect.poll(async () => (await open()).status).toBe(200);
+    } finally {
+      for (const client of clients) client.abort();
+    }
+  });
 });
