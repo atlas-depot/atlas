@@ -336,10 +336,12 @@ it("leads a retry and a regeneration with the note open when the question was as
 
   f.fake.observe(f.result([open], [{ source: open.source, excerpt: "Onat" }]));
   await f.first.refresh(f.owner, f.id);
-  await notes.update(f.owner, open.noteId, open.revision, {
-    title: "Demo day",
-    content: "Talha prepares the deck.",
-  });
+  expect(
+    await notes.update(f.owner, open.noteId, open.revision, {
+      title: "Demo day",
+      content: "Talha prepares the deck.",
+    }),
+  ).toMatchObject({ status: "saved" });
   f.fake.observe({ status: "running", text: "" });
   const regenerated = await f.first.regenerate(f.owner, f.id, retried.value.id, randomUUID());
   if (regenerated.status !== "saved") throw new Error("Regeneration not started");
