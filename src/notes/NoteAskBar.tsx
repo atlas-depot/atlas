@@ -68,8 +68,6 @@ export function NoteAskBar({
           value={text}
           placeholder={scoped ? "Describe the change" : "Ask anything"}
           autoComplete="off"
-          // Note review shortcuts also work from here while a review is open.
-          data-review-shortcuts=""
           onKeyDown={(event) => {
             if (event.key === "Escape" && scoped && !text) onClearSelection?.();
           }}
