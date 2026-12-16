@@ -188,7 +188,8 @@ export const answerOutputSchema = {
     status: {
       type: "string",
       enum: ["no-support", "completed"],
-      description: "After writing the claims array, use no-support if empty, otherwise completed.",
+      description:
+        "After writing the claims array, use completed when it has claims or noteEdit proposes a change, otherwise no-support.",
     },
     noteEdit: {
       type: "object",
