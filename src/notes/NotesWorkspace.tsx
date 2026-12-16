@@ -2136,7 +2136,10 @@ export function NotesWorkspace({
         {canShowChat && (
           <ChatWorkspace
             focusNote={
-              saved ? { id: saved.note.id, title: saved.note.title, unsaved: dirty } : undefined
+              // The server leaves out a deleted note, so chat must not name one known to be gone.
+              saved && saveState !== "missing"
+                ? { id: saved.note.id, title: saved.note.title, unsaved: dirty }
+                : undefined
             }
             asks={asks}
             onAskStarted={(ask) =>

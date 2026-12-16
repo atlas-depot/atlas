@@ -681,6 +681,23 @@ test("chat on a phone names the note an answer leads with and can answer without
   await expect(composer).toHaveAccessibleDescription("Answer leads with Deploy log");
 });
 
+test("chat stops naming the open note once a save finds it deleted", async ({ page }) => {
+  await setupChat(page);
+  await openChat(page);
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await expect(composer).toHaveAccessibleDescription("Answer leads with Runbook");
+  await page.route(`**/api/notes/${note.id}`, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Gone" } } });
+  });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Runbook, edited");
+  await title.press("ControlOrMeta+s");
+  await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toBeVisible();
+  // The server leaves out a deleted note, so chat must not say the answer leads with it.
+  await expect(composer).toHaveAccessibleDescription("");
+});
+
 async function recheckSession(page: Page) {
   const session = gate();
   const sessionStarted = gate();
