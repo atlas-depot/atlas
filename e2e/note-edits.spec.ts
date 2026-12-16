@@ -84,6 +84,14 @@ const proposals = {
       markdown: `- ${words.slice(0, half).join(" ")}\n- ${words.slice(half).join(" ")}`,
     },
   ],
+  // A list item rewritten together with its nested item.
+  nested: [
+    {
+      op: "replace",
+      blockId: "item",
+      markdown: "- Ship the beta\n  - Invite the first ten testers",
+    },
+  ],
   table: [{ op: "append", markdown: "| Task | Owner |\n| --- | --- |\n| Copy | Marketing |" }],
   selection: [{ op: "replace", blockId: "owner", markdown: "Marketing signs off the final copy." }],
 } satisfies Record<string, NoteEditOperation[]>;
@@ -534,6 +542,8 @@ test("Accept keeps the block id across types: heading, list item, and a paragrap
 }) => {
   const { saves } = await openWithProposal(page, "types", typeBlocks);
   await expect(position(page)).toHaveText("Change 1 of 3");
+  // The preview is what Accept saves, kept nested blocks included.
+  await expect(suggested(page).nth(1)).toContainText("Invite testers");
   await action(page, "More review actions").click();
   await page.getByRole("menuitem", { name: "Accept all (3)" }).click();
   await expect.poll(() => saves.length).toBe(1);
@@ -552,6 +562,15 @@ test("Accept keeps the block id across types: heading, list item, and a paragrap
   ]);
   // Nested blocks belong to the note, not the suggestion: they stay under the replacement.
   expect(saves[0][1].children?.map(({ id }) => id)).toEqual(["item-child"]);
+});
+
+test("a replacement that rewrites the nested blocks saves them once", async ({ page }) => {
+  const { saves } = await openWithProposal(page, "nested", typeBlocks);
+  await expect(suggested(page)).toContainText("Invite the first ten testers");
+  await expect(suggested(page)).not.toContainText("Invite testers");
+  await action(page, "Accept change").click();
+  await expect.poll(() => saves.length).toBe(1);
+  expect(saves[0][1].children?.map(textOf)).toEqual(["Invite the first ten testers"]);
 });
 
 test("Accept all and Reject all sit in the overflow menu; Accept all is one undo step", async ({

@@ -476,6 +476,7 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
       const blockId = noteEditTarget(op);
       if (seen.has(id)) continue; // One change per target and operation.
       seen.add(id);
+      const target = blockId === null ? null : findBlock(doc, blockId);
       let blocks: Block[] = [];
       let previewHTML = "";
       let unreadable = false;
@@ -488,13 +489,20 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
               .success
           )
             blocks = [];
+          // A replacement keeps the target's nested blocks unless it brings its own, and the
+          // preview shows the kept blocks too: it is exactly what Accept saves.
+          const [first, ...rest] = blocks;
+          if (op.op === "replace" && first && first.children.length === 0 && target)
+            blocks = [
+              { ...first, children: (editor.getBlock(op.blockId)?.children ?? []) as Block[] },
+              ...rest,
+            ];
           previewHTML = blocks.length ? editor.blocksToHTMLLossy(blocks) : "";
         } catch {
           blocks = [];
         }
         unreadable = blocks.length === 0;
       }
-      const target = blockId === null ? null : findBlock(doc, blockId);
       const sticky = revisionMoved || unreadable;
       const entry: Entry = {
         id,
@@ -542,13 +550,12 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
           // The first new block takes over the target's id, so citations anchored to it survive.
           // replaceBlocks walks the pre-change document and deletes by position, so the reused
           // id never collides with the block it replaces.
-          // Nested blocks belong to the note, not to the suggestion: they stay under the
-          // replacement.
+          // The proposal already holds the nested blocks to save: the target's own when the
+          // suggestion brings none, otherwise the suggestion's, which rewrite them.
           const [first, ...rest] = entry.blocks;
-          const children = editor.getBlock(anchor)?.children ?? [];
           const { insertedBlocks } = editor.replaceBlocks(
             [anchor],
-            [{ ...first, id: anchor, children: [...first.children, ...children] }, ...rest],
+            [{ ...first, id: anchor }, ...rest],
           );
           const last = insertedBlocks[insertedBlocks.length - 1];
           if (last) reanchor.set(anchor, last.id);
