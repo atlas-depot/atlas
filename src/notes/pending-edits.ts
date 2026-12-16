@@ -517,12 +517,14 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
         snapshot: op.op === "replace" || op.op === "delete" ? (target?.node ?? null) : null,
         sticky,
       };
-      // Review in document order; text inserted after a block follows that block's own edit.
+      // Review and apply in document order. Text inserted after a block follows that block's
+      // replacement and precedes its removal, so accepting in order, or all at once, keeps both.
       const order =
-        (target?.pos ?? (op.op === "insertAfter" && blockId === null ? 0 : doc.content.size)) * 2;
+        (target?.pos ?? (op.op === "insertAfter" && blockId === null ? 0 : doc.content.size)) * 3;
       entries.push({
         entry: refresh(entry, doc),
-        order: order + (op.op === "insertAfter" ? 1 : op.op === "append" ? 2 : 0),
+        order:
+          order + (op.op === "insertAfter" ? 1 : op.op === "delete" || op.op === "append" ? 2 : 0),
       });
     }
     entries.sort((a, b) => a.order - b.order);

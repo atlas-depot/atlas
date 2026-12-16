@@ -91,6 +91,11 @@ const proposals = {
       markdown: "- Ship the beta\n  - Invite the first ten testers",
     },
   ],
+  // Text inserted after a block that the same proposal removes.
+  anchor: [
+    { op: "delete", blockId: "history" },
+    { op: "insertAfter", blockId: "history", markdown: "New closing note." },
+  ],
   table: [{ op: "append", markdown: "| Task | Owner |\n| --- | --- |\n| Copy | Marketing |" }],
   selection: [{ op: "replace", blockId: "owner", markdown: "Marketing signs off the final copy." }],
 } satisfies Record<string, NoteEditOperation[]>;
@@ -653,6 +658,23 @@ test("focus stays in the bar when Accept goes away with a stale change", async (
   await expect(position(page)).toHaveText("Change 1 of 2");
   await expect(action(page, "Accept change")).toHaveCount(0);
   await expect(action(page, "Reject change")).toBeFocused();
+});
+
+test("text inserted after a block comes before that block's removal, so Accept all keeps both", async ({
+  page,
+}) => {
+  const { saves } = await openWithProposal(page, "anchor");
+  await expect(position(page)).toHaveText("Change 1 of 2");
+  await expect(detail(page)).toHaveText("Insert · suggested by Atlas, not saved yet");
+  await action(page, "More review actions").click();
+  await page.getByRole("menuitem", { name: "Accept all (2)" }).click();
+  await expect.poll(() => saves.length).toBe(1);
+  expect(outline(saves[0])).toEqual([
+    ["heading", "Launch checklist"],
+    ["paragraph", wordyText],
+    ["paragraph", "Marketing owns the final copy."],
+    ["paragraph", "New closing note."],
+  ]);
 });
 
 test("a stale change shows why and offers only Reject", async ({ page }) => {
