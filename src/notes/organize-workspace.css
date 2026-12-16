@@ -315,28 +315,15 @@
 }
 
 .organize-workspace[hidden],
-.organize-instruction-field[hidden],
 .ai-draft-list:empty {
   display: none;
 }
 
-.ai-draft-list,
-.organize-toolbar,
-.organize-instruction-field {
-  display: grid;
-}
-
 .ai-draft-list {
+  display: grid;
   gap: 1rem;
 }
 
-.organize-toolbar,
-.organize-instruction-field {
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-.organize-generate-actions,
 .organize-progress-actions {
   display: flex;
   align-items: center;
@@ -353,8 +340,7 @@
   background: var(--organize-surface);
 }
 
-.organize-request-form textarea,
-.organize-instruction-field input {
+.organize-request-form textarea {
   width: 100%;
   font-size: 1rem;
 }

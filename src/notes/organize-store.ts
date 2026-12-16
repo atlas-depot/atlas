@@ -2,6 +2,13 @@ import { z } from "zod";
 import { noteTextSchema } from "../../shared/document";
 import { apiErrorSchema, ifMatchSchema, readRevision } from "../../shared/http";
 import { noteDraftSchema, organizeWorkSchema, type NoteDraft } from "../../shared/drafts";
+import {
+  noteEnhancementSchema,
+  noteEnhancementsSchema,
+  updateNoteEnhancementSchema,
+  type NoteEnhancement,
+} from "../../shared/enhancements";
+import type { NoteContent } from "../../shared/document";
 import { organizeInputSchema, type OrganizeInput } from "../../shared/organize-input";
 import { organizeRunResponseSchema, organizeStartResponseSchema } from "../../shared/organize";
 import {
@@ -15,6 +22,7 @@ import {
 import { boundedFetch } from "../lib/http";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 
+const versionSchema = z.number().int().positive();
 const recoverableRequestSummarySchema = z.strictObject({
   runId: z.uuid(),
   expiresAt: z.iso.datetime(),
@@ -52,6 +60,12 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
   async function draft(result: Response): Promise<NoteDraft> {
     const value = noteDraftSchema.parse(await result.json());
     if (readRevision(result.headers) !== value.etag) throw new Error("Unexpected draft revision.");
+    return value;
+  }
+  async function enhancement(result: Response): Promise<NoteEnhancement> {
+    const value = noteEnhancementSchema.parse(await result.json());
+    if (readRevision(result.headers) !== value.etag)
+      throw new Error("Unexpected Enhanced notes revision.");
     return value;
   }
   const id = (value: string) => noteIdSchema.parse(value);
@@ -116,6 +130,29 @@ export function createOrganizeClient(request: typeof fetch = globalThis.fetch) {
     },
     async handoff(runId: string) {
       return draft(await response(`/organize-runs/${id(runId)}/handoff`, { method: "POST" }));
+    },
+    /** Publishes a saved note's finished run as the note's next Enhanced version. */
+    async enhance(runId: string) {
+      return enhancement(await response(`/organize-runs/${id(runId)}/enhance`, { method: "POST" }));
+    },
+    async readEnhanced(noteId: string) {
+      return noteEnhancementsSchema.parse(
+        await (await response(`/notes/${id(noteId)}/enhanced`)).json(),
+      );
+    },
+    async readEnhancedVersion(noteId: string, version: number) {
+      const path = `/notes/${id(noteId)}/enhanced/versions/${versionSchema.parse(version)}`;
+      return noteEnhancementSchema.parse(await (await response(path)).json());
+    },
+    /** Hand edits apply to the current version only. */
+    async updateEnhanced(noteId: string, content: NoteContent, etag: string) {
+      return enhancement(
+        await response(`/notes/${id(noteId)}/enhanced`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", "If-Match": ifMatchSchema.parse(etag) },
+          body: JSON.stringify(updateNoteEnhancementSchema.parse({ content })),
+        }),
+      );
     },
     async readDraft(draftId: string, options?: { includeOriginal?: boolean }) {
       const query = options?.includeOriginal ? "?include=original" : "";
