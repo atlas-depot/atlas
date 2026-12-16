@@ -469,7 +469,7 @@ test("a publish the server keeps failing stops with an error instead of retrying
   expect(attempts).toBe(stopped);
 });
 
-test("a running generation reconnects after reload and Cancel never publishes", async ({
+test("a generation already running when the note opens survives a failed poll and Cancel never publishes", async ({
   page,
 }) => {
   const state = await serveEnhanced(page);
