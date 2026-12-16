@@ -306,6 +306,19 @@ it("takes a proposal's note and version from Atlas's own read, and its text from
   });
 });
 
+it("tells a start-of-note insert apart from an insert after a block whose ID is start", () => {
+  const reply = editing([
+    { op: "insertAtStart", markdown: "# Plan" },
+    { op: "insertAfter", blockId: "start", markdown: "More." },
+  ]);
+  expect(
+    resolveAnswer(reply, evidence, false, {
+      openNote: { ...openNote, blockIds: ["start"] },
+      focus: { noteId: source.noteId, blockIds: null },
+    }),
+  ).toMatchObject({ ok: true, answer: { noteEdit: { operations: { length: 2 } } } });
+});
+
 it("reads a long block ID the model mistyped by a character as the block it read", () => {
   // A live reply dropped one character of a UUID and the whole answer was rejected.
   const first = "0a7a89d8-fbbf-4e49-a4ce-e33113138f80";

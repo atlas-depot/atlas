@@ -39,10 +39,13 @@ export function noteEditTarget(operation: NoteEditOperation): string | null {
   return operation.op === "append" ? null : operation.blockId;
 }
 
-/** Stable identity of one change within a proposal, also its review key in the editor. */
+/**
+ * Stable identity of one change within a proposal, also its review key in the editor. The start
+ * of the note has a key without a colon, so no block ID, not even "start", can collide with it.
+ */
 export function noteEditChangeId(operation: NoteEditOperation): string {
   if (operation.op === "append") return "append:end";
-  return `${operation.op}:${operation.blockId ?? "start"}`;
+  return operation.blockId === null ? "start" : `${operation.op}:${operation.blockId}`;
 }
 
 export const noteEditOperationsSchema = z

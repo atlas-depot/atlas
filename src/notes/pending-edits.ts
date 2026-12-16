@@ -33,7 +33,7 @@ type Outcome = "accepted" | "rejected";
 
 /** What the host and the review bar see. */
 export type PendingChange = {
-  /** Stable within one proposal: `${op}:${blockId ?? "start"}`. */
+  /** Stable within one proposal: `${op}:${blockId}`, `start` or `append:end`. */
   id: string;
   op: ProposalOp["op"];
   blockId: string | null;
