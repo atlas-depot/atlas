@@ -20,6 +20,7 @@ import {
   conversationTurnInputs,
 } from "./conversation-schema.ts";
 import { createConversationStore } from "./conversations.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import { createConversationContextStore, lockContextSources } from "./conversation-contexts.ts";
 import { CONTEXT_LIMITS, type ContextCompactor } from "../conversation-context.ts";
@@ -315,6 +316,57 @@ it("counts the steer focus instruction before sending a prompt at the byte limit
   });
   expect(f.fake.calls.steer).toHaveLength(0);
   expect((await f.store.read(f.owner, f.id))?.recovery?.reason).toBe("context_budget");
+});
+
+it("leads a retry and a regeneration with the note open when the question was asked", async () => {
+  const f = await fixture();
+  const notes = createNoteStore(database.db);
+  const open = await f.note("Demo day", "Onat prepares the deck.");
+  const focus = `search_notes noteId "${open.noteId}"`;
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Who?", focusNoteId: open.noteId });
+  f.fake.observe({ status: "failed", text: "" });
+  await f.first.refresh(f.owner, f.id);
+  const failed = (await f.history()).at(-1)!;
+  if (failed.role !== "assistant") throw new Error("Missing incomplete answer");
+
+  f.fake.observe({ status: "running", text: "" });
+  const retried = await f.first.retry(f.owner, f.id, failed.turnId, randomUUID());
+  if (retried.status !== "saved") throw new Error("Retry not started");
+  expect(f.fake.calls.submit.at(-1)).toMatchObject({ key: retried.value.id });
+  expect(f.fake.calls.submit.at(-1)?.message).toContain(focus);
+
+  f.fake.observe(f.result([open], [{ source: open.source, excerpt: "Onat" }]));
+  await f.first.refresh(f.owner, f.id);
+  expect(
+    await notes.update(f.owner, open.noteId, open.revision, {
+      title: "Demo day",
+      content: "Talha prepares the deck.",
+    }),
+  ).toMatchObject({ status: "saved" });
+  f.fake.observe({ status: "running", text: "" });
+  const regenerated = await f.first.regenerate(f.owner, f.id, retried.value.id, randomUUID());
+  if (regenerated.status !== "saved") throw new Error("Regeneration not started");
+  expect(f.fake.calls.submit.at(-1)).toMatchObject({ key: regenerated.value.id });
+  expect(f.fake.calls.submit.at(-1)?.message).toContain(focus);
+});
+
+it("answers without the open note when it is deleted before the question runs", async () => {
+  const f = await fixture();
+  const notes = createNoteStore(database.db);
+  const open = await f.note("Demo day", "Onat prepares the deck.");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "First" });
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Who?", focusNoteId: open.noteId });
+  expect(await notes.delete(f.owner, open.noteId, open.revision)).toEqual({ status: "deleted" });
+
+  f.fake.observe(f.result([], [], "Nothing saved."));
+  await f.first.refresh(f.owner, f.id);
+  expect(f.fake.calls.submit).toHaveLength(2);
+  const prompt = f.fake.calls.submit[1]!.message;
+  expect(prompt).toMatch(/Who\?$/);
+  expect(prompt).not.toContain(open.noteId);
+  expect(prompt).not.toContain("Open note");
+  await f.first.refresh(f.owner, f.id);
+  expect((await f.history()).at(-1)).toMatchObject({ role: "assistant", status: "no-support" });
 });
 
 it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {
@@ -766,6 +818,63 @@ it.each([
     status: "no-support",
     inputIds: [question.value.id, steer.value.id],
   });
+});
+
+it("repeats an answer that ended without its reply once, in a fresh session", async () => {
+  const f = await fixture();
+  const answers = async () => (await f.history()).filter((message) => message.role === "assistant");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Question" });
+  f.fake.observe({ status: "failed", text: "I will answer.", noReply: true });
+  // Two processes see the failure; only one retry exists and it uses its own session.
+  await Promise.all([f.first.refresh(f.owner, f.id), f.second.refresh(f.owner, f.id)]);
+  await f.first.refresh(f.owner, f.id);
+  // Concurrent passes may resend under the same key; the runtime delivers each key once.
+  const attempts = () =>
+    new Set(f.fake.calls.submit.map((call) => `${call.sessionId} ${call.key}`));
+  expect(attempts().size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.sessionId)).size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.message))).toEqual(new Set(["Question"]));
+  // The retry fails the same way and is not repeated again.
+  await f.first.refresh(f.owner, f.id);
+  await f.first.refresh(f.owner, f.id);
+  expect(attempts().size).toBe(2);
+  // The history lists the retry in place of the answer it superseded.
+  const stored = await database.db
+    .select({ id: conversationTurns.id, retryOfId: conversationTurns.retryOfId })
+    .from(conversationTurns)
+    .where(eq(conversationTurns.conversationId, f.id));
+  const retry = stored.find((turn) => turn.retryOfId);
+  expect(stored).toHaveLength(2);
+  expect(await answers()).toMatchObject([
+    { status: "incomplete", reason: "failed", turnId: retry!.id },
+  ]);
+  // Any other failure is left to the user's own Retry.
+  const other = await fixture();
+  await other.first.send(other.owner, other.id, randomUUID(), { text: "Question" });
+  other.fake.observe({ status: "failed", text: "" });
+  await other.first.refresh(other.owner, other.id);
+  await other.first.refresh(other.owner, other.id);
+  expect(other.fake.calls.submit).toHaveLength(1);
+  // An answer the user retried stays listed above its retry.
+  const failed = (await other.history()).find((message) => message.role === "assistant");
+  if (failed?.role !== "assistant") throw new Error("No failed answer");
+  await other.first.retry(other.owner, other.id, failed.turnId, randomUUID());
+  await other.first.refresh(other.owner, other.id);
+  expect((await other.history()).filter((message) => message.role === "assistant")).toHaveLength(2);
+  // A late automatic retry does not add a second replacement beside the user's.
+  const inputIds = await createConversationTurns(database.db).attemptInputs(
+    other.owner,
+    other.id,
+    failed.turnId,
+  );
+  expect(
+    await createConversationTurns(database.db).startAttempt(
+      other.owner,
+      other.id,
+      automaticRetryOperation(failed.turnId),
+      { inputIds: inputIds!, retryOfId: failed.turnId },
+    ),
+  ).toEqual({ status: "conflict" });
 });
 
 it("counts an explicit retry against the owner's running answers", async () => {

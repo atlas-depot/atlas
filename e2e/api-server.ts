@@ -27,7 +27,7 @@ import { createConversationTurns } from "../server/db/conversation-turns.ts";
 import { createNoteIndexStore } from "../server/db/note-index.ts";
 import { createNoteIndexJobs } from "../server/db/note-index-jobs.ts";
 import { createNoteSearchStore } from "../server/db/note-search.ts";
-import { createSearchAdmission } from "../server/db/note-search-admission.ts";
+import { createSearchAdmission, instantSearchBudget } from "../server/db/note-search-admission.ts";
 import { createNoteStore, noteTag } from "../server/db/notes.ts";
 import { createOrganizeRunStore } from "../server/db/organize-runs.ts";
 import { createDurableOrganizeRuns } from "../server/organize-runs.ts";
@@ -140,6 +140,7 @@ export default async function setup() {
     const indexStore = createNoteIndexStore(database.db);
     const searchStore = createNoteSearchStore(database.db);
     const admitSearch = createSearchAdmission(database.db);
+    const admitInstantSearch = createSearchAdmission(database.db, instantSearchBudget);
     // Deterministic acceptance markers replace live model output. The long answer forces
     // compaction before the next turn; the summary marker then proves compacted context was used.
     const sessionSubmissions = new Map<
@@ -347,6 +348,7 @@ export default async function setup() {
         indexing: indexJobs,
         search: searchStore,
         admitSearch,
+        admitInstantSearch,
         embedSearch: async (query) => syntheticEmbedding(query),
         onNoteSaved: indexSavedNote,
         authRoutes,

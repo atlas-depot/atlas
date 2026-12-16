@@ -21,6 +21,7 @@ import {
 } from "../../shared/conversations.ts";
 import { noteSelectionSchema } from "../../shared/note-edits.ts";
 import { noteEditFocus } from "../note-edit-focus.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import { admitConversationInput, expireConversationAdmissions } from "./conversation-admission.ts";
 import type { openDatabase } from "./connection.ts";
 import { enqueueTurnCleanup } from "./conversation-cleanup.ts";
@@ -444,7 +445,8 @@ export function createConversationTurns(db: Database) {
           .select({
             id: conversationMessages.id,
             text: conversationMessages.text,
-            focusNoteId: conversationMessages.focusNoteId,
+            // A focus note deleted since the message was sent is dropped, not named.
+            focusNoteId: notes.id,
             selectionBlockIds: conversationMessages.selectionBlockIds,
             steer: conversationTurnInputs.steer,
             deliveryId: conversationTurnInputs.deliveryId,
@@ -453,6 +455,10 @@ export function createConversationTurns(db: Database) {
           .innerJoin(
             conversationMessages,
             eq(conversationMessages.id, conversationTurnInputs.messageId),
+          )
+          .leftJoin(
+            notes,
+            and(eq(notes.id, conversationMessages.focusNoteId), eq(notes.ownerId, parent.ownerId)),
           )
           .where(eq(conversationTurnInputs.turnId, turn.id))
           .orderBy(asc(conversationTurnInputs.ordinal));
@@ -717,6 +723,15 @@ export function createConversationTurns(db: Database) {
               : original.status !== "incomplete")
           )
             return { status: "conflict" as const };
+          // The automatic retry yields to a retry the user already started for this answer.
+          if (operation === automaticRetryOperation(original.id)) {
+            const [retried] = await tx
+              .select({ id: conversationTurns.id })
+              .from(conversationTurns)
+              .where(eq(conversationTurns.retryOfId, original.id))
+              .limit(1);
+            if (retried) return { status: "conflict" as const };
+          }
           const links = await turnInputs(tx, original.id);
           if (
             links.length !== messages.length ||

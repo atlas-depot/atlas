@@ -12,7 +12,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createNoteSchema, updateNoteSchema, type Note, type CreateNote } from "../shared/notes.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
 import { formatConversationLabel } from "../src/notes/conversation-store.ts";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Response } from "@playwright/test";
 
 const browserUser = {
   id: "user_alice",
@@ -2824,6 +2824,202 @@ test.describe("search and source opening", () => {
     await expect(search.getByText("Atlas launch and the demo plan.")).toBeVisible();
     expect(requests.at(-1)).toEqual({ query: "atl", mode: "full" });
     expect(requests.filter((request) => request.mode === "full")).toHaveLength(1);
+  });
+
+  const typedCandidate = (text: string, match: "lexical" | "semantic" | "both") => ({
+    text,
+    score: match === "lexical" ? null : 0.8,
+    match,
+    source: {
+      kind: "markdown",
+      noteId: firstId,
+      version: `"${firstId}:1"`,
+      startOffset: 0,
+      endOffset: 13,
+      headingPath: [],
+    },
+  });
+  const isSearch = (query: string, mode: "instant" | "full") => (response: Response) =>
+    response.url().endsWith("/api/note-search") &&
+    response.request().postDataJSON().query === query &&
+    response.request().postDataJSON().mode === mode;
+
+  test("waits for the meaning-based search before saying no note contains the words", async ({
+    page,
+  }, testInfo) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    let releaseFull!: () => void;
+    const fullGate = new Promise<void>((resolve) => {
+      releaseFull = resolve;
+    });
+    await page.route("**/api/note-search", async (route) => {
+      const instant = route.request().postDataJSON().mode === "instant";
+      if (!instant) await fullGate;
+      return route.fulfill({
+        json: {
+          candidates: instant ? [] : [typedCandidate("The review moved to Thursday.", "semantic")],
+          semantic: instant ? "skipped" : "included",
+          coverage: { ready: 1, pending: 0, failed: 0 },
+        },
+      });
+    });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const instantAnswered = page.waitForResponse(isSearch("when is the review", "instant"));
+    await search.getByLabel("Search saved notes").pressSequentially("when is the review");
+    await instantAnswered;
+    // No word matched, but the meaning-based search has not answered yet.
+    await expect(search.getByText("Searching…")).toBeVisible();
+    await expect(search.getByText(/No notes contain/)).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("search-awaiting-full.png") });
+    releaseFull();
+    await expect(search.getByText("The review moved to Thursday.")).toBeVisible();
+    await expect(search.getByText("Searching…")).toHaveCount(0);
+  });
+
+  test("reports a failed meaning-based search while typing and keeps the word matches", async ({
+    page,
+  }, testInfo) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    let fullFails = true;
+    let releaseDemo!: () => void;
+    const demoGate = new Promise<void>((resolve) => {
+      releaseDemo = resolve;
+    });
+    await page.route("**/api/note-search", async (route) => {
+      const { query, mode } = route.request().postDataJSON() as { query: string; mode?: string };
+      const limited = {
+        status: 429,
+        headers: { "Retry-After": "30" },
+        json: { error: { code: "RATE_LIMITED", message: "Too many search requests." } },
+      };
+      if (mode === "instant") {
+        // A typing search over its budget is skipped silently; the full search follows.
+        if (query === "atlas demo") return route.fulfill(limited);
+        return route.fulfill({
+          json: {
+            candidates: [typedCandidate("Atlas launch is on Friday.", "lexical")],
+            semantic: "skipped",
+            coverage: { ready: 1, pending: 0, failed: 0 },
+          },
+        });
+      }
+      if (query === "atlas demo") await demoGate;
+      else if (fullFails) return route.fulfill(limited);
+      return route.fulfill({
+        json: {
+          candidates: [
+            typedCandidate(
+              query === "atlas demo" ? "The demo follows the launch." : "Atlas launch and plan.",
+              "both",
+            ),
+          ],
+          semantic: "included",
+          coverage: { ready: 1, pending: 0, failed: 0 },
+        },
+      });
+    });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByLabel("Search saved notes");
+    await input.pressSequentially("atlas");
+    await expect(search.getByRole("alert")).toHaveText(
+      "Search rate limit reached. Wait a moment and retry your search.",
+    );
+    await expect(search.getByText("Atlas launch is on Friday.")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("search-background-failure.png") });
+
+    fullFails = false;
+    await search.getByRole("button", { name: "Retry search", exact: true }).click();
+    await expect(search.getByText("Atlas launch and plan.")).toBeVisible();
+    await expect(search.getByRole("alert")).toHaveCount(0);
+
+    const instantLimited = page.waitForResponse(isSearch("atlas demo", "instant"));
+    await input.fill("atlas demo");
+    await instantLimited;
+    await expect(search.getByRole("alert")).toHaveCount(0);
+    await expect(search.getByText("Atlas launch and plan.")).toBeVisible();
+    releaseDemo();
+    await expect(search.getByText("The demo follows the launch.")).toBeVisible();
+  });
+
+  test("drops a search scheduled while typing when requests pause", async ({ page }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    const searches: Array<{ query: string; mode?: string }> = [];
+    await page.route("**/api/note-search", (route) => {
+      searches.push(route.request().postDataJSON());
+      return route.fulfill({
+        json: {
+          candidates: [],
+          semantic: "included",
+          coverage: { ready: 1, pending: 0, failed: 0 },
+        },
+      });
+    });
+    let holdSession = false;
+    let releaseSession!: () => void;
+    const sessionGate = new Promise<void>((resolve) => {
+      releaseSession = resolve;
+    });
+    await page.route("**/api/auth/session", async (route) => {
+      if (holdSession) await sessionGate;
+      return route.fulfill({ json: { user: browserUser } });
+    });
+    const start = new Date("2026-12-12T09:00:00.000Z");
+    await page.clock.install({ time: start });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByLabel("Search saved notes");
+    await expect(input).toBeEnabled();
+    // Freeze timers so the typing searches stay scheduled while the session is rechecked.
+    await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+    await input.pressSequentially("budget");
+    holdSession = true;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await expect(input).toBeDisabled();
+    releaseSession();
+    await expect(input).toBeEnabled();
+    await page.clock.runFor(1_000);
+    const submitted = page.waitForResponse(isSearch("budget", "full"));
+    await input.press("Enter");
+    await submitted;
+    expect(searches).toEqual([{ query: "budget", mode: "full" }]);
+  });
+
+  test("drops a search failure once the query changes", async ({ page }) => {
+    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    await page.route("**/api/note-search", async (route) => {
+      if (route.request().postDataJSON().query === "atlas") await firstGate;
+      return route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "30" },
+        json: { error: { code: "RATE_LIMITED", message: "Too many search requests." } },
+      });
+    });
+    const start = new Date("2026-12-12T09:00:00.000Z");
+    await page.clock.install({ time: start });
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByLabel("Search saved notes");
+    await expect(input).toBeEnabled();
+    // Frozen timers keep the edited query's typing searches from starting.
+    await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+    await input.fill("atlas");
+    await input.press("Enter");
+    await expect(search.getByText("Searching…")).toBeVisible();
+    await input.fill("atlas demo");
+    releaseFirst();
+    await expect(search.getByText("Searching…")).toHaveCount(0);
+    await expect(search.getByRole("alert")).toHaveCount(0);
+
+    await input.press("Enter");
+    await expect(search.getByRole("alert")).toBeVisible();
+    await input.fill("atlas demo plan");
+    await expect(search.getByRole("alert")).toHaveCount(0);
   });
 
   test("distinguishes no-match, index-updating, index-failed, and request failure with retry and race protection", async ({

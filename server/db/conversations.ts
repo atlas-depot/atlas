@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or } from "drizzle-orm";
 import { z } from "zod";
 import {
   conversationIdSchema,
@@ -11,6 +11,7 @@ import {
   type ConversationPage,
 } from "../../shared/conversations.ts";
 import { noteEditReviewSchema, type NoteEditReview } from "../../shared/note-edits.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import type { openDatabase } from "./connection.ts";
 import {
   conversationCreateRequests,
@@ -177,8 +178,31 @@ export function createConversationStore(db: Database) {
           .orderBy(asc(conversationMessages.sequence))
           .limit(page.limit + 1);
         const selected = rows.slice(0, page.limit);
+        // A failed answer that the server retried by itself is superseded by that retry, so
+        // only the retry is listed. An answer the user retried stays, as before.
+        const retried = selected.flatMap((message) => (message.turnId ? [message.turnId] : []));
+        const superseded = new Set(
+          retried.length
+            ? (
+                await tx
+                  .select({ id: conversationTurns.retryOfId, key: conversationTurns.operationId })
+                  .from(conversationTurns)
+                  .where(
+                    and(
+                      eq(conversationTurns.conversationId, id),
+                      inArray(conversationTurns.retryOfId, retried),
+                    ),
+                  )
+              ).flatMap((turn) =>
+                turn.id && turn.key === automaticRetryOperation(turn.id) ? [turn.id] : [],
+              )
+            : [],
+        );
+        const listed = selected.filter(
+          (message) => !message.turnId || !superseded.has(message.turnId),
+        );
         return {
-          messages: await serializeConversationMessages(tx, owner, selected),
+          messages: await serializeConversationMessages(tx, owner, listed),
           nextCursor: rows.length > page.limit ? String(selected.at(-1)!.sequence) : null,
         };
       });
