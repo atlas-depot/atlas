@@ -580,6 +580,43 @@ test("an Ask queued behind a draft is not sent to a conversation opened afterwar
   expect(api.sendKeys).toHaveLength(0);
 });
 
+test("an Ask waiting for its note to save is not sent to a conversation opened meanwhile", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openChat(page);
+  const save = gate();
+  const saveStarted = gate();
+  await page.route(`**/api/notes/${note.id}`, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    saveStarted.release();
+    await save.promise;
+    const { title, content } = route.request().postDataJSON() as Pick<Note, "title" | "content">;
+    return route.fulfill({ json: { ...note, title, content }, headers: { ETag: '"v2"' } });
+  });
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Runbook, edited");
+  const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await askBar.fill("Asked in the first conversation");
+  await askBar.press("Enter");
+  await saveStarted.promise;
+
+  await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+  const saved = page.waitForResponse(
+    (response) => response.request().method() === "PUT" && response.url().endsWith(note.id),
+  );
+  save.release();
+  await saved;
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await expect(composer).toHaveValue("Asked in the first conversation");
+  // Long enough for a queued send to have started.
+  await page.waitForTimeout(1_000);
+  await expect(composer).toHaveValue("Asked in the first conversation");
+  // The new conversation exists, but nothing was sent to it.
+  expect(api.createKeys).toHaveLength(1);
+  expect(api.sendKeys).toHaveLength(0);
+});
+
 const otherNote = {
   ...note,
   id: "fa100001-1234-4000-8000-000000000002",

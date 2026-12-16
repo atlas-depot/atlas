@@ -136,6 +136,7 @@ export function ChatWorkspace({
   onUnauthenticated,
   focusNote,
   asks,
+  waitingAsk,
   onAskStarted,
   noteEditReviews,
   onNoteEditsChange,
@@ -151,6 +152,11 @@ export function ChatWorkspace({
   focusNote: FocusNote | undefined;
   /** Questions asked from the note, oldest first. */
   asks: readonly Ask[];
+  /**
+   * A queued question still waiting for its note to save. It already belongs to the
+   * conversation open when it was asked, but it does not start until released.
+   */
+  waitingAsk?: Ask;
   onAskStarted: (ask: Ask) => void;
   client: ConversationClient;
   cacheResetToken: number;
@@ -976,7 +982,8 @@ export function ChatWorkspace({
       }
     }
     const ask = asks[0];
-    if (!ask || startedAsk.current === ask || unsentMessage || controlsBusy) return;
+    if (!ask || ask === waitingAsk || startedAsk.current === ask || unsentMessage || controlsBusy)
+      return;
     startedAsk.current = ask;
     onAskStarted(ask);
     if (askOriginRef.current.get(ask) !== conversationLeftRef.current) {

@@ -1066,15 +1066,24 @@ export function NotesWorkspace({
       focusNoteId: saved?.note.id,
       ...(saved && selection ? { selection } : {}),
     };
+    // Queued at once, even while it waits: chat ties it to the conversation open now, and never
+    // sends it into another one the user opens while the note saves.
+    setAsks((queued) => [...queued, ask]);
     if (saved && dirty) setWaitingAsk({ ask, saving: saveState === "saving" });
-    else sendAsk(ask);
+    else releaseAsk();
   }
 
-  function sendAsk(ask: NoteAsk) {
+  /** The Ask goes out: the bar is cleared and chat opens. */
+  function releaseAsk() {
     setAskText("");
     setAskSelection(null);
-    setAsks((queued) => [...queued, ask]);
     openChat();
+  }
+
+  /** A waiting Ask that will not be sent leaves the queue; its text stays in the Ask bar. */
+  function withdrawAsk(ask: NoteAsk) {
+    setWaitingAsk((current) => (current?.ask === ask ? null : current));
+    setAsks((queued) => queued.filter((queuedAsk) => queuedAsk !== ask));
   }
 
   /**
@@ -1088,19 +1097,18 @@ export function NotesWorkspace({
     const { ask, saving } = waitingAsk;
     if (saved?.note.id !== ask.focusNoteId || (saving && saveState !== "idle")) {
       // The save failed, or the note it was asked about is no longer open.
-      setWaitingAsk(null);
+      withdrawAsk(ask);
       return;
     }
     if (!dirty) {
       setWaitingAsk(null);
-      sendAsk(ask);
+      releaseAsk();
       return;
     }
     setWaitingAsk({ ask, saving: true });
     void save().then((result) => {
       // A save that cannot run changes no state this waits on, so it gives the question back here.
-      if (!result && mounted.current)
-        setWaitingAsk((current) => (current?.ask === ask ? null : current));
+      if (!result && mounted.current) withdrawAsk(ask);
     });
   });
   useEffect(() => {
@@ -2403,6 +2411,7 @@ export function NotesWorkspace({
                 : undefined
             }
             asks={asks}
+            waitingAsk={waitingAsk?.ask}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))
             }
