@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode, type Ref } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { Button } from "@/components/ui/button";
@@ -8,8 +8,14 @@ import { Button } from "@/components/ui/button";
  * the bar also carries the actions the drawer would otherwise hide. With a selection scope the
  * text is a change request for the selected blocks, sent the same way: Atlas answers with a
  * proposal the user reviews in the note.
+ *
+ * The host owns the text and clears it once the question is sent, so a question that could not
+ * be sent stays here for a retry.
  */
 export function NoteAskBar({
+  text,
+  onTextChange,
+  waiting = false,
   disabled,
   onAsk,
   leading,
@@ -18,6 +24,10 @@ export function NoteAskBar({
   selectionCount = 0,
   onClearSelection,
 }: {
+  text: string;
+  onTextChange: (text: string) => void;
+  /** A question was submitted and waits to be sent: it can be read but not changed. */
+  waiting?: boolean;
   /** Selected blocks the next request is limited to; 0 asks about the whole note. */
   selectionCount?: number;
   onClearSelection?: () => void;
@@ -28,7 +38,6 @@ export function NoteAskBar({
   trailing?: ReactNode;
 }) {
   const inputId = useId();
-  const [text, setText] = useState("");
   const question = text.trim();
   const scoped = selectionCount > 0;
   return (
@@ -40,9 +49,8 @@ export function NoteAskBar({
         aria-label="Ask about your notes"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!question || disabled) return;
+          if (!question || disabled || waiting) return;
           onAsk(question);
-          setText("");
         }}
       >
         <label htmlFor={inputId} className="sr-only">
@@ -56,6 +64,7 @@ export function NoteAskBar({
               variant="ghost"
               size="icon-xs"
               aria-label="Ask about the whole note instead"
+              disabled={waiting}
               onClick={onClearSelection}
             >
               <XIcon aria-hidden="true" />
@@ -72,9 +81,17 @@ export function NoteAskBar({
             if (event.key === "Escape" && scoped && !text) onClearSelection?.();
           }}
           disabled={disabled}
-          onChange={(event) => setText(event.target.value)}
+          // Read-only rather than disabled, so focus stays here while the question waits.
+          readOnly={waiting}
+          aria-busy={waiting || undefined}
+          onChange={(event) => onTextChange(event.target.value)}
         />
-        <Button type="submit" size="icon-sm" aria-label="Ask" disabled={disabled || !question}>
+        <Button
+          type="submit"
+          size="icon-sm"
+          aria-label="Ask"
+          disabled={disabled || waiting || !question}
+        >
           <ArrowUpIcon weight="bold" aria-hidden="true" />
         </Button>
       </form>

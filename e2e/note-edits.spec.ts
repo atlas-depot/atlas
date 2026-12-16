@@ -1138,6 +1138,94 @@ test("a failed Ask keeps its selection and retry key when sent again from chat",
   expect(sendKeys[1]).toBe(sendKeys[0]);
 });
 
+/** Selects the "owner" block and opens the Ask bar for a change to it. */
+async function askToEditOwner(page: Page) {
+  await block(page, "owner").locator("p").click({ clickCount: 3 });
+  await page.getByRole("button", { name: "Ask Atlas to edit", exact: true }).click();
+  return page.getByRole("textbox", {
+    name: "Tell Atlas what to change in the selection",
+    exact: true,
+  });
+}
+
+test("an Ask from a note that cannot be saved sends nothing and keeps its text and selection", async ({
+  page,
+}) => {
+  const { sends } = await openNote(page, "selection");
+  await page.route(`**/api/notes/${noteId}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({
+          status: 500,
+          json: { error: { code: "INTERNAL_ERROR", message: "Save failed" } },
+        })
+      : route.fallback(),
+  );
+  await block(page, "history").locator("p").click();
+  await page.keyboard.press(endKey);
+  await page.keyboard.type(" Still true.");
+  const request = await askToEditOwner(page);
+  await request.fill("Make this firmer");
+  await request.press("Enter");
+  await expect(
+    page.getByText("Save failed. Your changes are still here. Try again."),
+  ).toBeVisible();
+  await expect(request).toHaveValue("Make this firmer");
+  await expect(request).toBeEnabled();
+  await expect(page.locator(".note-ask-scope")).toHaveText("1 block");
+  await settle(page);
+  expect(sends).toEqual([]);
+  await expect(chat(page)).toBeHidden();
+});
+
+test("an Ask waits for the save in flight and goes out once the newest text is saved", async ({
+  page,
+}) => {
+  const workspace = await openNote(page, "selection");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let started = () => {};
+  const firstSave = new Promise<void>((resolve) => (started = resolve));
+  let puts = 0;
+  await page.route(`**/api/notes/${noteId}`, async (route) => {
+    if (route.request().method() === "PUT" && ++puts === 1) {
+      started();
+      await held;
+    }
+    await route.fallback();
+  });
+  // How many saves the server had when each message arrived.
+  const savesAtSend: number[] = [];
+  await page.route(`**/api/conversations/${conversationId}/messages`, (route) => {
+    if (route.request().method() === "POST") savesAtSend.push(workspace.saves.length);
+    return route.fallback();
+  });
+  await block(page, "history").locator("p").click();
+  await page.keyboard.press(endKey);
+  await page.keyboard.type(" Still true.");
+  // The autosave leaves with this text and is held; the next words are typed while it waits.
+  await firstSave;
+  await page.keyboard.type(" Checked.");
+  const request = await askToEditOwner(page);
+  await request.fill("Make this firmer");
+  await request.press("Enter");
+  await settle(page);
+  expect(workspace.sends).toEqual([]);
+  release();
+  await expect.poll(() => workspace.sends.length).toBe(1);
+  expect(savesAtSend).toEqual([2]);
+  expect(outline(workspace.saves[1])[3]).toEqual([
+    "paragraph",
+    "Old note: the launch date moved twice before. Still true. Checked.",
+  ]);
+  expect(workspace.sends[0]).toEqual({
+    text: "Make this firmer",
+    policy: "queue",
+    focusNoteId: noteId,
+    selection: { blockIds: ["owner"] },
+  });
+  await expect(request).toBeHidden();
+});
+
 test("a newer proposal for the same block shows its own text", async ({ page }) => {
   await openWithProposal(page, "repeat");
   await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 1.");

@@ -109,6 +109,12 @@ type ReadFailure = {
 };
 type CopyLinkNotice = { noteId: string; message: string };
 type SaveState = "idle" | "saving" | RequestFailure;
+/** A question or change request sent from the note's Ask bar. */
+type NoteAsk = {
+  text: string;
+  focusNoteId: string | undefined;
+  selection?: { blockIds: string[] };
+};
 const BlockNoteEditor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
 );
@@ -258,9 +264,14 @@ export function NotesWorkspace({
     setWasDesktop(desktop);
     if (!desktop && lastFocus === "notes" && chatOpen) setChatOpen(false);
   }
-  const [asks, setAsks] = useState<
-    { text: string; focusNoteId: string | undefined; selection?: { blockIds: string[] } }[]
-  >([]);
+  const [asks, setAsks] = useState<NoteAsk[]>([]);
+  /** Text of the note's Ask bar, kept here so a question that could not be sent stays in it. */
+  const [askText, setAskText] = useState("");
+  /**
+   * A question from the note waiting for the note to save, because Atlas reads the saved note.
+   * `saving` records that a save it waits for has started.
+   */
+  const [waitingAsk, setWaitingAsk] = useState<{ ask: NoteAsk; saving: boolean } | null>(null);
   /** Blocks the next Ask is limited to, chosen with "Ask Atlas to edit" in this editor. */
   const [askSelection, setAskSelection] = useState<{ editor: number; blockIds: string[] } | null>(
     null,
@@ -1043,19 +1054,60 @@ export function NotesWorkspace({
   }
 
   /**
-   * Sends a question or a change request from the note. Atlas reads the saved note, so unsaved
-   * edits are saved first: a proposal written against older text would arrive out of date.
+   * Sends a question or a change request from the note. Atlas reads the saved note, so a note
+   * with unsaved edits is saved first and the question waits until the text it was asked about
+   * is saved: a proposal written against older text would arrive out of date, or miss a block
+   * the user just added. A note without unsaved edits sends at once.
    */
-  async function askFromNote(text: string) {
+  function askFromNote(text: string) {
     const selection = scopedBlocks ? { blockIds: scopedBlocks } : undefined;
+    const ask = {
+      text,
+      focusNoteId: saved?.note.id,
+      ...(saved && selection ? { selection } : {}),
+    };
+    if (saved && dirty) setWaitingAsk({ ask, saving: saveState === "saving" });
+    else sendAsk(ask);
+  }
+
+  function sendAsk(ask: NoteAsk) {
+    setAskText("");
     setAskSelection(null);
-    const current = saved && dirty ? ((await save()) ?? saved) : saved;
-    setAsks((queued) => [
-      ...queued,
-      { text, focusNoteId: current?.note.id, ...(current && selection ? { selection } : {}) },
-    ]);
+    setAsks((queued) => [...queued, ask]);
     openChat();
   }
+
+  /**
+   * Moves a waiting question on once nothing else is in flight: it waits for a save already
+   * running, saves edits typed since, and is sent when the note has no unsaved edits. When the
+   * save fails or cannot run, nothing is sent: the question and its selection stay in the Ask
+   * bar, and the save status says what went wrong.
+   */
+  const advanceWaitingAsk = useEffectEvent(() => {
+    if (!waitingAsk || busy || busyRef.current || pending || deleteOpen) return;
+    const { ask, saving } = waitingAsk;
+    if (saved?.note.id !== ask.focusNoteId || (saving && saveState !== "idle")) {
+      // The save failed, or the note it was asked about is no longer open.
+      setWaitingAsk(null);
+      return;
+    }
+    if (!dirty) {
+      setWaitingAsk(null);
+      sendAsk(ask);
+      return;
+    }
+    setWaitingAsk({ ask, saving: true });
+    void save().then((result) => {
+      // A save that cannot run changes no state this waits on, so it gives the question back here.
+      if (!result && mounted.current)
+        setWaitingAsk((current) => (current?.ask === ask ? null : current));
+    });
+  });
+  useEffect(() => {
+    if (!waitingAsk) return;
+    const frame = requestAnimationFrame(() => advanceWaitingAsk());
+    return () => cancelAnimationFrame(frame);
+  }, [waitingAsk, busy, dirty, saveState, saved, pending, deleteOpen]);
 
   /** From chat: show a pending proposal in its note, opening the note when needed. */
   function reviewNoteEditInNote(edit: ChatNoteEdit) {
@@ -2289,10 +2341,13 @@ export function NotesWorkspace({
             {(draft || saved) && canShowChat && !(chatOpen && !desktop) && !reviewing && (
               <NoteAskBar
                 inputRef={askInputRef}
+                text={askText}
+                onTextChange={setAskText}
+                waiting={waitingAsk !== null}
                 disabled={!requestsEnabled || writeBlocked}
                 selectionCount={scopedBlocks?.length ?? 0}
                 onClearSelection={() => setAskSelection(null)}
-                onAsk={(text) => void askFromNote(text)}
+                onAsk={askFromNote}
                 leading={
                   !desktop &&
                   search && (
