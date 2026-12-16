@@ -229,7 +229,9 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
       const current = entry.id === currentId;
       const target = entry.blockId === null ? null : findBlock(doc, entry.blockId);
       if (entry.blockId !== null && !target) return; // The review bar explains a missing target.
-      const key = `${entry.id}:${entry.status}:${current}:${index}:${entries.length}`;
+      // The proposal is part of the key: a newer proposal for the same block must redraw its
+      // preview, never reuse the text of the one it replaced.
+      const key = `${proposalKey}:${entry.id}:${entry.status}:${current}:${index}:${entries.length}`;
       if (entry.status === "stale") {
         // No diff for a change that cannot apply; mark where it pointed while it is current.
         if (current && target)

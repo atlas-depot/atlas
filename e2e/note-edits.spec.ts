@@ -94,7 +94,7 @@ const proposals = {
   table: [{ op: "append", markdown: "| Task | Owner |\n| --- | --- |\n| Copy | Marketing |" }],
   selection: [{ op: "replace", blockId: "owner", markdown: "Marketing signs off the final copy." }],
 } satisfies Record<string, NoteEditOperation[]>;
-/** "repeat" answers every message with the selection proposal, not only the first one. */
+/** "repeat" answers every message with a new wording of the change to "owner". */
 type Kind = keyof typeof proposals | "stale" | "other-note" | "repeat";
 
 type SavedBlock = {
@@ -244,7 +244,13 @@ async function serveWorkspace(
                 kind === "stale" || kind === "other-note"
                   ? proposals.fresh
                   : kind === "repeat"
-                    ? proposals.selection
+                    ? [
+                        {
+                          op: "replace",
+                          blockId: "owner",
+                          markdown: `Marketing signs off the final copy, round ${history.length / 2 + 1}.`,
+                        },
+                      ]
                     : proposals[kind],
               state: "pending",
               accepted: 0,
@@ -1108,4 +1114,14 @@ test("a failed Ask keeps its selection and retry key when sent again from chat",
     selection: { blockIds: ["owner"] },
   });
   expect(sendKeys[1]).toBe(sendKeys[0]);
+});
+
+test("a newer proposal for the same block shows its own text", async ({ page }) => {
+  await openWithProposal(page, "repeat");
+  await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 1.");
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Make it firmer again");
+  await composer.press("Enter");
+  await expect(chatStatus(page)).toHaveCount(2);
+  await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 2.");
 });
