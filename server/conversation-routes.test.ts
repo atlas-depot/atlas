@@ -56,6 +56,16 @@ describe("conversation HTTP boundary", () => {
     expect(
       (await unauthenticated.app.request(`/api/conversations/${id}`, { method: "DELETE" })).status,
     ).toBe(401);
+    const review = await unauthenticated.app.request(
+      `/api/conversations/${id}/messages/${key}/note-edit`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "applied", accepted: 1, rejected: 0 }),
+      },
+    );
+    expect(review.status).toBe(401);
+    expect(unauthenticated.store.reviewNoteEdit).not.toHaveBeenCalled();
     const { app, store } = fixture();
     expect((await app.request("/api/conversations", create())).status).toBe(201);
     expect(store.createIdempotent).toHaveBeenCalledExactlyOnceWith("verified-owner", key, {});
@@ -143,6 +153,12 @@ describe("conversation HTTP boundary", () => {
     // Counts that do not fit the stored proposal are refused, not recorded.
     store.reviewNoteEdit.mockResolvedValueOnce({ status: "invalid" });
     expect((await put({ status: "dismissed", accepted: 0, rejected: 5 })).status).toBe(400);
+    const notUuid = await app.request(`/api/conversations/${id}/messages/not-uuid/note-edit`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(review),
+    });
+    expect(notUuid.status).toBe(400);
     expect(store.reviewNoteEdit).toHaveBeenCalledTimes(2);
   });
   it("sanitizes storage failures and rejects unexpected metadata in public results", async () => {
