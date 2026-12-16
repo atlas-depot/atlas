@@ -137,7 +137,7 @@ export function createDurableEveOrganizer({
           if (!preview.read(event)) continue;
           const current = preview.current();
           // A reply serialized as text is not a body. Show nothing rather than raw JSON.
-          yield current.text.trimStart().startsWith("{") ? { ...current, text: "" } : current;
+          yield JSON_OBJECT_START.test(current.text) ? { ...current, text: "" } : current;
           if (current.settled) return;
         }
       } catch {
@@ -307,6 +307,27 @@ function observeProgress(
   };
 }
 
+/** Text that starts like a JSON object. It may still become the reply, so it is never previewed. */
+const JSON_OBJECT_START = /^\s*\{\s*(?:"|$)/;
+
+/**
+ * The model sometimes writes the structured reply itself as text instead of calling the reply
+ * tool. A JSON object with any of the reply's fields is that reply, never a Markdown body. Any
+ * other text, including other JSON, is a body.
+ */
+function serializedReply(text: string): object | undefined {
+  if (!JSON_OBJECT_START.test(text)) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return typeof value === "object" && value !== null && ("title" in value || "markdown" in value)
+    ? value
+    : undefined;
+}
+
 /** Read only the accepted delivery's turn; narration, other turns and partial replies are not drafts. */
 function observeDraft(
   events: readonly SessionStreamEvent[],
@@ -427,21 +448,11 @@ function observeDraft(
       return { status: "failed", reason: "invalid_draft" };
     }
   }
-  // The model sometimes writes the structured reply itself as text instead of calling the
-  // reply tool. That text is the reply, never a Markdown body.
-  const written = text.join("\n").trim();
-  if (!proposal && written.startsWith("{")) {
-    let value: unknown;
-    try {
-      value = JSON.parse(written);
-    } catch {
-      /* Not a serialized reply: an ordinary body that starts with a brace. */
-    }
-    if (value !== undefined) {
-      const parsed = draftProposalSchema.safeParse(value);
-      if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
-      proposal = parsed.data;
-    }
+  const written = proposal ? undefined : serializedReply(text.join("\n"));
+  if (written) {
+    const parsed = draftProposalSchema.safeParse(written);
+    if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
+    proposal = parsed.data;
   }
   const completedAt = Date.parse(turn.meta.at);
   if (!Number.isFinite(completedAt)) return { status: "failed", reason: "invalid_draft" };

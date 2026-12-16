@@ -798,6 +798,12 @@ await test("a body written as text without the structured reply is still the dra
     ),
     { status: "failed", reason: "invalid_draft", usage: { complete: false } },
   );
+  // JSON without the reply's fields is an ordinary body.
+  const json = await fixture({
+    events: [consumed, ...serialized({ enabled: true })],
+  }).adapter.inspect(reference);
+  assert.equal(json.status, "draft");
+  if (json.status === "draft") assert.equal(json.draft.markdown, '{"enabled":true}');
 
   const truncated = failedTurn(finished).map((value) =>
     value.type === "model.settled"
@@ -847,6 +853,11 @@ await test("a draft preview relays only its own delivery's text until that deliv
     commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
     delta("turn-1", "body", '{"title":"Plan",') +
     delta("turn-1", "body", '"markdown":"## Steps"}');
+  // A body that opens with a brace is shown once it cannot be JSON.
+  const braceBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", "{") +
+    delta("turn-1", "body", "draft} placeholder");
   const adapter = createDurableEveOrganizer({
     baseUrl: "https://organizer.example.com",
     serviceToken,
@@ -872,6 +883,11 @@ await test("a draft preview relays only its own delivery's text until that deliv
     for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
       hidden.push(preview.text);
     assert.deepEqual(hidden, ["", ""]);
+    stream = braceBody;
+    const shown = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      shown.push(preview.text);
+    assert.deepEqual(shown, ["", "{draft} placeholder"]);
   } finally {
     globalThis.fetch = original;
   }
