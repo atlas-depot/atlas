@@ -19,6 +19,7 @@ import {
   conversationInputIdsSchema,
   conversationTextSchema,
 } from "../../shared/conversations.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import { admitConversationInput, expireConversationAdmissions } from "./conversation-admission.ts";
 import type { openDatabase } from "./connection.ts";
 import { enqueueTurnCleanup } from "./conversation-cleanup.ts";
@@ -678,6 +679,15 @@ export function createConversationTurns(db: Database) {
               : original.status !== "incomplete")
           )
             return { status: "conflict" as const };
+          // The automatic retry yields to a retry the user already started for this answer.
+          if (operation === automaticRetryOperation(original.id)) {
+            const [retried] = await tx
+              .select({ id: conversationTurns.id })
+              .from(conversationTurns)
+              .where(eq(conversationTurns.retryOfId, original.id))
+              .limit(1);
+            if (retried) return { status: "conflict" as const };
+          }
           const links = await turnInputs(tx, original.id);
           if (
             links.length !== messages.length ||

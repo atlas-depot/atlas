@@ -183,6 +183,8 @@ export function createAnswerPreview({ deliveryId, steerDeliveryIds }: AnswerDeli
   };
 }
 
+/** eve's error code for a turn that ended without the structured reply. */
+const NO_REPLY_CODE = "OUTPUT_SCHEMA_NOT_FULFILLED";
 const resultPartSchema = z.object({ kind: z.literal("result"), value: z.unknown() });
 const textPartSchema = z.object({ kind: z.literal("text"), value: z.string() });
 
@@ -227,7 +229,12 @@ export function observeAnswer(
   );
   if (turn?.type !== "turn.settled") return { status: "failed", text };
   if (turn.data.outcome === "cancelled") return { status: "cancelled", text };
-  if (pending || turn.data.outcome !== "completed") return { status: "failed", text };
+  if (pending || turn.data.outcome !== "completed") {
+    // eve fails a turn at once when the model stops without calling the reply tool.
+    const code = (turn.data as { error?: { code?: unknown } }).error?.code;
+    const noReply = !pending && turn.data.outcome === "failed" && code === NO_REPLY_CODE;
+    return { status: "failed", text, ...(noReply ? { noReply: true as const } : {}) };
+  }
 
   const searches = new Set<string>();
   const researches = new Set<string>();

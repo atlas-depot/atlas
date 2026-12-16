@@ -20,6 +20,7 @@ import {
   conversationTurnInputs,
 } from "./conversation-schema.ts";
 import { createConversationStore } from "./conversations.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import { createConversationContextStore, lockContextSources } from "./conversation-contexts.ts";
 import { CONTEXT_LIMITS, type ContextCompactor } from "../conversation-context.ts";
@@ -817,6 +818,63 @@ it.each([
     status: "no-support",
     inputIds: [question.value.id, steer.value.id],
   });
+});
+
+it("repeats an answer that ended without its reply once, in a fresh session", async () => {
+  const f = await fixture();
+  const answers = async () => (await f.history()).filter((message) => message.role === "assistant");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "Question" });
+  f.fake.observe({ status: "failed", text: "I will answer.", noReply: true });
+  // Two processes see the failure; only one retry exists and it uses its own session.
+  await Promise.all([f.first.refresh(f.owner, f.id), f.second.refresh(f.owner, f.id)]);
+  await f.first.refresh(f.owner, f.id);
+  // Concurrent passes may resend under the same key; the runtime delivers each key once.
+  const attempts = () =>
+    new Set(f.fake.calls.submit.map((call) => `${call.sessionId} ${call.key}`));
+  expect(attempts().size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.sessionId)).size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.message))).toEqual(new Set(["Question"]));
+  // The retry fails the same way and is not repeated again.
+  await f.first.refresh(f.owner, f.id);
+  await f.first.refresh(f.owner, f.id);
+  expect(attempts().size).toBe(2);
+  // The history lists the retry in place of the answer it superseded.
+  const stored = await database.db
+    .select({ id: conversationTurns.id, retryOfId: conversationTurns.retryOfId })
+    .from(conversationTurns)
+    .where(eq(conversationTurns.conversationId, f.id));
+  const retry = stored.find((turn) => turn.retryOfId);
+  expect(stored).toHaveLength(2);
+  expect(await answers()).toMatchObject([
+    { status: "incomplete", reason: "failed", turnId: retry!.id },
+  ]);
+  // Any other failure is left to the user's own Retry.
+  const other = await fixture();
+  await other.first.send(other.owner, other.id, randomUUID(), { text: "Question" });
+  other.fake.observe({ status: "failed", text: "" });
+  await other.first.refresh(other.owner, other.id);
+  await other.first.refresh(other.owner, other.id);
+  expect(other.fake.calls.submit).toHaveLength(1);
+  // An answer the user retried stays listed above its retry.
+  const failed = (await other.history()).find((message) => message.role === "assistant");
+  if (failed?.role !== "assistant") throw new Error("No failed answer");
+  await other.first.retry(other.owner, other.id, failed.turnId, randomUUID());
+  await other.first.refresh(other.owner, other.id);
+  expect((await other.history()).filter((message) => message.role === "assistant")).toHaveLength(2);
+  // A late automatic retry does not add a second replacement beside the user's.
+  const inputIds = await createConversationTurns(database.db).attemptInputs(
+    other.owner,
+    other.id,
+    failed.turnId,
+  );
+  expect(
+    await createConversationTurns(database.db).startAttempt(
+      other.owner,
+      other.id,
+      automaticRetryOperation(failed.turnId),
+      { inputIds: inputIds!, retryOfId: failed.turnId },
+    ),
+  ).toEqual({ status: "conflict" });
 });
 
 it("counts an explicit retry against the owner's running answers", async () => {

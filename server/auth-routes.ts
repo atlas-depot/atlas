@@ -36,6 +36,21 @@ function safeReturnTo(value: string | undefined, appOrigin: string): string | un
   }
 }
 
+const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+
+/**
+ * The host the browser asked for, when it is known to differ from the configured origin. The
+ * transaction cookie is host-only, so a sign-in started on another host can never complete: the
+ * provider returns to the configured origin, where that cookie does not exist.
+ */
+function foreignHost(c: Context, appOrigin: string): boolean {
+  const forwarded = c.req.header("X-Forwarded-Host")?.split(",")[0]?.trim();
+  const direct = c.req.header("Host")?.trim();
+  // A loopback Host is a proxy hop or a local run, not the address the browser opened.
+  const host = forwarded || (direct && !LOOPBACK_HOST.test(direct) ? direct : undefined);
+  return host !== undefined && host.toLowerCase() !== new URL(appOrigin).host;
+}
+
 /**
  * Public authentication routes. They mount before the protected API router so
  * that login and callback requests never require an existing session.
@@ -46,6 +61,13 @@ export function createAuthRoutes(browserAuth: BrowserAuth, options: { appOrigin:
 
   routes.get("/login", async (c) => {
     const returnTo = safeReturnTo(c.req.query("returnTo"), options.appOrigin);
+    // Restart on the configured origin, once: the marker stops a proxy that hides the host from looping.
+    if (c.req.query("canonical") === undefined && foreignHost(c, options.appOrigin)) {
+      const restart = new URL("/api/auth/login", options.appOrigin);
+      restart.searchParams.set("canonical", "1");
+      if (returnTo) restart.searchParams.set("returnTo", returnTo);
+      return c.redirect(restart.toString(), 302);
+    }
     const { url, transactionCookie } = await browserAuth.startLogin(returnTo);
     c.header("Set-Cookie", transactionCookie, { append: true });
     return c.redirect(url, 302);
