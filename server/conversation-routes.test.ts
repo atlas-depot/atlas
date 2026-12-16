@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createApp } from "./app.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
 import type { ConversationService } from "./conversation-routes.ts";
-import { MAX_OPEN_STREAMS_PER_OWNER } from "./conversation-stream.ts";
+
+// The promised cap, stated here so a changed server limit fails the test.
+const MAX_OPEN_STREAMS_PER_OWNER = 4;
 
 const id = "130c3220-dc86-4fb0-828d-0338cae029d3";
 const key = "f943da92-132d-4a7d-bbe8-bd3c402cf745";
