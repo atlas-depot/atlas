@@ -20,6 +20,7 @@ import {
   conversationTurnInputs,
 } from "./conversation-schema.ts";
 import { createConversationStore } from "./conversations.ts";
+import { automaticRetryOperation } from "../conversation-answer.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
 import { createConversationContextStore, lockContextSources } from "./conversation-contexts.ts";
 import { CONTEXT_LIMITS, type ContextCompactor } from "../conversation-context.ts";
@@ -780,6 +781,7 @@ it("repeats an answer that ended without its reply once, in a fresh session", as
   const attempts = () =>
     new Set(f.fake.calls.submit.map((call) => `${call.sessionId} ${call.key}`));
   expect(attempts().size).toBe(2);
+  expect(new Set(f.fake.calls.submit.map((call) => call.sessionId)).size).toBe(2);
   expect(new Set(f.fake.calls.submit.map((call) => call.message))).toEqual(new Set(["Question"]));
   // The retry fails the same way and is not repeated again.
   await f.first.refresh(f.owner, f.id);
@@ -808,6 +810,20 @@ it("repeats an answer that ended without its reply once, in a fresh session", as
   await other.first.retry(other.owner, other.id, failed.turnId, randomUUID());
   await other.first.refresh(other.owner, other.id);
   expect((await other.history()).filter((message) => message.role === "assistant")).toHaveLength(2);
+  // A late automatic retry does not add a second replacement beside the user's.
+  const inputIds = await createConversationTurns(database.db).attemptInputs(
+    other.owner,
+    other.id,
+    failed.turnId,
+  );
+  expect(
+    await createConversationTurns(database.db).startAttempt(
+      other.owner,
+      other.id,
+      automaticRetryOperation(failed.turnId),
+      { inputIds: inputIds!, retryOfId: failed.turnId },
+    ),
+  ).toEqual({ status: "conflict" });
 });
 
 it("counts an explicit retry against the owner's running answers", async () => {
