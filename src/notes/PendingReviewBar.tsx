@@ -32,6 +32,7 @@ const staleCopy: Record<StaleReason, string> = {
  */
 export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
   const bar = useRef<HTMLDivElement>(null);
+  const reject = useRef<HTMLButtonElement>(null);
   const total = edits.changes.length;
   const index = Math.max(
     0,
@@ -45,8 +46,15 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
   function run(action: ReviewAction, fromBar = true) {
     // The bar unmounts with the last change; keep focus in the note instead of losing it.
     const last = total === 1 && (action === "reject" || (action === "accept" && !stale));
+    const focused = bar.current?.contains(document.activeElement) ?? false;
     edits.run(action);
     if (last && fromBar) edits.focusEditor();
+    // Accept is not offered for a stale change, so it disappears when one becomes current:
+    // focus moves to Reject rather than falling out of the bar.
+    else if (focused)
+      requestAnimationFrame(() => {
+        if (bar.current && !bar.current.contains(document.activeElement)) reject.current?.focus();
+      });
   }
 
   function runAll(action: "acceptAll" | "rejectAll") {
@@ -151,6 +159,7 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
           {shortcuts.stepLabel}
         </kbd>
         <Button
+          ref={reject}
           type="button"
           variant="destructive"
           size="sm"

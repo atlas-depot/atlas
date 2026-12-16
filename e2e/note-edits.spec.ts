@@ -632,6 +632,23 @@ test("Accept all and Reject all sit in the overflow menu; Accept all is one undo
   expect(outline(saves[1])).toEqual(outline(originalBlocks));
 });
 
+test("focus stays in the bar when Accept goes away with a stale change", async ({ page }) => {
+  await openWithProposal(page);
+  await block(page, "wordy").locator("p").click();
+  await page.keyboard.press(endKey);
+  await page.keyboard.type(" Really.");
+  await expect(detail(page)).toHaveText(
+    "Out of date: you edited this block after Atlas suggested it.",
+  );
+  await action(page, "Previous change").click();
+  await expect(position(page)).toHaveText("Change 3 of 3");
+  // Accepting the last change wraps to the stale first one, which offers no Accept.
+  await action(page, "Accept change").click();
+  await expect(position(page)).toHaveText("Change 1 of 2");
+  await expect(action(page, "Accept change")).toHaveCount(0);
+  await expect(action(page, "Reject change")).toBeFocused();
+});
+
 test("a stale change shows why and offers only Reject", async ({ page }) => {
   const { saves } = await openWithProposal(page);
   await block(page, "wordy").locator("p").click();
