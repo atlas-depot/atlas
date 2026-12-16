@@ -52,6 +52,11 @@ export type PendingEditsState = {
   changes: PendingChange[];
   /** The change the review bar and the shortcuts act on. */
   currentId: string | null;
+  /**
+   * Changes whose Accept was refused because the note could not save the result, such as one
+   * more block than a note may hold. They stay pending; the next edit clears this.
+   */
+  tooLarge: string[];
   /** The latest review outcome, for a polite live region. */
   announcement: string;
 };
@@ -85,14 +90,19 @@ type PluginState = Snapshot & {
   undone: Recorded[];
   /** Set when an undo or redo just brought review state back, for the announcement. */
   restored: "undo" | "redo" | null;
+  tooLarge: string[];
 };
 
 type Meta =
   | { type: "propose"; entries: Entry[] }
   | { type: "select"; id: string }
   | { type: "resolve"; ids: string[]; outcome: Outcome; reanchor?: Map<string, string> }
+  | { type: "refuse"; ids: string[] }
   | { type: "history"; undo: boolean; depth: number }
   | { type: "forget" };
+
+/** Thrown inside an Accept transaction to drop it whole: nothing is dispatched. */
+const unsavable = new Error("The accepted note would not save.");
 
 const pendingEditsKey = new PluginKey<PluginState>("atlasPendingEdits");
 
@@ -181,6 +191,7 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
     rejected: 0,
     changes: [],
     currentId: null,
+    tooLarge: [],
     announcement: "",
   });
   let noteId: string | null = null;
@@ -284,6 +295,7 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
     done: [],
     undone: [],
     restored: null,
+    tooLarge: [],
   };
 
   const plugin = new Plugin<PluginState>({
@@ -350,6 +362,13 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
           }
         }
         entries = entries.map((entry) => refresh(entry, newState.doc));
+        // A refusal holds until the note or the review changes; stepping through keeps it.
+        const tooLarge =
+          meta?.type === "refuse"
+            ? meta.ids
+            : meta?.type === "select" && !tr.docChanged
+              ? value.tooLarge
+              : [];
         return {
           entries,
           currentId,
@@ -358,6 +377,7 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
           done,
           undone,
           restored,
+          tooLarge,
         };
       },
     },
@@ -419,6 +439,7 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
         staleReason,
       })),
       currentId: state.currentId,
+      tooLarge: state.tooLarge,
       announcement,
     });
   }
@@ -533,7 +554,11 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
     );
   }
 
-  /** Apply pending changes in one transaction, so a single undo reverts all of them. */
+  /**
+   * Apply pending changes in one transaction, so a single undo reverts all of them. A result the
+   * note could not save, such as more blocks than a note may hold, is dropped whole: the changes
+   * stay pending and the refusal is shown instead.
+   */
   function apply(ids: string[]) {
     const state = currentState();
     if (!state || !editor.isEditable) return [];
@@ -545,6 +570,22 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
     // Within one call, a replaced block's later insertAfter follows the replacement.
     const reanchor = new Map<string, string>();
     const applied: string[] = [];
+    try {
+      transactAccept(entries, reanchor, applied);
+    } catch (error) {
+      if (error !== unsavable) throw error;
+      editor.transact((tr) =>
+        tr.setMeta(pendingEditsKey, { type: "refuse", ids: entries.map((entry) => entry.id) }),
+      );
+      announce("Not accepted: the note would be too large to save.");
+      return [];
+    }
+    sealHistory();
+    return applied;
+  }
+
+  /** Throws `unsavable`, which drops the transaction, when the result would not save. */
+  function transactAccept(entries: Entry[], reanchor: Map<string, string>, applied: string[]) {
     editor.transact((tr) => {
       closeHistory(tr);
       for (const entry of entries) {
@@ -580,16 +621,24 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
         }
         applied.push(entry.id);
       }
-      if (applied.length)
-        tr.setMeta(pendingEditsKey, {
-          type: "resolve",
-          ids: applied,
-          outcome: "accepted",
-          reanchor,
-        });
+      if (applied.length === 0) return;
+      // The same check the editor applies before a note can save; inside the transaction the
+      // document is the accepted result.
+      if (
+        !blockNoteDocumentSchema.safeParse({
+          format: "blocknote",
+          schemaVersion: 1,
+          blocks: editor.document,
+        }).success
+      )
+        throw unsavable;
+      tr.setMeta(pendingEditsKey, {
+        type: "resolve",
+        ids: applied,
+        outcome: "accepted",
+        reanchor,
+      });
     });
-    sealHistory();
-    return applied;
   }
 
   /** Typing straight after an action starts a new undo step instead of joining the action's. */

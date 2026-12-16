@@ -24,6 +24,8 @@ const staleCopy: Record<StaleReason, string> = {
   unreadable: "Atlas could not read this suggestion.",
   conflict: "Out of date: an accepted change already replaced this block.",
 };
+const tooLargeCopy =
+  "Too large to accept: the note would go over 1,000 blocks or 100,000 characters. Make room first, or reject it.";
 
 /**
  * One review bar for chat-proposed note changes, docked over the bottom of the note
@@ -40,6 +42,8 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
   );
   const current = edits.changes[index];
   const stale = current?.status === "stale";
+  // Accept stays offered: once the user makes room, the same change can be accepted.
+  const tooLarge = current !== undefined && edits.tooLarge.includes(current.id);
   const pending = edits.changes.filter((change) => change.status === "pending").length;
   const { shortcuts, setBottomInset } = edits;
 
@@ -128,7 +132,9 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
         <p className="atlas-review-detail" data-stale={stale || undefined}>
           {stale && current.staleReason
             ? staleCopy[current.staleReason]
-            : `${kindLabel[current.op]} · suggested by Atlas, not saved yet`}
+            : tooLarge
+              ? tooLargeCopy
+              : `${kindLabel[current.op]} · suggested by Atlas, not saved yet`}
         </p>
       </div>
       <div className="atlas-review-actions">

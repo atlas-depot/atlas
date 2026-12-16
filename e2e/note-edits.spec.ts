@@ -1052,6 +1052,34 @@ test("a table proposed for the end of the note is saved as a table block after t
   expect(saves[0].slice(0, 4)).toEqual(originalBlocks);
 });
 
+test("an Accept that would take the note past its size limits stays pending and saves nothing", async ({
+  page,
+}) => {
+  // 1,000 blocks, the most a note can save: one more block could never be saved.
+  const full = [
+    ...originalBlocks,
+    ...Array.from({ length: 1_000 - originalBlocks.length }, (_, index) =>
+      paragraph(`line-${index}`, `Line ${index + 1}`),
+    ),
+  ];
+  const { saves, reviews } = await openWithProposal(page, "table", full);
+  await action(page, "Accept change").click();
+  await expect(detail(page)).toHaveText(
+    "Too large to accept: the note would go over 1,000 blocks or 100,000 characters. Make room first, or reject it.",
+  );
+  await expect(announcement(page)).toHaveText("Not accepted: the note would be too large to save.");
+  await expect(position(page)).toHaveText("Change 1 of 1");
+  await expect(action(page, "Accept change")).toBeVisible();
+  await expect(suggested(page).locator("table")).toHaveCount(1);
+  // The note itself stays as it was, so it can still be saved.
+  await expect(
+    page.getByText("The text contains unsupported characters", { exact: false }),
+  ).toHaveCount(0);
+  await settle(page);
+  expect(saves).toHaveLength(0);
+  expect(reviews).toEqual([]);
+});
+
 for (const viewport of viewports)
   test(`Ask Atlas to edit sends the selected blocks as the scope of the request at ${viewport.width}px`, async ({
     page,
