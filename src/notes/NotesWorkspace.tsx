@@ -1031,7 +1031,9 @@ export function NotesWorkspace({
     requestAnimationFrame(() => titleRef.current?.focus());
   }
 
-  function requestSelection(selection: Selection) {
+  // The Enhanced layer is created further down; the selection gate reads it at call time.
+  const enhancedRef = useRef<{ dirty: boolean; flush: () => Promise<boolean> } | null>(null);
+  function requestSelection(selection: Selection, enhancedKept = false) {
     if (
       busyRef.current ||
       loadState === "loading" ||
@@ -1043,6 +1045,17 @@ export function NotesWorkspace({
       return;
     const request = ++selectionRequest.current;
     setAfterSave(null);
+    // Hand edits of Enhanced have no copy on this device: they are saved before the note is
+    // left, and a save that fails asks instead of dropping them.
+    const layer = enhancedRef.current;
+    if (!enhancedKept && layer?.dirty) {
+      void layer.flush().then((kept) => {
+        if (!mounted.current || request !== selectionRequest.current) return;
+        if (kept) requestSelectionRef.current(selection, true);
+        else setPending(selection);
+      });
+      return;
+    }
     if (dirty || pendingCreation !== null) {
       if (
         selection.kind !== "replace" &&
@@ -1059,9 +1072,11 @@ export function NotesWorkspace({
     } else select(selection);
   }
 
+  const requestSelectionRef = useRef<typeof requestSelection>(() => {});
   const selectNoteRef = useRef<(noteId: string) => void>(() => {});
   const selectNote = useCallback((noteId: string) => selectNoteRef.current(noteId), []);
   useEffect(() => {
+    requestSelectionRef.current = requestSelection;
     selectNoteRef.current = (noteId) => requestSelection({ kind: "read", id: noteId });
   });
 
@@ -1415,6 +1430,9 @@ export function NotesWorkspace({
       deleteFailure === null &&
       !["creation-conflict", "conflict", "missing"].includes(saveState),
     prepareSource: save,
+  });
+  useEffect(() => {
+    enhancedRef.current = enhanced;
   });
 
   const noteModeControls = !example && organizer && (
@@ -2160,7 +2178,12 @@ export function NotesWorkspace({
         </div>
         {canShowChat && (
           <ChatWorkspace
-            focusNoteId={saved?.note.id}
+            focusNote={
+              // The server leaves out a deleted note, so chat must not name one known to be gone.
+              saved && saveState !== "missing"
+                ? { id: saved.note.id, title: saved.note.title, unsaved: dirty }
+                : undefined
+            }
             asks={asks}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))

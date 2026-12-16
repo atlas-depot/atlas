@@ -127,6 +127,20 @@
       "when": 1797028031360,
       "tag": "0017_conversation-focus-note",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797097100193,
+      "tag": "0018_note-search-functions-restore-safe",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797097403029,
+      "tag": "0019_instant-search-admissions",
+      "breakpoints": true
     }
   ]
 }

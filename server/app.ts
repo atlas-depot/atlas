@@ -35,6 +35,8 @@ export type AppOptions = Readonly<{
   search?: NoteSearchService;
   embedSearch?: (query: string) => Promise<number[]>;
   admitSearch?: SearchAdmission;
+  /** Separate budget for word-only searches sent while typing. */
+  admitInstantSearch?: SearchAdmission;
   onNoteSaved?: NoteSaved;
 }>;
 
@@ -58,7 +60,12 @@ export function createApp(authenticateRequest: AuthenticateRequest, options: App
   api.route("/notes", createNoteIndexRoutes(options.indexing));
   api.route(
     "/note-search",
-    createNoteSearchRoutes(options.search, options.embedSearch, options.admitSearch),
+    createNoteSearchRoutes(
+      options.search,
+      options.embedSearch,
+      options.admitSearch,
+      options.admitInstantSearch,
+    ),
   );
   api.route("/", createOrganizeRoutes(options.organizer, options.onNoteSaved));
   if (options.protectedRoutes) api.route("/", options.protectedRoutes);

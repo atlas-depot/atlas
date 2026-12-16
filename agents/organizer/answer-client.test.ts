@@ -406,6 +406,32 @@ await test("no-support requires a completed note search, including a successful 
   }
 });
 
+await test("only a turn that ended without its reply is marked as worth repeating", () => {
+  const failedTurn = (error?: object) =>
+    event({
+      type: "turn.settled",
+      scope: { turnId: "turn-1" },
+      data: { turnId: "turn-1", outcome: "failed", ...(error ? { error } : {}) },
+    });
+  const preview = event({
+    type: "content.completed",
+    scope: { turnId: "turn-1" },
+    data: { partId: "draft", kind: "text", value: "I will answer." },
+  });
+  const read = (turn: SessionStreamEvent) =>
+    observeAnswer(
+      [consumed("delivery-1", "turn-1"), preview, turn, settled("delivery-1", "turn-1")],
+      deliveries,
+    );
+  // Shape of a live run: the model wrote its preview text and stopped before the reply tool.
+  assert.deepEqual(
+    read(failedTurn({ code: "OUTPUT_SCHEMA_NOT_FULFILLED", message: "No result." })),
+    { status: "failed", text: "I will answer.", noReply: true },
+  );
+  for (const turn of [failedTurn(), failedTurn({ code: "MODEL_FAILED", message: "Provider." })])
+    assert.deepEqual(read(turn), { status: "failed", text: "I will answer." });
+});
+
 await test("cancelled, unfinished and unreadable work never becomes a result", () => {
   const base = [consumed("delivery-1", "turn-1")];
   assert.deepEqual(

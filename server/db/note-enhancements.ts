@@ -1,4 +1,4 @@
-import { and, desc, eq, lte, max } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, lte, max, sql } from "drizzle-orm";
 import { canonicalJson, type NoteContent } from "../../shared/document.ts";
 import {
   ENHANCEMENT_VERSION_LIMIT,
@@ -16,6 +16,10 @@ import { noteEnhancements, notes, organizeRuns } from "./schema.ts";
 type Database = ReturnType<typeof openDatabase>["db"];
 type Queries = Pick<Database, "select" | "insert" | "update" | "delete">;
 type Row = typeof noteEnhancements.$inferSelect;
+/** A version without the organizer's original input, which only one read returns. */
+type RowWithoutOriginal = Omit<Row, "original"> & { original?: Row["original"] };
+
+const { original: _original, ...columnsWithoutOriginal } = getTableColumns(noteEnhancements);
 
 export const enhancementTag = (row: Pick<Row, "noteId" | "version" | "revision">) =>
   JSON.stringify(`enhancement:${row.noteId}:${row.version}:${row.revision}`);
@@ -23,17 +27,27 @@ export const enhancementTag = (row: Pick<Row, "noteId" | "version" | "revision">
 const words = (text: string) => text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * The organizer proposes a title and often repeats it as the first heading. The note already
- * shows its title, so a leading heading with the same words is dropped.
+ * The organizer proposes a title and often repeats it, or the note's title, as the first
+ * heading. Enhanced is shown under the note's own title, so a leading heading with the same
+ * words as either is dropped.
  */
-export function withoutRepeatedTitle(markdown: string, title: string): string {
+export function withoutRepeatedTitle(
+  markdown: string,
+  titles: readonly (string | undefined)[],
+): string {
   const match = /^\s*#{1,2}[ \t]+([^\n]*)\n?/.exec(markdown);
-  if (!match || words(match[1]!) !== words(title)) return markdown;
+  if (!match) return markdown;
+  const heading = words(match[1]!);
+  if (!titles.some((title) => title !== undefined && words(title) === heading)) return markdown;
   const rest = markdown.slice(match[0].length).replace(/^\s*\n/, "");
   return rest.trim() ? rest : markdown;
 }
 
-function present(row: Row, noteRevision: number, includeOriginal = false): NoteEnhancement {
+function present(
+  row: RowWithoutOriginal,
+  noteRevision: number,
+  includeOriginal = false,
+): NoteEnhancement {
   return noteEnhancementSchema.parse({
     noteId: row.noteId,
     version: row.version,
@@ -84,22 +98,22 @@ export function createNoteEnhancementStore(db: Database) {
     > {
       const id = noteIdSchema.parse(runId);
       return db.transaction(async (tx) => {
+        // Locking the run first makes a concurrent publish of it wait, then find this version.
         const [run] = await tx
           .select()
           .from(organizeRuns)
           .where(and(eq(organizeRuns.ownerId, owner), eq(organizeRuns.id, id)))
           .for("update");
-        if (!run) return { status: "not_found" };
+        // The version outlives the run's metadata retention, so a retry after the purge still
+        // converges on it. Ownership comes from the note, not from the purged run.
         const [published] = await tx
-          .select()
+          .select({ row: columnsWithoutOriginal, noteRevision: notes.revision })
           .from(noteEnhancements)
-          .where(eq(noteEnhancements.runId, id));
-        if (published) {
-          const note = await ownedNote(tx, owner, published.noteId);
-          return note
-            ? { status: "ready", enhancement: present(published, note.revision) }
-            : { status: "not_found" };
-        }
+          .innerJoin(notes, eq(notes.id, noteEnhancements.noteId))
+          .where(and(eq(noteEnhancements.runId, id), eq(notes.ownerId, owner)));
+        if (published)
+          return { status: "ready", enhancement: present(published.row, published.noteRevision) };
+        if (!run) return { status: "not_found" };
         // Request runs have no note to enhance; they stay standalone drafts.
         if (run.noteId === null || run.sourceRevision === null) return { status: "not_ready" };
         if (!run.active || run.cleanupTarget || run.state.status !== "draft")
@@ -121,7 +135,7 @@ export function createNoteEnhancementStore(db: Database) {
             noteId: note.id,
             version,
             runId: id,
-            content: withoutRepeatedTitle(result.markdown, result.title ?? note.title),
+            content: withoutRepeatedTitle(result.markdown, [note.title, result.title]),
             basedOnRevision: run.sourceRevision,
             sources: result.sources,
             generation: result.generation,
@@ -144,21 +158,38 @@ export function createNoteEnhancementStore(db: Database) {
 
     /** The current version and retained history, or undefined for a note the owner lacks. */
     async read(owner: string, noteId: string): Promise<NoteEnhancements | undefined> {
-      const note = await ownedNote(db, owner, noteId);
-      if (!note) return undefined;
-      const rows = await db
-        .select()
-        .from(noteEnhancements)
-        .where(eq(noteEnhancements.noteId, note.id))
-        .orderBy(desc(noteEnhancements.version));
-      return noteEnhancementsSchema.parse({
-        current: rows[0] ? present(rows[0], note.revision) : null,
-        versions: rows.map((row) => ({
-          version: row.version,
-          editedAt: row.editedAt === null ? null : new Date(row.editedAt).toISOString(),
-          createdAt: new Date(row.createdAt).toISOString(),
-        })),
-      });
+      // One snapshot, so the note revision and its versions cannot disagree about staleness.
+      return db.transaction(
+        async (tx) => {
+          const note = await ownedNote(tx, owner, noteId);
+          if (!note) return undefined;
+          // History needs only its dates; the full content is read for the current version alone.
+          const versions = await tx
+            .select({
+              version: noteEnhancements.version,
+              editedAt: noteEnhancements.editedAt,
+              createdAt: noteEnhancements.createdAt,
+            })
+            .from(noteEnhancements)
+            .where(eq(noteEnhancements.noteId, note.id))
+            .orderBy(desc(noteEnhancements.version));
+          const [latest] = await tx
+            .select(columnsWithoutOriginal)
+            .from(noteEnhancements)
+            .where(eq(noteEnhancements.noteId, note.id))
+            .orderBy(desc(noteEnhancements.version))
+            .limit(1);
+          return noteEnhancementsSchema.parse({
+            current: latest ? present(latest, note.revision) : null,
+            versions: versions.map((row) => ({
+              version: row.version,
+              editedAt: row.editedAt === null ? null : new Date(row.editedAt).toISOString(),
+              createdAt: new Date(row.createdAt).toISOString(),
+            })),
+          });
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
     },
 
     async version(
@@ -197,7 +228,7 @@ export function createNoteEnhancementStore(db: Database) {
           .update(noteEnhancements)
           .set({
             content,
-            editedAt: new Date().toISOString(),
+            editedAt: sql`clock_timestamp()`,
             revision: row.revision + 1,
           })
           .where(

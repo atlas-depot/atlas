@@ -308,6 +308,12 @@ test("hand edits autosave with If-Match and a 412 keeps the text until the user 
   await page.waitForTimeout(1_000);
   expect(state.enhancedPuts).toHaveLength(2);
 
+  // Leaving the note with text that could not be saved asks first.
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  const leave = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await leave.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expectEditorContent(enhancedEditor(page), "My second wording");
+
   await enhancedRegion(page).getByRole("button", { name: "Load latest" }).click();
   await page.getByRole("button", { name: "Keep my text", exact: true }).click();
   await expectEditorContent(enhancedEditor(page), "My second wording");
@@ -463,7 +469,7 @@ test("a publish the server keeps failing stops with an error instead of retrying
   expect(attempts).toBe(stopped);
 });
 
-test("a running generation reconnects after reload and Cancel never publishes", async ({
+test("a generation already running when the note opens survives a failed poll and Cancel never publishes", async ({
   page,
 }) => {
   const state = await serveEnhanced(page);
