@@ -95,6 +95,20 @@ describe("authenticated note search", () => {
     expect(admitInstant).toHaveBeenCalledExactlyOnceWith("verified-owner");
   });
 
+  it("searches while typing when no embedding provider is configured", async () => {
+    const { candidates, admitInstant } = fixture();
+    const app = createApp(async () => ({ userId: "verified-owner" }), {
+      search: { candidates },
+      admitInstantSearch: admitInstant,
+    });
+    const response = await app.request(
+      "/api/note-search",
+      request({ query: "atl", mode: "instant" }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ semantic: "skipped" });
+  });
+
   it("denies typing searches over their budget before storage and fails closed", async () => {
     const { app, candidates, admitInstant } = fixture();
     admitInstant.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 4 });

@@ -38,7 +38,8 @@ export function createNoteSearchRoutes(
     const { query, limit = 5, mode = "full" } = input.data;
     // Typing searches skip the embedding provider and spend their own, larger budget.
     const admitRequest = mode === "full" ? admit : admitInstant;
-    if (!store || !embed || !admitRequest)
+    const embedQuery = mode === "full" ? embed : undefined;
+    if (!store || !admitRequest || (mode === "full" && !embedQuery))
       return c.json(apiError("SERVICE_UNAVAILABLE", "Search is temporarily unavailable."), 503);
     const owner = c.get("user").userId;
     let vector: number[] | null = null;
@@ -53,9 +54,9 @@ export function createNoteSearchRoutes(
       reportStorageFailure(c, error);
       return c.json(apiError("SERVICE_UNAVAILABLE", "Search admission is unavailable."), 503);
     }
-    if (mode === "full") {
+    if (embedQuery) {
       try {
-        vector = await embed(query);
+        vector = await embedQuery(query);
         semantic = "included";
       } catch {
         // Exact-word matches stay useful when the embedding provider is down.
