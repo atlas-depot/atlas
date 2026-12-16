@@ -424,14 +424,17 @@ test("a failed save of My notes never starts a generation", async ({ page }) => 
       ? route.fulfill(failure(412, "PRECONDITION_FAILED"))
       : route.fallback(),
   );
-  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep my title");
   await enhancedButton(page).click();
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  const enhance = enhancedRegion(page).getByRole("button", { name: "Enhance notes" });
+  await expect(enhance).toBeEnabled();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Keep my title");
+  // The edit autosaves and the server refuses it. Wait for that failure rather than racing the
+  // autosave with a click: once it is shown, Enhance stays off and nothing has started.
   await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeVisible();
+  await expect(enhance).toBeDisabled();
   expect(state.starts).toEqual([]);
-  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
-    "Keep my title",
-  );
+  await expect(title).toHaveValue("Keep my title");
 });
 
 test("a failed generation says so and Try again publishes", async ({ page }) => {
