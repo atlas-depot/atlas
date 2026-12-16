@@ -222,7 +222,7 @@ All Organize and draft routes use the same authentication and cookie-origin chec
 | --- | --- |
 | `POST /api/notes/:id/organize`, empty body plus `If-Match` | `202 { runId, status: "accepted" }`, or `cleanup_pending` for existing work awaiting retirement. A note with an active run returns that run |
 | `GET /api/organize-runs/:id` | `200 { runId, ...state }`, including progress or a separate Markdown draft, sources and source revision/staleness |
-| `GET /api/organize-runs/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running run |
+| `GET /api/organize-runs/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running run; `429` when the account already holds four open run streams |
 | `POST /api/organize-runs/:id/cancel` | `200` terminal state, or `202` while cleanup is pending |
 | `POST /api/organize-runs/:id/handoff` | `200` temporary draft and ETag; retries return the same draft without extending its lifetime. `409` when the run has no draft to deliver |
 | `POST /api/organize-runs/:id/acknowledge` | Legacy. `200` terminal state, or `202` while cleanup is pending. `409` while the run is running |
@@ -253,7 +253,9 @@ Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-n
 
 `GET /api/organize-runs/:id/stream` relays the text a running run writes before its structured
 reply, in the same event format as the conversation stream with the run ID as `turnId`. It
-returns `404` for a foreign or missing run. It reads only the stored run, to check its owner
+returns `404` for a foreign or missing run. One account can hold four run streams open at once
+on a server instance, counted apart from conversation streams; another returns
+`429 RATE_LIMITED` until one ends. Instances do not share this count. It reads only the stored run, to check its owner
 and whether it is still running, and unlike the read route never inspects the runtime,
 advances, settles or cleans up the run. The text is a preview only: it is not stored, and the published version or draft replaces it. While
 the stream is open the server rechecks at least once a second, also while the model writes
