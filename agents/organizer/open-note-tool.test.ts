@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readOpenNoteEvidence, resolveAnswer } from "../../server/conversation-answer.ts";
+import { projectNotePassages } from "../../server/passages.ts";
 import type { BlockNoteDocument } from "../../shared/document.ts";
 import { OPEN_NOTE_BYTES, openNoteInputSchema, readOpenNote } from "./open-note-tool.ts";
 
@@ -22,28 +23,31 @@ const content = (...blocks: ReturnType<typeof paragraph>[]): BlockNoteDocument =
 function fixture(
   focus: { noteId: string; blockIds: string[] | null } | null,
   document: BlockNoteDocument | string = content(paragraph("a", "Meeting at 14:00.")),
+  { refuse = false } = {},
 ) {
   const reads: [string, string][] = [];
-  const recorded: { sources: unknown; beforeReturn: boolean }[] = [];
-  let returned = false;
-  const run = async () => {
-    const output = await readOpenNote("session-1", {
+  const recorded: { sources: unknown }[] = [];
+  const run = () =>
+    readOpenNote("session-1", {
       focusOfSession: async (sessionId) =>
         sessionId === "session-1" ? { ownerId: "owner-1", focus } : undefined,
       async readNote(ownerId, id) {
         reads.push([ownerId, id]);
         return id === noteId ? { noteId, version, content: document } : undefined;
       },
-      async record(_sessionId, sources, output) {
-        recorded.push({ sources, beforeReturn: !returned && output !== undefined });
-        return true;
+      async record(_sessionId, sources) {
+        recorded.push({ sources });
+        return !refuse;
       },
     });
-    returned = true;
-    return output;
-  };
   return { run, reads, recorded };
 }
+
+/** Prose long enough that the projector splits it into several passages of one block. */
+const prose = (sentences: number) =>
+  Array.from({ length: sentences }, (_, index) => `Sentence ${index} is about the launch.`).join(
+    " ",
+  );
 
 await test("the open note is chosen by Atlas's turn record and the model can supply no identity", async () => {
   assert.equal(openNoteInputSchema.safeParse({}).success, true);
@@ -57,7 +61,7 @@ await test("the open note is chosen by Atlas's turn record and the model can sup
   assert.deepEqual(f.reads, [["owner-1", noteId]]);
   assert.equal(output.status, "read");
   // Lineage is recorded for exactly the version that was read.
-  assert.deepEqual(f.recorded, [{ sources: [{ noteId, version }], beforeReturn: true }]);
+  assert.deepEqual(f.recorded, [{ sources: [{ noteId, version }] }]);
   const read = readOpenNoteEvidence(output);
   assert.deepEqual(read?.read, { noteId, version, blockIds: ["a", "b"] });
   // What the tool returned is exactly what a proposal may then name.
@@ -73,6 +77,44 @@ await test("the open note is chosen by Atlas's turn record and the model can sup
     ok: false,
     reason: "invalid_note_edit",
   });
+});
+
+await test("refused lineage withholds the note from the model", async () => {
+  const f = fixture({ noteId, blockIds: null }, undefined, { refuse: true });
+  await assert.rejects(f.run(), /unavailable or exceeded the context budget/);
+  assert.equal(f.recorded.length, 1);
+});
+
+await test("a block cut off by the byte budget is left out whole, so no edit can name it", async () => {
+  const output = await fixture(
+    { noteId, blockIds: null },
+    content(paragraph("a", "Intro."), paragraph("big", prose(800)), paragraph("c", "After.")),
+  ).run();
+  assert.equal(output.status, "read");
+  if (output.status !== "read") return;
+  assert.equal(output.truncated, true);
+  assert.deepEqual(readOpenNoteEvidence(output)?.read.blockIds, ["a"]);
+});
+
+await test("selected blocks past the projector's passage limit are read whole", async () => {
+  const partsOf = (block: ReturnType<typeof paragraph>) =>
+    projectNotePassages({ noteId, version, content: content(block) }).passages.length;
+  const early = paragraph("early", prose(1_000));
+  const big = paragraph("big", prose(250));
+  const parts = partsOf(big);
+  assert.ok(parts > 1);
+  // A note holds at most 1,000 blocks, so long blocks are what reach the 1,000-passage limit.
+  // Here it falls after the first part of the selected block, and the other selected block
+  // lies past it.
+  const filler = Array.from({ length: 1_000 - partsOf(early) - 1 }, (_, index) =>
+    paragraph(`p-${index}`, "x"),
+  );
+  const blocks = [early, ...filler, big, paragraph("tail", "Tail.")];
+  const output = await fixture({ noteId, blockIds: ["big", "tail"] }, content(...blocks)).run();
+  assert.equal(output.status, "read");
+  if (output.status !== "read") return;
+  const ids = output.passages.map(({ source }) => (source.kind === "block" ? source.blockId : ""));
+  assert.deepEqual(ids.slice(0, parts + 1), [...Array<string>(parts).fill("big"), "tail"]);
 });
 
 await test("without an open note nothing is read or recorded", async () => {
