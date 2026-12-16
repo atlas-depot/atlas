@@ -229,7 +229,9 @@ async function serveEnhanced(
 const modes = (page: Page) => page.getByRole("group", { name: "Note mode", exact: true });
 const myNotesButton = (page: Page) => modes(page).getByRole("button", { name: "My notes" });
 const enhancedButton = (page: Page) => modes(page).getByRole("button", { name: "Enhanced" });
-const enhancedRegion = (page: Page) => page.getByRole("region", { name: "Enhanced notes" });
+// Exact: the pending text is its own region, "Enhanced notes being written".
+const enhancedRegion = (page: Page) =>
+  page.getByRole("region", { name: "Enhanced notes", exact: true });
 const enhancedEditor = (page: Page) =>
   enhancedRegion(page).getByRole("textbox", { name: "Note content", exact: true });
 const myNotesEditor = (page: Page) =>
@@ -515,7 +517,9 @@ test("text being written shows as pending, is never saved, and the published ver
   await page.getByRole("button", { name: "Regenerate", exact: true }).click();
 
   // The run reads as running with no text, so this can only come from the stream.
-  const pending = enhancedRegion(page).getByLabel("Enhanced notes being written");
+  const pending = enhancedRegion(page).getByRole("region", {
+    name: "Enhanced notes being written",
+  });
   await expect(pending.getByRole("heading", { name: "Draft so far" })).toBeVisible();
   await expect(pending.getByText("Flights on Fri", { exact: true })).toBeVisible();
   // Pending text is not editable and stands in for the saved version only while it is written.
