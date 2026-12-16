@@ -71,7 +71,8 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
     const field =
       event.target instanceof Element ? event.target.closest("[data-review-shortcuts]") : null;
     const action = field ? reviewActionFor(event, shortcuts.apple) : null;
-    if (!action) return;
+    // Chat over the note hides the bar: a review acts only on a note the user can see.
+    if (!action || !bar.current?.checkVisibility()) return;
     event.preventDefault();
     event.stopPropagation();
     run(action, field === bar.current);

@@ -1147,3 +1147,30 @@ test("a newer proposal for the same block shows its own text", async ({ page }) 
   await expect(chatStatus(page)).toHaveCount(2);
   await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 2.");
 });
+
+test("the review acts only on My notes: Enhanced hides it and Review in note returns", async ({
+  page,
+}) => {
+  await openWithProposal(page);
+  const modes = page.getByRole("group", { name: "Note mode" });
+  await modes.getByRole("button", { name: "Enhanced", exact: true }).click();
+  await expect(review(page)).toHaveCount(0);
+  await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
+  await expect(modes.getByRole("button", { name: "My notes", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(review(page)).toBeVisible();
+});
+
+test("review shortcuts do nothing while chat covers the note", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const { saves } = await openNote(page, "fresh");
+  await ask(page);
+  await chat(page).getByRole("textbox", { name: "Message", exact: true }).focus();
+  await page.keyboard.press(keys.accept);
+  await settle(page);
+  expect(saves).toHaveLength(0);
+  await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
+  await expect(position(page)).toHaveText("Change 1 of 3");
+});

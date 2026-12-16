@@ -1065,6 +1065,8 @@ export function NotesWorkspace({
       newest: chatNoteEdits.findLast((other) => other.proposal.noteId.toLowerCase() === noteId)
         ?.messageId,
     });
+    // A review changes the user's own text: show it in "My notes".
+    setNoteMode("plain");
     // The review bar lives beside the note, which a touch layout or fullscreen chat covers.
     if (!desktop) setChatOpen(false);
     else setChatPresentation("sidebar");
@@ -2330,7 +2332,10 @@ export function NotesWorkspace({
             )}
           </div>
         </div>
-        {reviewing && pendingNoteEdits && <PendingReviewBar edits={pendingNoteEdits} />}
+        {/* The bar acts on "My notes", so it is shown only while that text is. */}
+        {reviewing && pendingNoteEdits && noteMode === "plain" && (
+          <PendingReviewBar edits={pendingNoteEdits} />
+        )}
         {canShowChat && (
           <ChatWorkspace
             noteEditReviews={noteEditReviews}
