@@ -1,0 +1,495 @@
+import { expect, test, type Page, type Request } from "@playwright/test";
+import type { NoteContent } from "../shared/document.ts";
+import type { NoteEnhancement } from "../shared/enhancements.ts";
+import { noteContentSchema, type Note } from "../shared/notes.ts";
+import { organizeInputSchema } from "../shared/organize-input.ts";
+import { expectEditorContent, organizeWorkUrl, toListRow } from "./notes-editor.ts";
+
+const noteId = "00000000-0000-4000-8000-000000000501";
+const date = "2026-12-12T09:00:00.000Z";
+const generated = "## Summary\n- Flights on Friday\n\n## Open items\n- Ask Sam about the car";
+const headers = (tag: string) => ({ ETag: `W/${tag}`, "Atlas-Revision": tag });
+const failure = (status: number, code: string) => ({ status, json: { error: { code } } });
+
+type Version = { content: NoteContent; basedOn: number; editedAt: string | null; revision: number };
+
+/**
+ * Intercepted HTTP model of one saved note and its Enhanced layer. The real routes and
+ * storage are covered by the database tests and notes-organize-api.
+ */
+async function serveEnhanced(
+  page: Page,
+  options: { versions?: Partial<Version>[]; title?: string; failFirstRun?: boolean } = {},
+) {
+  let note: Note = {
+    id: noteId,
+    title: options.title ?? "Lisbon trip",
+    content: "Flights Friday, ask Sam about the car",
+    createdAt: date,
+    updatedAt: date,
+  };
+  let revision = 1;
+  const versions: Version[] = (options.versions ?? []).map((version) => ({
+    content: generated,
+    basedOn: 1,
+    editedAt: null,
+    revision: 1,
+    ...version,
+  }));
+  const runs = new Map<string, { basedOn: number; reads: number; failed: boolean }>();
+  const writes: Request[] = [];
+  const starts: { ifMatch?: string; instruction?: string }[] = [];
+  const enhanceCalls: string[] = [];
+  const enhancedPuts: { ifMatch?: string; content: NoteContent }[] = [];
+  let conflictNextPut: NoteContent | null = null;
+  let runState: ((runId: string) => object | null) | null = null;
+
+  const tag = (index: number) => `"enh-${index + 1}-${versions[index]!.revision}"`;
+  const present = (index: number): NoteEnhancement => ({
+    noteId,
+    version: index + 1,
+    etag: tag(index),
+    content: versions[index]!.content,
+    basedOnRevision: versions[index]!.basedOn,
+    stale: versions[index]!.basedOn !== revision,
+    sources: [],
+    editedAt: versions[index]!.editedAt,
+    createdAt: new Date(Date.parse(date) + index * 60_000).toISOString(),
+  });
+  const layer = () => ({
+    current: versions.length ? present(versions.length - 1) : null,
+    versions: versions
+      .map((version, index) => ({
+        version: index + 1,
+        editedAt: version.editedAt,
+        createdAt: present(index).createdAt,
+      }))
+      .reverse(),
+  });
+  const startRun = (body?: unknown) => {
+    const runId = crypto.randomUUID();
+    runs.set(runId, {
+      basedOn: revision,
+      reads: 0,
+      failed: Boolean(options.failFirstRun && starts.length === 0),
+    });
+    starts.push({ instruction: (body as { instruction?: string } | undefined)?.instruction });
+    return runId;
+  };
+
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/"))
+      writes.push(request);
+  });
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        user: { id: "user_alice", email: "alice@example.test", firstName: "Alice", lastName: null },
+      },
+    }),
+  );
+  await page.route(/\/api\/conversations(?:\?[^/]*)?$/, (route) =>
+    route.fulfill({ json: { conversations: [], nextCursor: null } }),
+  );
+  await page.route("**/api/organize-requests", (route) =>
+    route.fulfill({ json: { requests: [] } }),
+  );
+  await page.route(organizeWorkUrl, (route) =>
+    route.fulfill({
+      json: { runs: [...runs.keys()].map((runId) => ({ runId, noteId })), drafts: [] },
+    }),
+  );
+  await page.route("**/api/notes", (route) => {
+    if (route.request().method() !== "GET") return route.fulfill(failure(405, "METHOD"));
+    return route.fulfill({ json: { notes: [toListRow(note)] } });
+  });
+  await page.route(`**/api/notes/${noteId}`, (route) => {
+    if (route.request().method() === "PUT") {
+      if (route.request().headers()["if-match"] !== `"note-${revision}"`)
+        return route.fulfill(failure(412, "PRECONDITION_FAILED"));
+      note = { ...note, ...noteContentSchema.parse(route.request().postDataJSON()) };
+      revision++;
+    }
+    return route.fulfill({ json: note, headers: headers(`"note-${revision}"`) });
+  });
+  // Every start attempt is recorded, including ones the server would reject.
+  await page.route(`**/api/notes/${noteId}/organize`, (route) => {
+    const ifMatch = route.request().headers()["if-match"];
+    if (ifMatch !== `"note-${revision}"`) {
+      starts.push({ ifMatch });
+      return route.fulfill(failure(412, "PRECONDITION_FAILED"));
+    }
+    const runId = startRun();
+    starts.at(-1)!.ifMatch = ifMatch;
+    return route.fulfill({ status: 202, json: { runId, status: "accepted" } });
+  });
+  await page.route("**/api/organize-runs", (route) => {
+    const input = organizeInputSchema.parse(route.request().postDataJSON());
+    const runId = startRun(input);
+    starts.at(-1)!.ifMatch = route.request().headers()["if-match"];
+    return route.fulfill({ status: 202, json: { runId, status: "accepted" } });
+  });
+  await page.route(/\/api\/organize-runs\/[a-f\d-]+(?:\/(?:enhance|cancel|handoff))?$/, (route) => {
+    const [, , , runId, action] = new URL(route.request().url()).pathname.split("/");
+    const run = runs.get(runId!);
+    if (!run) return route.fulfill(failure(404, "NOT_FOUND"));
+    if (action === "enhance") {
+      enhanceCalls.push(runId!);
+      versions.push({ content: generated, basedOn: run.basedOn, editedAt: null, revision: 1 });
+      runs.delete(runId!);
+      return route.fulfill({
+        json: present(versions.length - 1),
+        headers: headers(tag(versions.length - 1)),
+      });
+    }
+    if (action === "cancel") {
+      runs.delete(runId!);
+      return route.fulfill({ json: { runId, status: "cancelled" } });
+    }
+    if (action === "handoff") return route.fulfill(failure(409, "CONFLICT"));
+    const scripted = runState?.(runId!);
+    if (scripted) return route.fulfill({ json: scripted });
+    run.reads++;
+    if (run.failed) {
+      runs.delete(runId!);
+      return route.fulfill({ json: { runId, status: "failed", reason: "generation_failed" } });
+    }
+    return route.fulfill({
+      json:
+        run.reads < 2
+          ? { runId, status: "running", phase: "writing" }
+          : {
+              runId,
+              status: "draft",
+              draft: { markdown: generated, sources: [] },
+              source: { noteId, revision: run.basedOn, stale: false },
+            },
+    });
+  });
+  await page.route(`**/api/notes/${noteId}/enhanced`, (route) => {
+    if (route.request().method() === "PUT") {
+      const index = versions.length - 1;
+      const body = route.request().postDataJSON() as { content: NoteContent };
+      enhancedPuts.push({ ifMatch: route.request().headers()["if-match"], content: body.content });
+      if (conflictNextPut !== null) {
+        versions[index] = {
+          ...versions[index]!,
+          content: conflictNextPut,
+          revision: versions[index]!.revision + 1,
+        };
+        conflictNextPut = null;
+      }
+      if (route.request().headers()["if-match"] !== tag(index))
+        return route.fulfill(failure(412, "PRECONDITION_FAILED"));
+      versions[index] = {
+        ...versions[index]!,
+        content: body.content,
+        editedAt: date,
+        revision: versions[index]!.revision + 1,
+      };
+      return route.fulfill({ json: present(index), headers: headers(tag(index)) });
+    }
+    const value = layer();
+    return route.fulfill({
+      json: value,
+      headers: value.current ? headers(value.current.etag) : {},
+    });
+  });
+  await page.route(new RegExp(`/api/notes/${noteId}/enhanced/versions/\\d+$`), (route) => {
+    const version = Number(new URL(route.request().url()).pathname.split("/").at(-1));
+    if (!versions[version - 1]) return route.fulfill(failure(404, "NOT_FOUND"));
+    return route.fulfill({ json: present(version - 1) });
+  });
+  return {
+    writes,
+    starts,
+    enhanceCalls,
+    enhancedPuts,
+    get revision() {
+      return revision;
+    },
+    get note() {
+      return note;
+    },
+    get versions() {
+      return versions;
+    },
+    conflictNextPut(content: NoteContent) {
+      conflictNextPut = content;
+    },
+    resumeRun() {
+      return startRun();
+    },
+    scriptRun(state: (runId: string) => object | null) {
+      runState = state;
+    },
+  };
+}
+
+const modes = (page: Page) => page.getByRole("group", { name: "Note mode", exact: true });
+const myNotesButton = (page: Page) => modes(page).getByRole("button", { name: "My notes" });
+const enhancedButton = (page: Page) => modes(page).getByRole("button", { name: "Enhanced" });
+const enhancedRegion = (page: Page) => page.getByRole("region", { name: "Enhanced notes" });
+const enhancedEditor = (page: Page) =>
+  enhancedRegion(page).getByRole("textbox", { name: "Note content", exact: true });
+const myNotesEditor = (page: Page) =>
+  page.locator(".atlas-original-editor").getByRole("textbox", { name: "Note content" });
+const writesTo = (writes: Request[], path: RegExp) =>
+  writes.filter((request) => path.test(new URL(request.url()).pathname));
+
+async function openMenuItem(page: Page, name: string) {
+  await page.getByRole("button", { name: "Note actions", exact: true }).click();
+  return page.getByRole("menuitem", { name, exact: true });
+}
+
+async function openNote(page: Page) {
+  await page.goto(`/notes/${noteId}`);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(/./);
+}
+
+test("the mode switch only changes the view: no note, draft or generation is created", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page);
+  await openNote(page);
+  await expect(myNotesButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(enhancedButton(page)).toHaveText("Enhanced");
+
+  await enhancedButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(enhancedButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeEnabled();
+  await expect(myNotesEditor(page)).toBeHidden();
+  await myNotesButton(page).focus();
+  await page.keyboard.press("Space");
+  await expectEditorContent(myNotesEditor(page), "Flights Friday, ask Sam about the car");
+  await enhancedButton(page).click();
+  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
+  // Generation starts only from the user's action.
+  await page.waitForTimeout(1_000);
+  expect(state.writes.map((request) => `${request.method()} ${request.url()}`)).toEqual([]);
+});
+
+test("Enhance notes publishes a version of the same note and leaves My notes untouched", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page);
+  await openNote(page);
+  await enhancedButton(page).click();
+  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  await expect(enhancedRegion(page).getByRole("status")).toHaveText(/Enhancing your notes/);
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday[\s\S]*Ask Sam/);
+
+  expect(state.starts).toEqual([{ ifMatch: '"note-1"', instruction: undefined }]);
+  expect(state.enhanceCalls).toHaveLength(1);
+  expect(state.versions).toHaveLength(1);
+  expect(writesTo(state.writes, /^\/api\/(notes|note-drafts)$|\/handoff$|\/save$/)).toEqual([]);
+  await myNotesButton(page).click();
+  await expectEditorContent(myNotesEditor(page), "Flights Friday, ask Sam about the car");
+  expect(state.note.content).toBe("Flights Friday, ask Sam about the car");
+});
+
+test("hand edits autosave with If-Match and a 412 keeps the text until the user loads the latest", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, { versions: [{}] });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+  await enhancedEditor(page).fill("My own wording");
+  await expect.poll(() => state.enhancedPuts.length).toBe(1);
+  expect(state.enhancedPuts[0]!.ifMatch).toBe('"enh-1-1"');
+  await expect.poll(() => state.versions[0]!.editedAt).toBe(date);
+
+  state.conflictNextPut("Edited in another tab");
+  await enhancedEditor(page).fill("My second wording");
+  await expect(enhancedRegion(page).getByRole("alert")).toContainText("changed in another tab");
+  await expectEditorContent(enhancedEditor(page), "My second wording");
+  await page.waitForTimeout(1_000);
+  expect(state.enhancedPuts).toHaveLength(2);
+
+  // Leaving the note with text that could not be saved asks first.
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  const leave = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await leave.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expectEditorContent(enhancedEditor(page), "My second wording");
+
+  await enhancedRegion(page).getByRole("button", { name: "Load latest" }).click();
+  await page.getByRole("button", { name: "Keep my text", exact: true }).click();
+  await expectEditorContent(enhancedEditor(page), "My second wording");
+  await enhancedRegion(page).getByRole("button", { name: "Load latest" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Load latest", exact: true })
+    .click();
+  await expectEditorContent(enhancedEditor(page), "Edited in another tab");
+  await expect(enhancedRegion(page).getByRole("alert")).toHaveCount(0);
+});
+
+test("regenerating a hand-edited version asks first and keeps the edited version", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, { versions: [{ editedAt: date }] });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+
+  await (await openMenuItem(page, "Regenerate...")).click();
+  const dialog = page.getByRole("alertdialog", { name: "Regenerate Enhanced notes?" });
+  await expect(dialog).toContainText("You edited this version.");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.starts).toEqual([]);
+
+  await (await openMenuItem(page, "Regenerate...")).click();
+  await dialog.getByRole("textbox", { name: "Instruction (optional)" }).fill("Only decisions");
+  await dialog.getByRole("button", { name: "Regenerate", exact: true }).click();
+  await expect.poll(() => state.versions.length).toBe(2);
+  expect(state.starts).toEqual([{ ifMatch: '"note-1"', instruction: "Only decisions" }]);
+  await page.getByRole("button", { name: "Note actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Previous versions" }).click();
+  await expect(page.getByRole("menuitem", { name: /^Version 1 · .* · edited$/ })).toBeVisible();
+});
+
+test("a saved change to My notes shows the quiet stale line with Regenerate", async ({ page }) => {
+  const state = await serveEnhanced(page, { versions: [{}] });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+  const stale = enhancedRegion(page).getByText("Your notes changed since this was generated.");
+  await expect(stale).toBeHidden();
+
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Lisbon trip, revised");
+  await expect.poll(() => state.revision).toBe(2);
+  await expect(stale).toBeVisible();
+  await enhancedRegion(page).getByRole("button", { name: "Regenerate", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: "Regenerate Enhanced notes?" })).toBeVisible();
+});
+
+test("a previous version opens read only and Back to current returns to the editable one", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, {
+    versions: [{ content: "First generated version" }, { content: "Second generated version" }],
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), "Second generated version");
+
+  await page.getByRole("button", { name: "Note actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Previous versions" }).click();
+  await page.getByRole("menuitem", { name: /^Version 1 · / }).click();
+  await expect(enhancedRegion(page)).toContainText(/Version 1 · .* · Read only/);
+  await expectEditorContent(enhancedEditor(page), "First generated version");
+  await expect(enhancedEditor(page)).toHaveAttribute("contenteditable", "false");
+  await enhancedEditor(page).click();
+  await page.keyboard.type("typed into an old version");
+  await expectEditorContent(enhancedEditor(page), "First generated version");
+
+  await enhancedRegion(page).getByRole("button", { name: "Back to current" }).click();
+  await expectEditorContent(enhancedEditor(page), "Second generated version");
+  await expect(enhancedEditor(page)).toHaveAttribute("contenteditable", "true");
+  await page.waitForTimeout(1_000);
+  expect(state.enhancedPuts).toEqual([]);
+});
+
+for (const width of [1440, 1024, 768, 375]) {
+  test(`a long title never runs under the note actions button at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await serveEnhanced(page, {
+      title: "A deliberately long note title that keeps going well past the actions button",
+    });
+    await openNote(page);
+    const title = await page.getByRole("textbox", { name: "Title", exact: true }).boundingBox();
+    const actions = await page
+      .getByRole("button", { name: "Note actions", exact: true })
+      .boundingBox();
+    expect(title && actions).toBeTruthy();
+    const overlaps =
+      title!.x < actions!.x + actions!.width &&
+      actions!.x < title!.x + title!.width &&
+      title!.y < actions!.y + actions!.height &&
+      actions!.y < title!.y + title!.height;
+    expect(overlaps).toBe(false);
+  });
+}
+
+test("a failed save of My notes never starts a generation", async ({ page }) => {
+  const state = await serveEnhanced(page);
+  await openNote(page);
+  await page.route(`**/api/notes/${noteId}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill(failure(412, "PRECONDITION_FAILED"))
+      : route.fallback(),
+  );
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep my title");
+  await enhancedButton(page).click();
+  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeVisible();
+  expect(state.starts).toEqual([]);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+    "Keep my title",
+  );
+});
+
+test("a failed generation says so and Try again publishes", async ({ page }) => {
+  const state = await serveEnhanced(page, { failFirstRun: true });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  await expect(enhancedRegion(page).getByRole("alert")).toContainText(
+    "Atlas could not enhance these notes. Your notes are unchanged.",
+  );
+  await enhancedRegion(page).getByRole("button", { name: "Try again" }).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+  expect(state.starts).toHaveLength(2);
+  expect(state.enhanceCalls).toHaveLength(1);
+});
+
+test("a publish the server keeps failing stops with an error instead of retrying forever", async ({
+  page,
+}) => {
+  await serveEnhanced(page);
+  let attempts = 0;
+  await page.route("**/api/organize-runs/*/enhance", (route) => {
+    attempts++;
+    return route.fulfill(failure(503, "UNAVAILABLE"));
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  await expect(enhancedRegion(page).getByRole("alert")).toContainText(
+    "Atlas could not enhance these notes. Your notes are unchanged.",
+    { timeout: 15_000 },
+  );
+  const stopped = attempts;
+  expect(stopped).toBe(4);
+  // Two more poll intervals pass without another attempt.
+  await page.waitForTimeout(3_500);
+  expect(attempts).toBe(stopped);
+});
+
+test("a generation already running when the note opens survives a failed poll and Cancel never publishes", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page);
+  state.resumeRun();
+  let interrupted = true;
+  state.scriptRun((runId) =>
+    interrupted ? null : { runId, status: "running", phase: "researching", stalled: true },
+  );
+  await page.route(/\/api\/organize-runs\/[a-f\d-]+$/, (route) =>
+    interrupted ? route.abort("failed") : route.fallback(),
+  );
+  await openNote(page);
+  await enhancedButton(page).click();
+  const status = enhancedRegion(page).getByRole("status");
+  await expect(status).toHaveText("Enhancing your notes...");
+  interrupted = false;
+  await expect(status).toHaveText("Researching sources... No recent progress.");
+  await enhancedRegion(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
+  expect(state.starts).toHaveLength(1);
+  expect(state.enhanceCalls).toEqual([]);
+  expect(writesTo(state.writes, /^\/api\/notes$|\/handoff$/)).toEqual([]);
+});

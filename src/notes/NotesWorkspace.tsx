@@ -20,8 +20,7 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
+import { FilePlusIcon } from "@phosphor-icons/react/dist/csr/FilePlus";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -54,6 +53,9 @@ import type { NoteSearchClient } from "./note-search-store";
 import { OpenedSourcePanel } from "./OpenedSourcePanel";
 import { OrganizeWorkspace } from "./OrganizeWorkspace";
 import type { OrganizeClient } from "./organize-store";
+import { EnhancedMenuItems } from "./EnhancedMenuItems";
+import { EnhancedNoteView } from "./EnhancedNoteView";
+import { useEnhancedNote } from "./use-enhanced-note";
 import { NoteAskBar } from "./NoteAskBar";
 import { WorkspaceNavigation, type NavigatorView } from "./WorkspaceNavigation";
 import "./atlas-workspace.css";
@@ -261,7 +263,9 @@ export function NotesWorkspace({
   const [navigatorView, setNavigatorView] = useState<NavigatorView | null>(
     example ? "notes" : null,
   );
+  // A view switch only: "My notes" is the user's text, "Enhanced" its AI layer.
   const [noteMode, setNoteMode] = useState<"plain" | "enhanced">("plain");
+  const [requestToken, setRequestToken] = useState(0);
   const [chatPresentation, setChatPresentation] = useState<"sidebar" | "fullscreen">("sidebar");
   const canShowChat =
     !example &&
@@ -991,7 +995,7 @@ export function NotesWorkspace({
         !deleteOpen &&
         !(
           event.target instanceof Element &&
-          event.target.closest(".chat-workspace, .ai-draft-panel")
+          event.target.closest(".chat-workspace, .ai-draft-panel, .enhanced-note")
         )
       )
         void save();
@@ -1027,7 +1031,9 @@ export function NotesWorkspace({
     requestAnimationFrame(() => titleRef.current?.focus());
   }
 
-  function requestSelection(selection: Selection) {
+  // The Enhanced layer is created further down; the selection gate reads it at call time.
+  const enhancedRef = useRef<{ dirty: boolean; flush: () => Promise<boolean> } | null>(null);
+  function requestSelection(selection: Selection, enhancedKept = false) {
     if (
       busyRef.current ||
       loadState === "loading" ||
@@ -1039,6 +1045,17 @@ export function NotesWorkspace({
       return;
     const request = ++selectionRequest.current;
     setAfterSave(null);
+    // Hand edits of Enhanced have no copy on this device: they are saved before the note is
+    // left, and a save that fails asks instead of dropping them.
+    const layer = enhancedRef.current;
+    if (!enhancedKept && layer?.dirty) {
+      void layer.flush().then((kept) => {
+        if (!mounted.current || request !== selectionRequest.current) return;
+        if (kept) requestSelectionRef.current(selection, true);
+        else setPending(selection);
+      });
+      return;
+    }
     if (dirty || pendingCreation !== null) {
       if (
         selection.kind !== "replace" &&
@@ -1055,9 +1072,11 @@ export function NotesWorkspace({
     } else select(selection);
   }
 
+  const requestSelectionRef = useRef<typeof requestSelection>(() => {});
   const selectNoteRef = useRef<(noteId: string) => void>(() => {});
   const selectNote = useCallback((noteId: string) => selectNoteRef.current(noteId), []);
   useEffect(() => {
+    requestSelectionRef.current = requestSelection;
     selectNoteRef.current = (noteId) => requestSelection({ kind: "read", id: noteId });
   });
 
@@ -1107,6 +1126,8 @@ export function NotesWorkspace({
       setUnavailableSourceTarget(target);
       return;
     }
+    // A cited passage is the user's own text: show it in "My notes".
+    setNoteMode("plain");
     requestSelection({
       kind: "read",
       id: target.source.noteId,
@@ -1395,29 +1416,42 @@ export function NotesWorkspace({
     }
   }
 
+  const enhanced = useEnhancedNote({
+    client: example ? undefined : organizer,
+    note: saved,
+    visible: noteMode === "enhanced" && draft !== null,
+    enabled: requestsEnabled && !blocked,
+    canStart:
+      draft !== null &&
+      (saved !== null || dirty) &&
+      valid &&
+      !busy &&
+      !writeBlocked &&
+      deleteFailure === null &&
+      !["creation-conflict", "conflict", "missing"].includes(saveState),
+    prepareSource: save,
+  });
+  useEffect(() => {
+    enhancedRef.current = enhanced;
+  });
+
   const noteModeControls = !example && organizer && (
     <div className="atlas-note-modes" role="group" aria-label="Note mode">
       <Button
         type="button"
         variant="ghost"
-        aria-label="My notes"
         aria-pressed={noteMode === "plain"}
-        title="My notes"
         onClick={() => setNoteMode("plain")}
       >
-        <TextAlignLeftIcon aria-hidden="true" />
-        {noteMode === "plain" && <span>My notes</span>}
+        My notes
       </Button>
       <Button
         type="button"
         variant="ghost"
-        aria-label="Enhanced"
         aria-pressed={noteMode === "enhanced"}
-        title="Enhanced"
         onClick={() => setNoteMode("enhanced")}
       >
-        <SparkleIcon aria-hidden="true" />
-        {noteMode === "enhanced" && <span>Enhanced</span>}
+        Enhanced
       </Button>
     </div>
   );
@@ -1726,10 +1760,22 @@ export function NotesWorkspace({
                           finalFocus={deleteOpen ? false : undefined}
                         >
                           <NoteHistoryMenuItems
-                            history={noteHistory}
+                            history={noteMode === "enhanced" ? enhanced.history : noteHistory}
                             disabled={busy || blocked}
-                            separator={!!saved}
+                            separator={!!saved || (!example && !!organizer)}
                           />
+                          {noteMode === "enhanced" && <EnhancedMenuItems model={enhanced} />}
+                          {!example && organizer && (
+                            <Menu.Item
+                              onClick={() => {
+                                setNoteMode("enhanced");
+                                setRequestToken((value) => value + 1);
+                              }}
+                            >
+                              <FilePlusIcon aria-hidden="true" />
+                              New draft from request
+                            </Menu.Item>
+                          )}
                           {saved && (
                             <>
                               <Menu.Item
@@ -2010,18 +2056,8 @@ export function NotesWorkspace({
                   client={organizer}
                   source={saved}
                   mode={noteMode}
-                  selectionKey={editorKey}
+                  requestToken={requestToken}
                   enabled={requestsEnabled && !blocked}
-                  canStart={
-                    draft !== null &&
-                    (saved !== null || dirty) &&
-                    valid &&
-                    !busy &&
-                    !writeBlocked &&
-                    deleteFailure === null &&
-                    !["creation-conflict", "conflict", "missing"].includes(saveState)
-                  }
-                  prepareSource={save}
                   onCheckNotes={refreshNotes}
                   onSaved={(snapshot) =>
                     setNotes((current) => [
@@ -2031,8 +2067,15 @@ export function NotesWorkspace({
                   }
                 />
               )}
+              {!example && organizer && draft && (
+                <EnhancedNoteView
+                  model={enhanced}
+                  hidden={noteMode !== "enhanced"}
+                  returnFocus={noteActionsRef}
+                />
+              )}
               {draft && (
-                <div className="atlas-original-editor">
+                <div className="atlas-original-editor" hidden={noteMode === "enhanced"}>
                   <Suspense fallback={<p>Opening editor...</p>}>
                     <BlockNoteEditor
                       key={editorKey}
@@ -2135,7 +2178,12 @@ export function NotesWorkspace({
         </div>
         {canShowChat && (
           <ChatWorkspace
-            focusNoteId={saved?.note.id}
+            focusNote={
+              // The server leaves out a deleted note, so chat must not name one known to be gone.
+              saved && saveState !== "missing"
+                ? { id: saved.note.id, title: saved.note.title, unsaved: dirty }
+                : undefined
+            }
             asks={asks}
             onAskStarted={(ask) =>
               setAsks((current) => (current[0] === ask ? current.slice(1) : current))

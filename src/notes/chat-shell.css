@@ -157,6 +157,9 @@
 .chat-thread-column > .chat-composer-form {
   margin: 0 var(--chat-gutter) max(1rem, env(safe-area-inset-bottom));
 }
+.chat-thread-column > .chat-focus-line {
+  margin: 0 var(--chat-gutter) 0.375rem;
+}
 .chat-conversation-nav {
   display: grid;
   gap: 0.5rem;

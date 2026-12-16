@@ -111,6 +111,22 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         verified();
         return organizeClient.handoff(...args);
       },
+      enhance: async (...args) => {
+        verified();
+        return organizeClient.enhance(...args);
+      },
+      readEnhanced: async (...args) => {
+        verified();
+        return organizeClient.readEnhanced(...args);
+      },
+      readEnhancedVersion: async (...args) => {
+        verified();
+        return organizeClient.readEnhancedVersion(...args);
+      },
+      updateEnhanced: async (...args) => {
+        verified();
+        return organizeClient.updateEnhanced(...args);
+      },
       readDraft: async (...args) => {
         verified();
         return organizeClient.readDraft(...args);

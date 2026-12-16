@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  customType,
   index,
   integer,
   jsonb,
@@ -24,6 +25,17 @@ import { EMBEDDING_DIMENSIONS } from "../../shared/embedding.ts";
 
 export * from "./conversation-schema.ts";
 
+/**
+ * Note content is Markdown text or a block document. The driver already parses jsonb, and the
+ * jsonb column type parses a string result once more, which turns text that is valid JSON
+ * (a number, a quoted string, an object) into that value. This type reads what the driver returns.
+ */
+const documentJson = customType<{ data: NoteContent; driverData: unknown }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(value),
+  fromDriver: (value) => value as NoteContent,
+});
+
 export const notes = pgTable(
   "notes",
   {
@@ -34,7 +46,7 @@ export const notes = pgTable(
     origin: jsonb("origin").$type<NoteOrigin>(),
     generation: jsonb("generation").$type<DraftGeneration>(),
     original: jsonb("original").$type<OrganizerOriginal>(),
-    content: jsonb("content").$type<NoteContent>().notNull(),
+    content: documentJson("content").notNull(),
     /** Supplied by the client on creation and immutable in note operations. */
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
     /** Initially createdAt; successful edits supply the server timestamp. */
@@ -247,7 +259,7 @@ export const noteDrafts = pgTable(
     sourceNoteId: uuid("source_note_id"),
     sourceRevision: integer("source_revision"),
     title: text("title").notNull(),
-    content: jsonb("content").$type<NoteContent>().notNull(),
+    content: documentJson("content").notNull(),
     sources: jsonb("sources").$type<NoteOrigin["sources"]>().notNull(),
     generation: jsonb("generation").$type<DraftGeneration>(),
     original: jsonb("original").$type<OrganizerOriginal>(),
@@ -286,7 +298,7 @@ export const noteEnhancements = pgTable(
     version: integer("version").notNull(),
     /** The organize run that produced this version; a retried publish converges on it. */
     runId: uuid("run_id").notNull(),
-    content: jsonb("content").$type<NoteContent>().notNull(),
+    content: documentJson("content").notNull(),
     basedOnRevision: integer("based_on_revision").notNull(),
     sources: jsonb("sources").$type<NoteOrigin["sources"]>().notNull(),
     generation: jsonb("generation").$type<DraftGeneration>(),

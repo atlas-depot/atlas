@@ -14,7 +14,7 @@ import {
 } from "../shared/conversations.ts";
 import type { AuthEnv } from "./auth.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
-import { answerEventStream } from "./conversation-stream.ts";
+import { answerEventStream, createStreamSlots } from "./conversation-stream.ts";
 import {
   researchDisclosureDecisionInputSchema,
   researchDisclosureDecisionSchema,
@@ -38,6 +38,7 @@ export function createConversationRoutes(
 ) {
   const routes = new Hono<AuthEnv>();
   const conflict = (message: string) => apiError("CONFLICT", message);
+  const takeStreamSlot = createStreamSlots();
   routes.get("/:id/research-requests", async (c) => {
     if (!store || !answers) return c.json(unavailable(), 503);
     const id = conversationIdSchema.safeParse(c.req.param("id"));
@@ -63,11 +64,22 @@ export function createConversationRoutes(
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);
     }
+    // Clients keep polling the read route, so a refused stream only loses live text.
+    const release = takeStreamSlot(owner);
+    if (!release)
+      return c.json(
+        apiError("RATE_LIMITED", "Too many open answer streams. Try again later."),
+        429,
+      );
     c.header("Content-Type", "text/event-stream; charset=utf-8");
     c.header("Cache-Control", "no-store");
     c.header("X-Accel-Buffering", "no");
     return c.body(
-      answerEventStream((signal) => answers.follow(owner, id.data, signal), c.req.raw.signal),
+      answerEventStream(
+        (signal) => answers.follow(owner, id.data, signal),
+        c.req.raw.signal,
+        release,
+      ),
     );
   });
   for (const decision of ["approve", "deny"] as const)
