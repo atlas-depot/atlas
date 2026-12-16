@@ -229,7 +229,9 @@ async function serveEnhanced(
 const modes = (page: Page) => page.getByRole("group", { name: "Note mode", exact: true });
 const myNotesButton = (page: Page) => modes(page).getByRole("button", { name: "My notes" });
 const enhancedButton = (page: Page) => modes(page).getByRole("button", { name: "Enhanced" });
-const enhancedRegion = (page: Page) => page.getByRole("region", { name: "Enhanced notes" });
+// Exact: the pending text is its own region, "Enhanced notes being written".
+const enhancedRegion = (page: Page) =>
+  page.getByRole("region", { name: "Enhanced notes", exact: true });
 const enhancedEditor = (page: Page) =>
   enhancedRegion(page).getByRole("textbox", { name: "Note content", exact: true });
 const myNotesEditor = (page: Page) =>
@@ -422,14 +424,17 @@ test("a failed save of My notes never starts a generation", async ({ page }) => 
       ? route.fulfill(failure(412, "PRECONDITION_FAILED"))
       : route.fallback(),
   );
-  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep my title");
   await enhancedButton(page).click();
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
+  const enhance = enhancedRegion(page).getByRole("button", { name: "Enhance notes" });
+  await expect(enhance).toBeEnabled();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Keep my title");
+  // The edit autosaves and the server refuses it. Wait for that failure rather than racing the
+  // autosave with a click: once it is shown, Enhance stays off and nothing has started.
   await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeVisible();
+  await expect(enhance).toBeDisabled();
   expect(state.starts).toEqual([]);
-  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
-    "Keep my title",
-  );
+  await expect(title).toHaveValue("Keep my title");
 });
 
 test("a failed generation says so and Try again publishes", async ({ page }) => {
@@ -492,4 +497,43 @@ test("a generation already running when the note opens survives a failed poll an
   expect(state.starts).toHaveLength(1);
   expect(state.enhanceCalls).toEqual([]);
   expect(writesTo(state.writes, /^\/api\/notes$|\/handoff$/)).toEqual([]);
+});
+
+test("text being written shows as pending, is never saved, and the published version replaces it", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, { versions: [{ content: "An earlier version." }] });
+  let writing = true;
+  state.scriptRun((runId) => (writing ? { runId, status: "running", phase: "writing" } : null));
+  await page.route(/\/api\/organize-runs\/[a-f\d-]+\/stream$/, (route) => {
+    const turnId = new URL(route.request().url()).pathname.split("/")[3]!;
+    const event = (offset: number, text: string) =>
+      `event: preview\ndata: ${JSON.stringify({ turnId, offset, text })}\n\n`;
+    return route.fulfill({
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      body: event(0, "## Draft so far\n") + event(16, "- Flights on Fri"),
+    });
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await (await openMenuItem(page, "Regenerate...")).click();
+  await page.getByRole("button", { name: "Regenerate", exact: true }).click();
+
+  // The run reads as running with no text, so this can only come from the stream.
+  const pending = enhancedRegion(page).getByRole("region", {
+    name: "Enhanced notes being written",
+  });
+  await expect(pending.getByRole("heading", { name: "Draft so far" })).toBeVisible();
+  await expect(pending.getByText("Flights on Fri", { exact: true })).toBeVisible();
+  // Pending text is not editable and stands in for the saved version only while it is written.
+  await expect(enhancedEditor(page)).toHaveCount(0);
+  expect(state.enhancedPuts).toEqual([]);
+  expect(state.versions).toHaveLength(1);
+
+  writing = false;
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday[\s\S]*Ask Sam/);
+  await expect(pending).toHaveCount(0);
+  expect(state.enhancedPuts).toEqual([]);
+  expect(state.versions).toHaveLength(2);
+  expect(writesTo(state.writes, /^\/api\/notes(\/[a-f\d-]+)?$/)).toEqual([]);
 });

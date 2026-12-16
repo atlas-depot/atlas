@@ -635,7 +635,10 @@ await test("unknown cost is absent, partial cost is explicit, and failed or canc
       ...finished.map((value) =>
         value.type === "turn.settled"
           ? event({ ...value, data: { ...value.data, outcome } })
-          : value,
+          : // A failed turn whose text was cut off, so it cannot stand in for the draft.
+            value.type === "model.settled"
+            ? event({ ...value, data: { ...value.data, finishReason: "length" } })
+            : value,
       ),
       tokensOnly,
     ];
@@ -752,4 +755,156 @@ await test("an admitted but unconsumed delivery exposes a stable starting timest
     status: "running",
     phase: "starting",
   });
+});
+
+// eve's code for a turn that ended without the structured reply.
+const failedTurn = (events: SessionStreamEvent[], code = "OUTPUT_SCHEMA_NOT_FULFILLED") =>
+  events.map((value) =>
+    value.type === "turn.settled"
+      ? event({
+          ...value,
+          data: { ...value.data, outcome: "failed", error: { code, message: "Failed." } },
+        })
+      : value,
+  );
+
+await test("a body written as text without the structured reply is still the draft", async () => {
+  // Shape of a live run that wrote its preview text and stopped before the reply tool.
+  const textOnly = await fixture({ events: [consumed, ...failedTurn(finished)] }).adapter.inspect(
+    reference,
+  );
+  assert.equal(textOnly.status, "draft");
+  if (textOnly.status === "draft") assert.equal(textOnly.draft.markdown, "# Kept source facts");
+
+  // Live runs also wrote the structured reply itself as text. It is the reply, not a body.
+  const written = (value: string) =>
+    failedTurn(finished).map((item) =>
+      item.type === "content.completed" ? event({ ...item, data: { ...item.data, value } }) : item,
+    );
+  const serialized = (value: object) => written(JSON.stringify(value));
+  const asText = await fixture({
+    events: [consumed, ...serialized({ title: "Plan", markdown: "## Steps" })],
+  }).adapter.inspect(reference);
+  assert.equal(asText.status, "draft");
+  if (asText.status === "draft")
+    assert.deepEqual(
+      { title: asText.draft.title, markdown: asText.draft.markdown },
+      { title: "Plan", markdown: "## Steps" },
+    );
+  assert.deepEqual(
+    await fixture({ events: [consumed, ...serialized({ markdown: 1 })] }).adapter.inspect(
+      reference,
+    ),
+    { status: "failed", reason: "invalid_draft", usage: { complete: false } },
+  );
+  // A reply the model stopped writing is as malformed as an invalid one, never a body.
+  assert.deepEqual(
+    await fixture({
+      events: [consumed, ...written('{"title":"Plan","markdown":"## St')],
+    }).adapter.inspect(reference),
+    { status: "failed", reason: "invalid_draft", usage: { complete: false } },
+  );
+  // JSON without the reply's fields is an ordinary body.
+  const json = await fixture({
+    events: [consumed, ...serialized({ enabled: true })],
+  }).adapter.inspect(reference);
+  assert.equal(json.status, "draft");
+  if (json.status === "draft") assert.equal(json.draft.markdown, '{"enabled":true}');
+
+  const truncated = failedTurn(finished).map((value) =>
+    value.type === "model.settled"
+      ? event({ ...value, data: { ...value.data, finishReason: "length" } })
+      : value,
+  );
+  const rejectedProposal = failedTurn(
+    proposalEvents({ title: "Plan", markdown: "Test 30 notes." }),
+  );
+  // A turn that failed for another reason after complete text, such as a failing hook.
+  const otherFailure = failedTurn(finished, "HOOK_FAILED");
+  for (const events of [truncated, rejectedProposal, otherFailure])
+    assert.deepEqual(await fixture({ events: [consumed, ...events] }).adapter.inspect(reference), {
+      status: "failed",
+      reason: "generation_failed",
+      usage: { complete: false },
+    });
+});
+
+await test("a draft preview relays only its own delivery's text until that delivery settles", async () => {
+  const line = (value: object) => `${JSON.stringify(value)}\n`;
+  const commit = (...facts: object[]) => line({ at: "2026-11-11T00:00:00.000Z", facts });
+  const delta = (turnId: string, partId: string, text: string) =>
+    line({
+      progress: {
+        type: "content.delta",
+        scope: { turnId },
+        data: { partId, kind: "text", delta: text },
+      },
+    });
+  const body =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    commit({
+      type: "delivery.consumed",
+      data: { sessionId: "session-1", deliveryId: "other", turnId: "turn-2", parts: [] },
+    }) +
+    delta("turn-2", "foreign", "Another delivery") +
+    delta("turn-1", "body", "## Plan\n") +
+    delta("turn-1", "body", "- Book flights") +
+    commit({
+      type: "delivery.settled",
+      data: { deliveryId: "delivery-1", turnId: "turn-1", outcome: "handled" },
+    }) +
+    delta("turn-1", "late", "never read");
+  // A reply written as text instead of the tool call is never shown.
+  const serializedBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", '{"title":"Plan",') +
+    delta("turn-1", "body", '"markdown":"## Steps"}');
+  // A body that opens with a brace is shown once it cannot be JSON.
+  const braceBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", "{") +
+    delta("turn-1", "body", "draft} placeholder");
+  // A JSON body without the reply's fields is shown once it can no longer become the reply.
+  const jsonBody =
+    commit({ type: "delivery.consumed", data: { ...reference, turnId: "turn-1", parts: [] } }) +
+    delta("turn-1", "body", '{"enabled":') +
+    delta("turn-1", "body", "true}");
+  const adapter = createDurableEveOrganizer({
+    baseUrl: "https://organizer.example.com",
+    serviceToken,
+  });
+  // The eve reader uses the global fetch, so the stream body is scripted there for this read.
+  const original = globalThis.fetch;
+  let stream = body;
+  globalThis.fetch = async () =>
+    new Response(stream, {
+      headers: { "content-type": "application/x-ndjson", "x-eve-stream-version": "27" },
+    });
+  try {
+    const previews = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      previews.push(preview);
+    assert.deepEqual(previews, [
+      { text: "## Plan\n", settled: false },
+      { text: "## Plan\n- Book flights", settled: false },
+      { text: "## Plan\n- Book flights", settled: true },
+    ]);
+    stream = serializedBody;
+    const hidden = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      hidden.push(preview.text);
+    assert.deepEqual(hidden, ["", ""]);
+    stream = braceBody;
+    const shown = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      shown.push(preview.text);
+    assert.deepEqual(shown, ["", "{draft} placeholder"]);
+    stream = jsonBody;
+    const json = [];
+    for await (const preview of adapter.follow(reference, AbortSignal.timeout(5_000)))
+      json.push(preview.text);
+    assert.deepEqual(json, ["", '{"enabled":true}']);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

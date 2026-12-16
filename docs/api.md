@@ -222,6 +222,7 @@ All Organize and draft routes use the same authentication and cookie-origin chec
 | --- | --- |
 | `POST /api/notes/:id/organize`, empty body plus `If-Match` | `202 { runId, status: "accepted" }`, or `cleanup_pending` for existing work awaiting retirement. A note with an active run returns that run |
 | `GET /api/organize-runs/:id` | `200 { runId, ...state }`, including progress or a separate Markdown draft, sources and source revision/staleness |
+| `GET /api/organize-runs/:id/stream` | `200 text/event-stream` of `preview` and `end` events for the running run; `429` when the account already holds four open run streams |
 | `POST /api/organize-runs/:id/cancel` | `200` terminal state, or `202` while cleanup is pending |
 | `POST /api/organize-runs/:id/handoff` | `200` temporary draft and ETag; retries return the same draft without extending its lifetime. `409` when the run has no draft to deliver |
 | `POST /api/organize-runs/:id/acknowledge` | Legacy. `200` terminal state, or `202` while cleanup is pending. `409` while the run is running |
@@ -249,5 +250,24 @@ Enhanced notes are the AI layer of a saved note ([proposal](proposals/enhanced-n
 | `GET /api/notes/:id/enhanced` | `200 { current, versions }`: the current version (or `null`) with ETag, and retained versions newest first. `404` for a note the owner lacks |
 | `GET /api/notes/:id/enhanced/versions/:version` | `200` one retained version; `?include=original` adds the run's input snapshot |
 | `PUT /api/notes/:id/enhanced`, `{ content }` plus `If-Match` | `200` the edited current version with `editedAt` set. `412` when the ETag is not the current version's |
+
+`GET /api/organize-runs/:id/stream` relays the text a running run writes before its structured
+reply, in the same event format as the conversation stream with the run ID as `turnId`. It
+returns `404` for a foreign or missing run. One account can hold four run streams open at once
+on a server instance, counted apart from conversation streams; another returns
+`429 RATE_LIMITED` until one ends. Instances do not share this count. It reads only the stored run, to check its owner
+and whether it is still running, and unlike the read route never inspects the runtime,
+advances, settles or cleans up the run. The text is a preview only: it is not stored, and the published version or draft replaces it. While
+the stream is open the server rechecks at least once a second, also while the model writes
+nothing, and again when the runtime stream ends early, that the run is still the owner's active
+run; when it is not, an empty preview withdraws the text and the stream ends `closed`. A run
+with nothing running ends `idle`. Clients keep polling the read route. If the model stops
+after that text without its structured reply, the organizer reads the complete text as a draft
+body without a proposed title, for either kind of run. The API decides when it settles the run:
+a saved-note run keeps that draft, but a request run needs a title to become a note, so the API
+fails it as `invalid_draft` and keeps the request text recoverable, as for other failed
+requests. Text that is the reply itself written as a JSON object is read as that reply, and the
+stream shows nothing while text can still become one. A JSON object the model leaves unfinished
+fails as `invalid_draft`; a complete JSON object without the reply's fields stays a body.
 
 A version is `stale` when the note's revision differs from `basedOnRevision`. A note keeps its last 10 versions. A publish drops a leading level 1 or 2 heading that repeats the note's title or the proposed title, since Enhanced is shown under the note's title; a heading that is the whole content is kept. Regenerating over a hand-edited version is allowed because the edited version stays in history; the client asks before doing it.

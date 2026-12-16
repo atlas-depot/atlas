@@ -6,6 +6,7 @@ import { organizeInputSchema, type OrganizeInput } from "../shared/organize-inpu
 import { apiError, ifMatchSchema } from "../shared/http.ts";
 import { organizeRunResponseSchema, organizeStartResponseSchema } from "../shared/organize.ts";
 import { OrganizeClaimError } from "./db/organize-runs.ts";
+import { answerEventStream, createStreamSlots } from "./conversation-stream.ts";
 import { createDraftRoutes } from "./draft-routes.ts";
 import { createEnhancementRoutes } from "./enhancement-routes.ts";
 import type { AuthEnv } from "./auth.ts";
@@ -19,7 +20,15 @@ export type OrganizeService = Pick<
   Partial<
     Pick<
       ReturnType<typeof createDurableOrganizeRuns>,
-      "drafts" | "work" | "handoff" | "recover" | "listRecoverable" | "enhance" | "enhancements"
+      | "drafts"
+      | "work"
+      | "handoff"
+      | "recover"
+      | "listRecoverable"
+      | "enhance"
+      | "enhancements"
+      | "follow"
+      | "peek"
     >
   >;
 
@@ -30,6 +39,8 @@ const unavailable = () => apiError("SERVICE_UNAVAILABLE", "Organizer is temporar
 /** Mounted behind requireAuth and the app's cookie-origin protection. */
 export function createOrganizeRoutes(service?: OrganizeService, onSaved?: NoteSaved) {
   const routes = new Hono<AuthEnv>();
+  // Separate from the answer stream pool, so open previews never refuse a chat answer's stream.
+  const takeStreamSlot = createStreamSlots();
   routes.route("/", createDraftRoutes(service, onSaved));
   routes.route("/", createEnhancementRoutes(service));
 
@@ -122,6 +133,35 @@ export function createOrganizeRoutes(service?: OrganizeService, onSaved?: NoteSa
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);
     }
+  });
+
+  routes.get("/organize-runs/:id/stream", async (c) => {
+    const id = idSchema.safeParse(c.req.param("id"));
+    if (!id.success) return c.json(apiError("VALIDATION_ERROR", "A valid ID is required."), 400);
+    const follow = service?.follow;
+    if (!service || !follow) return c.json(unavailable(), 503);
+    const owner = c.get("user").userId;
+    try {
+      // The state as stored: a stream never advances, settles or cleans up a run.
+      const run = await service.peek?.(owner, id.data);
+      if (!run) return c.json(notFound(), 404);
+    } catch (error) {
+      reportStorageFailure(c, error);
+      return c.json(unavailable(), 503);
+    }
+    // Clients keep polling the read route, so a refused stream only loses live text.
+    const release = takeStreamSlot(owner);
+    if (!release)
+      return c.json(
+        apiError("RATE_LIMITED", "Too many open preview streams. Try again later."),
+        429,
+      );
+    c.header("Content-Type", "text/event-stream; charset=utf-8");
+    c.header("Cache-Control", "no-store");
+    c.header("X-Accel-Buffering", "no");
+    return c.body(
+      answerEventStream((signal) => follow(owner, id.data, signal), c.req.raw.signal, release),
+    );
   });
 
   for (const action of ["read", "cancel", "acknowledge"] as const) {

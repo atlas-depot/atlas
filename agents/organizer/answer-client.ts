@@ -184,7 +184,7 @@ export function createAnswerPreview({ deliveryId, steerDeliveryIds }: AnswerDeli
 }
 
 /** eve's error code for a turn that ended without the structured reply. */
-const NO_REPLY_CODE = "OUTPUT_SCHEMA_NOT_FULFILLED";
+export const NO_REPLY_CODE = "OUTPUT_SCHEMA_NOT_FULFILLED";
 const resultPartSchema = z.object({ kind: z.literal("result"), value: z.unknown() });
 const textPartSchema = z.object({ kind: z.literal("text"), value: z.string() });
 

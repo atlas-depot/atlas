@@ -12,10 +12,13 @@ import {
   type OrganizeUsage,
 } from "./organize-note.ts";
 import type { StoredNote } from "./db/notes.ts";
+import type { AnswerStreamEvent } from "./conversation-answers.ts";
 
 export type { OrganizeRunState } from "./db/organize-runs.ts";
 
 export const ORGANIZE_METADATA_RETENTION_MS = 48 * 60 * 60 * 1_000;
+/** How long a live preview trusts its last check that the run is still the owner's active one. */
+const PREVIEW_ACCESS_MS = 1_000;
 
 type RuntimeReference = NonNullable<OrganizeRunRecord["runtime"]>;
 export type DurableOrganizer = {
@@ -39,6 +42,11 @@ export type DurableOrganizer = {
     ) & { usage?: OrganizeUsage }
   >;
   retire(reference: RuntimeReference): Promise<{ status: "ended" | "expired" }>;
+  /** Live text of a delivered run, for a preview only. Optional: polling works without it. */
+  follow?(
+    reference: RuntimeReference & { deliveryId: string },
+    signal: AbortSignal,
+  ): AsyncIterable<{ text: string; settled: boolean }>;
 };
 type DeliveredReference = RuntimeReference & { deliveryId: string };
 type Inspection = Awaited<ReturnType<DurableOrganizer["inspect"]>>;
@@ -339,6 +347,95 @@ export function createDurableOrganizeRuns({
         }
       }
       return result;
+    },
+    /**
+     * Relays a running run's live text. Read-only: reads still settle, publish and clean up.
+     * A preview is sent only while the owner's run is still active on the same delivery. That
+     * is rechecked at least once a second, also while the model is quiet, and when the runtime
+     * stream ends early; when the run has stopped, an empty preview withdraws the text before
+     * the relay ends.
+     */
+    async *follow(
+      ownerId: string,
+      runId: string,
+      signal: AbortSignal,
+    ): AsyncGenerator<AnswerStreamEvent> {
+      const found = await store.read(ownerId, runId);
+      const deliveryId = found?.runtime?.deliveryId;
+      if (!found?.active || found.cleanupTarget || found.state.status !== "running") {
+        yield { type: "end", reason: "idle" };
+        return;
+      }
+      const runtime = runtimeFor(found.runtimeUrl);
+      if (!found.runtime || !deliveryId || !runtime.follow) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      let checkedAt = now();
+      const current = async (fresh: boolean) => {
+        if (!fresh && now() - checkedAt < PREVIEW_ACCESS_MS) return true;
+        const record = await store.read(ownerId, runId);
+        if (
+          !record?.active ||
+          record.cleanupTarget ||
+          record.state.status !== "running" ||
+          record.runtime?.deliveryId !== deliveryId
+        )
+          return false;
+        checkedAt = now();
+        return true;
+      };
+      const relay = new AbortController();
+      const stop = () => relay.abort();
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+      const previews = runtime
+        .follow({ sessionId: found.runtime.sessionId, deliveryId }, relay.signal)
+        [Symbol.asyncIterator]();
+      // A runtime failure ends the relay like an early close. Reads still own the result, and
+      // no content or provider detail is logged.
+      const pull = () =>
+        previews
+          .next()
+          .catch((): IteratorReturnResult<undefined> => ({ done: true, value: undefined }));
+      try {
+        let next = pull();
+        for (;;) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const step = await Promise.race([
+            next,
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), PREVIEW_ACCESS_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          if (signal.aborted) break;
+          // A quiet model or an early end can follow a stop, so those check afresh.
+          if (!(await current(!step || step.done === true))) {
+            yield { type: "preview", turnId: runId, text: "" };
+            break;
+          }
+          if (!step) continue;
+          if (step.done) break;
+          next = pull();
+          yield { type: "preview", turnId: runId, text: step.value.text };
+          if (step.value.settled) {
+            yield { type: "end", reason: "finished" };
+            return;
+          }
+        }
+      } catch {
+        // The run could not be checked: withdraw rather than keep text that may be stale.
+        yield { type: "preview", turnId: runId, text: "" };
+      } finally {
+        signal.removeEventListener("abort", stop);
+        relay.abort();
+      }
+      yield { type: "end", reason: "closed" };
+    },
+    /** Whether the owner has this run, without advancing it. */
+    async peek(ownerId: string, runId: string): Promise<boolean> {
+      return (await store.read(ownerId, runId)) !== undefined;
     },
     listRecoverable: store.listRecoverable,
     recover: store.recover,

@@ -13,6 +13,7 @@ import {
   ExpiredSubmission,
   type ReaderClient,
 } from "./eve-transport.ts";
+import { createAnswerPreview, NO_REPLY_CODE } from "./answer-client.ts";
 import { API_PRINCIPAL } from "./job.ts";
 import { researchResultSchema } from "./research.ts";
 
@@ -113,6 +114,36 @@ export function createDurableEveOrganizer({
       } catch (error) {
         if (expired(error)) return { status: "failed", reason: "expired" };
         throw new Error("Organizer state could not be read. Existing work was not cancelled.");
+      }
+    },
+
+    /**
+     * Relays one eve stream lease as the draft's live text: what the model writes before its
+     * structured reply. It reads from the first line so a late reader still sees earlier text,
+     * never reconnects, and ends with the lease, the session or the caller's signal. The relay
+     * stores nothing; inspect still owns the result.
+     */
+    async *follow(
+      reference: OrganizerReference,
+      signal: AbortSignal,
+    ): AsyncIterable<{ text: string; settled: boolean }> {
+      const { sessionId, deliveryId } = referenceSchema.parse(reference);
+      const preview = createAnswerPreview({ deliveryId, steerDeliveryIds: [] });
+      try {
+        const events = reader.sessions
+          .attach(sessionId)
+          .stream({ startIndex: 0, reconnect: false, signal });
+        for await (const event of events) {
+          if (!preview.read(event)) continue;
+          const current = preview.current();
+          // A reply serialized as text, or text that can still become one, is not a body.
+          // Show nothing rather than raw JSON.
+          yield writtenReply(current.text) ? { ...current, text: "" } : current;
+          if (current.settled) return;
+        }
+      } catch {
+        if (signal.aborted) return;
+        throw new Error("Draft preview could not be read. Existing work was not cancelled.");
       }
     },
 
@@ -277,6 +308,71 @@ function observeProgress(
   };
 }
 
+const JSON_SPACE = /[ \t\n\r]*/y;
+// oxlint-disable-next-line no-control-regex -- JSON strings cannot contain raw C0 controls.
+const JSON_STRING = /"(?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[\da-fA-F]{4})*"/y;
+const JSON_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const JSON_LITERAL = /true|false|null/y;
+/** A string, number or literal that the end of the text cuts short. */
+const JSON_CUT =
+  // oxlint-disable-next-line no-control-regex -- JSON strings cannot contain raw C0 controls.
+  /(?:"(?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[\da-fA-F]{4})*(?:\\|\\u[\da-fA-F]{0,3})?|-?(?:(?:0|[1-9]\d*)(?:\.\d*)?(?:[eE][+-]?\d*)?)?|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?)$/y;
+
+/** Whether text is the start of a JSON object that more text could still complete. */
+function unfinishedJsonObject(text: string): boolean {
+  const closers: string[] = [];
+  let expect: "key" | "value" | "colon" | "comma" | "end" = "value";
+  let opened = false;
+  let at = 0;
+  const read = (pattern: RegExp) => {
+    pattern.lastIndex = at;
+    return pattern.exec(text)?.[0].length ?? 0;
+  };
+  for (;;) {
+    at += read(JSON_SPACE);
+    if (at === text.length) return closers.length > 0;
+    const char = text[at]!;
+    const justOpened = opened;
+    opened = false;
+    let size = 1;
+    if (char === closers.at(-1) && (justOpened || expect === "comma")) {
+      closers.pop();
+      expect = closers.length ? "comma" : "end";
+    } else if (expect === "colon" && char === ":") expect = "value";
+    else if (expect === "comma" && char === ",") expect = closers.at(-1) === "}" ? "key" : "value";
+    else if (expect === "value" && (char === "{" || (char === "[" && closers.length))) {
+      closers.push(char === "{" ? "}" : "]");
+      expect = char === "{" ? "key" : "value";
+      opened = true;
+    } else if ((expect === "key" && char === '"') || (expect === "value" && closers.length)) {
+      if (read(JSON_CUT)) return true;
+      size =
+        read(JSON_STRING) || (expect === "value" ? read(JSON_NUMBER) || read(JSON_LITERAL) : 0);
+      if (!size) return false;
+      expect = expect === "key" ? "colon" : "comma";
+    } else return false;
+    at += size;
+  }
+}
+
+/**
+ * The model sometimes writes the structured reply itself as text instead of calling the reply
+ * tool. A JSON object with any of the reply's fields is that reply, never a Markdown body, and a
+ * JSON object the text has not finished could still become one. Any other text, including a
+ * complete JSON object without those fields, is a body.
+ */
+function writtenReply(text: string): { value: object } | "unfinished" | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return unfinishedJsonObject(text) ? "unfinished" : undefined;
+  }
+  return typeof value === "object" && value !== null && ("title" in value || "markdown" in value)
+    ? { value }
+    : undefined;
+}
+
 /** Read only the accepted delivery's turn; narration, other turns and partial replies are not drafts. */
 function observeDraft(
   events: readonly SessionStreamEvent[],
@@ -353,7 +449,6 @@ function observeDraft(
     settled.data.outcome !== "handled" ||
     settled.data.turnId !== turnId ||
     turn?.type !== "turn.settled" ||
-    turn.data.outcome !== "completed" ||
     !turn.data.reply?.length ||
     (researchCalls.size > 0 && !completedResearch)
   ) {
@@ -365,7 +460,16 @@ function observeDraft(
   const structured = reply.findLast(
     (event) => event?.type === "content.completed" && event.data.kind === "result",
   );
-  // Older deliveries returned Markdown as one or more text parts.
+  // The model writes the body as text for the live preview and sometimes stops there, which
+  // eve settles as a failed turn without the structured reply. That complete text is still the
+  // draft; a turn that failed for any other reason is not. Older deliveries also returned
+  // Markdown as one or more text parts.
+  const noReply =
+    turn.data.outcome === "failed" &&
+    !structured &&
+    (turn.data as { error?: { code?: unknown } }).error?.code === NO_REPLY_CODE;
+  if (turn.data.outcome !== "completed" && !noReply)
+    return { status: "failed", reason: "generation_failed" };
   let proposal: z.infer<typeof draftProposalSchema> | undefined;
   const text: string[] = [];
   let replyRunId: string | undefined;
@@ -388,6 +492,14 @@ function observeDraft(
     } else {
       return { status: "failed", reason: "invalid_draft" };
     }
+  }
+  const written = proposal ? undefined : writtenReply(text.join("\n"));
+  // A reply cut short is as malformed as an invalid one, never a body.
+  if (written === "unfinished") return { status: "failed", reason: "invalid_draft" };
+  if (written) {
+    const parsed = draftProposalSchema.safeParse(written.value);
+    if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
+    proposal = parsed.data;
   }
   const completedAt = Date.parse(turn.meta.at);
   if (!Number.isFinite(completedAt)) return { status: "failed", reason: "invalid_draft" };
