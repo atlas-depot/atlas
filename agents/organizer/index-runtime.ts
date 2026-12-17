@@ -7,7 +7,10 @@ import { createNoteIndexClient } from "./index-client.ts";
 import { createIndexCoordinator } from "./index-coordinator.ts";
 import { indexNoteWorkflow } from "./index-workflow.ts";
 
-export function createIndexRuntime(environment: NodeJS.ProcessEnv = process.env) {
+export function createIndexRuntime(
+  environment: NodeJS.ProcessEnv = process.env,
+  trigger: "save" | "recovery" = "save",
+) {
   const runtimeUrl = indexRuntimeUrlSchema.safeParse(
     environment.ORGANIZER_RUNTIME_URL ??
       (environment.VERCEL_URL ? `https://${environment.VERCEL_URL}` : undefined),
@@ -16,10 +19,11 @@ export function createIndexRuntime(environment: NodeJS.ProcessEnv = process.env)
   if (!runtimeUrl.success || !serviceToken.success)
     throw new Error("Note index runtime configuration is invalid.");
   const connection = openDatabase(readDatabaseUrl(environment), { max: 1, lockTimeoutMs: 5_000 });
+  const jobs = createNoteIndexJobs(connection.db);
   const coordinator = createIndexCoordinator({
-    jobs: createNoteIndexJobs(connection.db),
+    jobs,
     runtimeUrl: runtimeUrl.data,
-    startRun: async (claim) => (await start(indexNoteWorkflow, [claim])).runId,
+    startRun: async (claim) => (await start(indexNoteWorkflow, [claim, trigger])).runId,
     status: (baseUrl, runId) =>
       createNoteIndexClient({
         baseUrl,
@@ -27,16 +31,15 @@ export function createIndexRuntime(environment: NodeJS.ProcessEnv = process.env)
         deploymentProtectionSecret: environment.VERCEL_AUTOMATION_BYPASS_SECRET,
       }).status(runId),
   });
-  return { ...coordinator, close: connection.close };
+  return { ...coordinator, hasWork: () => jobs.hasWork(), close: connection.close };
 }
 
 export async function reconcileNoteIndexes(environment: NodeJS.ProcessEnv = process.env) {
   if (environment.ORGANIZER_MAINTENANCE_ENABLED !== "true") return;
-  const runtime = createIndexRuntime(environment);
+  const runtime = createIndexRuntime(environment, "recovery");
   try {
     const result = await runtime.sweep(5);
-    if (result.uncertain > 0) throw new Error("Note index maintenance has uncertain work.");
-    return result;
+    return { ...result, pending: await runtime.hasWork() };
   } finally {
     await runtime.close();
   }

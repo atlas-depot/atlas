@@ -602,6 +602,7 @@ it("runs maintenance through its environment and backend to purge only expired t
     expect(await reconcileOrganizerRuns(maintenanceEnvironment())).toEqual({
       checked: 0,
       retryPending: 0,
+      pending: false,
     });
     expect(await connection.db.select({ id: organizeRuns.id }).from(organizeRuns)).toEqual([
       { id: retainedId },
@@ -618,6 +619,13 @@ it("finishes persisted maintenance cleanup after a crash without dispatching an 
   const store = createOrganizeRunStore(connection.db);
   const run = await store.claim(owner, note.note.id, runtimeUrl);
   if (!run) throw new Error("Expected owned run");
+  await store.withRun(owner, run.runId, async () => {
+    // The batch skips this reader's lock. It must not classify the queue as drained.
+    expect(await reconcileOrganizerRuns(maintenanceEnvironment())).toMatchObject({
+      checked: 0,
+      pending: true,
+    });
+  });
   // Crash after cleanup intent commits, before the scheduled worker finalizes it.
   await store.withRun(owner, run.runId, async (record, save) => {
     await save({
@@ -635,6 +643,7 @@ it("finishes persisted maintenance cleanup after a crash without dispatching an 
     expect(await reconcileOrganizerRuns(maintenanceEnvironment())).toEqual({
       checked: 1,
       retryPending: 0,
+      pending: false,
     });
     const retired = await store.read(owner, run.runId);
     expect(retired).toMatchObject({

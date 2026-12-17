@@ -34,6 +34,27 @@ void test("private client sends identifier only, explicit auth, bounded timeout 
   assert.equal(requests[0].credentials, "omit");
   assert.equal(requests[0].cache, "no-store");
 });
+void test("recovery posts only the work kind with the same private transport", async () => {
+  const client = createNoteIndexClient({
+    baseUrl: "https://deployment.example",
+    serviceToken,
+    deploymentProtectionSecret: "synthetic",
+    fetchImpl: async (input, init) => {
+      const request = new Request(input, init);
+      assert.equal(request.method, "POST");
+      assert.equal(request.url, "https://deployment.example/internal/recovery");
+      assert.equal(
+        request.headers.get("authorization"),
+        `Basic ${Buffer.from(`api:${serviceToken}`).toString("base64")}`,
+      );
+      assert.equal(request.headers.get("x-vercel-protection-bypass"), "synthetic");
+      assert.equal(request.redirect, "error");
+      assert.deepEqual(await request.json(), { kind: "chat" });
+      return Response.json({ status: "accepted" }, { status: 202 });
+    },
+  });
+  await client.recover("chat");
+});
 void test("untrusted endpoints, path injection and malformed identifiers fail before fetch", async () => {
   for (const baseUrl of [
     "http://example.com",
@@ -65,6 +86,7 @@ void test("unknown, mismatched or extra run payloads never establish terminality
       serviceToken,
       fetchImpl: async () => Response.json(body),
     });
+    await assert.rejects(client.recover("organize"), /Invalid recovery response/);
     await assert.rejects(client.status("wrun_123"), /Invalid note index runtime response/);
   }
 });
@@ -80,6 +102,10 @@ void test("network, provider bodies and 404 are sanitized failures, never termin
       serviceToken,
       fetchImpl,
     });
+    await assert.rejects(
+      client.recover("organize"),
+      /^Error: Note index runtime is unavailable\.$/,
+    );
     await assert.rejects(client.status("wrun_123"), (error: Error) => {
       assert.equal(error.message, "Note index runtime is unavailable.");
       assert.equal(error.cause, undefined);

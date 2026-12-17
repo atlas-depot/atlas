@@ -34,10 +34,13 @@ function fixture(authenticated = true) {
       .fn<ConversationService["reviewNoteEdit"]>()
       .mockResolvedValue({ status: "not_found" }),
   };
+  const recovery = vi.fn();
   return {
+    recovery,
     store,
     app: createApp(async () => (authenticated ? { userId: "verified-owner" } : null), {
       conversations: store,
+      onRecoveryNeeded: recovery,
     }),
   };
 }
@@ -110,7 +113,7 @@ describe("conversation HTTP boundary", () => {
     expect(store.list).not.toHaveBeenCalled();
   });
   it("hides foreign and missing IDs and rejects delete bodies", async () => {
-    const { app, store } = fixture();
+    const { app, store, recovery } = fixture();
     store.read.mockResolvedValue(undefined);
     store.messages.mockResolvedValue(undefined);
     store.delete.mockResolvedValue({ status: "not_found" });
@@ -121,8 +124,10 @@ describe("conversation HTTP boundary", () => {
       (await app.request(`/api/conversations/${id}`, { method: "DELETE", body: "{}" })).status,
     ).toBe(400);
     expect((await app.request("/api/conversations/not-uuid")).status).toBe(400);
+    expect(recovery).not.toHaveBeenCalled();
     store.delete.mockResolvedValue({ status: "deleted" });
     expect((await app.request(`/api/conversations/${id}`, { method: "DELETE" })).status).toBe(204);
+    expect(recovery).toHaveBeenCalledExactlyOnceWith("chat");
   });
   it("records a review outcome only for a valid body and the verified owner's proposal", async () => {
     const { app, store } = fixture();

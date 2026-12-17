@@ -37,6 +37,7 @@ const notFound = () => apiError("NOT_FOUND", "Conversation not found.");
 export function createConversationRoutes(
   store?: ConversationService,
   answers?: ConversationAnswerService,
+  onRecoveryNeeded?: (kind: "chat") => void,
 ) {
   const routes = new Hono<AuthEnv>();
   const conflict = (message: string) => apiError("CONFLICT", message);
@@ -282,7 +283,9 @@ export function createConversationRoutes(
     if (!id.success || !(await hasEmptyBody(c.req.raw))) return c.json(invalid(), 400);
     try {
       const result = await store.delete(c.get("user").userId, id.data);
-      return result.status === "deleted" ? c.body(null, 204) : c.json(notFound(), 404);
+      if (result.status !== "deleted") return c.json(notFound(), 404);
+      onRecoveryNeeded?.("chat");
+      return c.body(null, 204);
     } catch (error) {
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);

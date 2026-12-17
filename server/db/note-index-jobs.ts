@@ -177,6 +177,20 @@ export function createNoteIndexJobs(db: Database) {
         return Boolean(row);
       });
     },
+    // Include future retries, but not a terminal failure waiting for the next edit.
+    async hasWork() {
+      const [intent] = await db
+        .select({ id: noteIndexIntents.noteId })
+        .from(noteIndexIntents)
+        .where(
+          and(
+            eq(noteIndexIntents.fingerprint, EMBEDDING_FINGERPRINT),
+            or(isNotNull(noteIndexIntents.claimToken), isNotNull(noteIndexIntents.retryAt)),
+          ),
+        )
+        .limit(1);
+      return Boolean(intent);
+    },
     async pending(limit: number) {
       const size = z.number().int().min(1).max(100).parse(limit);
       return db.transaction(async (tx) => {
