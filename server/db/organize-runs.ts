@@ -419,6 +419,15 @@ export function createOrganizeRunStore(db: Database) {
       });
     },
 
+    // The rotating batch skips locked rows, which can still need another wake.
+    async hasActiveRuns() {
+      const [row] = await db
+        .select({ id: organizeRuns.id })
+        .from(organizeRuns)
+        .where(eq(organizeRuns.active, true))
+        .limit(1);
+      return Boolean(row);
+    },
     async pending(limit = 100): Promise<OrganizeRunRecord[]> {
       const count = z.number().int().min(1).max(1000).parse(limit);
       return db.transaction(async (tx) => {

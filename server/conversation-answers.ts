@@ -109,6 +109,7 @@ export function createConversationAnswers({
   runtimeFor,
   contexts,
   compactorFor,
+  onRecoveryNeeded,
 }: {
   turns: Turns;
   cleanup: Cleanup;
@@ -117,6 +118,7 @@ export function createConversationAnswers({
   runtimeFor: (baseUrl: string) => AnswerRuntime;
   contexts: ReturnType<typeof createConversationContextStore>;
   compactorFor: (baseUrl: string) => ContextCompactor;
+  onRecoveryNeeded?: (kind: "chat") => void;
 }) {
   const fail = (owner: string, conversationId: string, turn: Turn) =>
     turns.finalize(owner, conversationId, turn.id, {
@@ -375,6 +377,12 @@ export function createConversationAnswers({
     }
   }
 
+  // Arm recovery after commit, before the first runtime call can lose its response.
+  function advanceAccepted(owner: string, conversationId: string) {
+    onRecoveryNeeded?.("chat");
+    return advanceQuietly(owner, conversationId);
+  }
+
   async function retire(
     intent: Pick<
       Awaited<ReturnType<Cleanup["pending"]>>[number],
@@ -432,7 +440,7 @@ export function createConversationAnswers({
       inputIds,
       ...target,
     });
-    if (started.status === "saved") await advanceQuietly(owner, conversationId);
+    if (started.status === "saved") await advanceAccepted(owner, conversationId);
     return started;
   }
 
@@ -445,7 +453,7 @@ export function createConversationAnswers({
       input: z.input<typeof sendConversationMessageSchema>,
     ) {
       const accepted = await turns.acceptInput(owner, conversationId, operationId, input);
-      if (accepted.status === "saved") await advanceQuietly(owner, conversationId);
+      if (accepted.status === "saved") await advanceAccepted(owner, conversationId);
       return accepted;
     },
 
@@ -529,6 +537,7 @@ export function createConversationAnswers({
         const operations = [stopped.allocationOperationId, stopped.summaryOperationId].filter(
           (id): id is string => id !== null,
         );
+        if (operations.length) onRecoveryNeeded?.("chat");
         for (const intent of await cleanup.retireExact(owner, conversationId, operations))
           await retire(intent);
       }
@@ -537,7 +546,7 @@ export function createConversationAnswers({
 
     async resume(owner: string, conversationId: string) {
       const resumed = await turns.resume(owner, conversationId);
-      if (resumed.status === "resumed") await advanceQuietly(owner, conversationId);
+      if (resumed.status === "resumed") await advanceAccepted(owner, conversationId);
       return resumed;
     },
 

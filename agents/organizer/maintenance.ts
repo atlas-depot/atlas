@@ -1,3 +1,4 @@
+import { conversationCleanupIntents } from "../../server/db/schema.ts";
 import { z } from "zod";
 import { createConversationAnswers } from "../../server/conversation-answers.ts";
 import { openDatabase, readDatabaseUrl } from "../../server/db/connection.ts";
@@ -32,9 +33,8 @@ export async function reconcileOrganizerRuns(environment: NodeJS.ProcessEnv = pr
   try {
     // Each request is bounded. Keep a single scheduled batch below function duration limits.
     const result = await backend.sweep(5);
-    if (result.retryPending > 0)
-      throw new Error("Organizer maintenance has retryable pending work.");
-    return result;
+    if (result.retryPending > 0) console.warn("Organizer cleanup will retry.");
+    return { ...result, pending: await backend.hasActiveRuns() };
   } finally {
     await backend.close();
   }
@@ -51,8 +51,9 @@ export async function reconcileConversationAnswers(environment: NodeJS.ProcessEn
     throw new Error("Answer maintenance configuration is invalid.");
   const connection = openDatabase(readDatabaseUrl(environment), { max: 2, lockTimeoutMs: 5_000 });
   try {
+    const turns = createConversationTurns(connection.db);
     const result = await createConversationAnswers({
-      turns: createConversationTurns(connection.db),
+      turns,
       cleanup: createConversationCleanupStore(connection.db),
       contexts: createConversationContextStore(connection.db),
       compactorFor: (baseUrl) =>
@@ -69,8 +70,18 @@ export async function reconcileConversationAnswers(environment: NodeJS.ProcessEn
           deploymentProtectionSecret: environment.VERCEL_AUTOMATION_BYPASS_SECRET,
         }),
     }).sweep(5);
-    if (result.cleanupPending > 0) throw new Error("Answer maintenance has pending cleanup.");
-    return result;
+    // A recent reader can disappear inside the 30s grace period. Future cleanup retries
+    // also need a wake even if nothing was eligible during this particular sweep.
+    const pending =
+      (await turns.unobserved(1, 0)).length > 0 ||
+      (await turns.runnableQueues(1)).length > 0 ||
+      (
+        await connection.db
+          .select({ id: conversationCleanupIntents.allocationOperationId })
+          .from(conversationCleanupIntents)
+          .limit(1)
+      ).length > 0;
+    return { ...result, pending };
   } finally {
     await connection.close();
   }

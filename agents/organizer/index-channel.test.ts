@@ -25,6 +25,7 @@ void test("private start and run-status require a valid service credential", asy
   try {
     for (const [method, path] of [
       ["POST", "/internal/note-index/start"],
+      ["POST", "/internal/recovery"],
       ["GET", "/internal/note-index/runs/:runId"],
     ]) {
       const response = await request(method, path, undefined, false);
@@ -37,10 +38,36 @@ void test("private start and run-status require a valid service credential", asy
       400,
     );
     assert.equal((await request("GET", "/internal/note-index/runs/:runId")).status, 400);
+    for (const body of [
+      "{}",
+      "invalid",
+      '{"kind":"index"}',
+      '{"kind":"chat","noteId":"private"}',
+      " ".repeat(241) + '{"kind":"chat"}' + " ",
+    ]) {
+      assert.equal((await request("POST", "/internal/recovery", body)).status, 400);
+    }
     delete process.env.ORGANIZER_SERVICE_TOKEN;
+    assert.equal((await request("POST", "/internal/recovery", "{}")).status, 503);
     assert.equal((await request("POST", "/internal/note-index/start", "{}")).status, 503);
   } finally {
     if (previous === undefined) delete process.env.ORGANIZER_SERVICE_TOKEN;
     else process.env.ORGANIZER_SERVICE_TOKEN = previous;
+  }
+});
+
+void test("authenticated recovery is inert when maintenance is disabled", async (t) => {
+  const previous = process.env;
+  t.after(() => {
+    process.env = previous;
+  });
+  process.env = {
+    ORGANIZER_SERVICE_TOKEN: serviceToken,
+    ORGANIZER_MAINTENANCE_ENABLED: "false",
+  };
+  for (const kind of ["organize", "chat"]) {
+    const response = await request("POST", "/internal/recovery", JSON.stringify({ kind }));
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { status: "accepted" });
   }
 });

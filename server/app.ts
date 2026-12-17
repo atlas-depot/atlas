@@ -38,6 +38,7 @@ export type AppOptions = Readonly<{
   /** Separate budget for word-only searches sent while typing. */
   admitInstantSearch?: SearchAdmission;
   onNoteSaved?: NoteSaved;
+  onRecoveryNeeded?: (kind: "chat" | "organize") => void;
 }>;
 
 export function createApp(authenticateRequest: AuthenticateRequest, options: AppOptions = {}) {
@@ -55,8 +56,14 @@ export function createApp(authenticateRequest: AuthenticateRequest, options: App
 
   const api = new Hono<AuthEnv>();
   api.use("*", requireAuth(authenticateRequest));
-  api.route("/conversations", createConversationRoutes(options.conversations, options.answers));
-  api.route("/notes", createNoteRoutes(options.notes, options.onNoteSaved));
+  api.route(
+    "/conversations",
+    createConversationRoutes(options.conversations, options.answers, options.onRecoveryNeeded),
+  );
+  api.route(
+    "/notes",
+    createNoteRoutes(options.notes, options.onNoteSaved, options.onRecoveryNeeded),
+  );
   api.route("/notes", createNoteIndexRoutes(options.indexing));
   api.route(
     "/note-search",

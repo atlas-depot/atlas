@@ -59,12 +59,14 @@ export function createDurableOrganizeRuns({
   runtimeUrl,
   runtimeFor,
   resultRetentionMs,
+  onRecoveryNeeded,
   now = Date.now,
 }: {
   store: RunStore;
   runtimeUrl: string;
   runtimeFor: (url: string) => DurableOrganizer;
   resultRetentionMs: number;
+  onRecoveryNeeded?: (kind: "organize") => void;
   now?: () => number;
 }) {
   if (!Number.isSafeInteger(resultRetentionMs) || resultRetentionMs < 1) {
@@ -212,6 +214,19 @@ export function createDurableOrganizeRuns({
     );
   };
 
+  // A later user action may request retirement after the original run's wake has settled.
+  const retireAfterWrite = async (ownerId: string, runId: string) => {
+    try {
+      const state = await finishCleanup(ownerId, runId);
+      if (state.status === "failed" && state.reason === "cleanup_failed")
+        onRecoveryNeeded?.("organize");
+      return state;
+    } catch (error) {
+      onRecoveryNeeded?.("organize");
+      throw error;
+    }
+  };
+
   // Decides what the database alone can decide under the row lock. Given an inspection,
   // applies that runtime observation; without one, returns the reference to inspect.
   const settle = async (
@@ -341,7 +356,7 @@ export function createDurableOrganizeRuns({
       const result = await store.enhancements.publish(ownerId, runId, now());
       if (result.status === "ready") {
         try {
-          await finishCleanup(ownerId, runId);
+          await retireAfterWrite(ownerId, runId);
         } catch {
           /* Committed cleanup intent is retried by sweep. */
         }
@@ -451,7 +466,7 @@ export function createDurableOrganizeRuns({
       const result = await store.drafts.handoff(ownerId, runId, now());
       if (result.status === "ready") {
         try {
-          await finishCleanup(ownerId, runId);
+          await retireAfterWrite(ownerId, runId);
         } catch {
           /* Committed cleanup intent is retried by sweep. */
         }
@@ -465,6 +480,7 @@ export function createDurableOrganizeRuns({
     ): Promise<{ runId: string; status?: "cleanup_pending" } | { status: "not_found" }> {
       const record = await store.claim(ownerId, input, runtimeUrl, expectedTag);
       if (!record) return { status: "not_found" };
+      if (record.active) onRecoveryNeeded?.("organize");
       if (record.cleanupTarget) return { runId: record.runId, status: "cleanup_pending" };
       const started = await ensureStarted(ownerId, record.runId);
       if (started?.cleanupTarget) return { runId: record.runId, status: "cleanup_pending" };
@@ -473,11 +489,11 @@ export function createDurableOrganizeRuns({
     read,
     async acknowledge(ownerId: string, runId: string): Promise<OrganizeRunState> {
       const record = await requestCleanup(ownerId, runId, { status: "expired" }, true);
-      return record?.cleanupTarget ? finishCleanup(ownerId, runId) : view(record);
+      return record?.cleanupTarget ? retireAfterWrite(ownerId, runId) : view(record);
     },
     async cancel(ownerId: string, runId: string): Promise<OrganizeRunState> {
       const record = await requestCleanup(ownerId, runId, { status: "cancelled" });
-      return record?.cleanupTarget ? finishCleanup(ownerId, runId) : view(record);
+      return record?.cleanupTarget ? retireAfterWrite(ownerId, runId) : view(record);
     },
     /** A scheduled invocation reconciles abandoned readers and retries persisted cleanup. */
     async sweep(limit = 20): Promise<{ checked: number; retryPending: number }> {

@@ -42,13 +42,14 @@ function app(
   store?: NoteService,
   userId: string | null = owner,
   onSaved?: (id: string) => Promise<unknown>,
+  onRecoveryNeeded?: (kind: "chat") => void,
 ) {
   const routes = new Hono<AuthEnv>();
   routes.use(
     "*",
     requireAuth(async () => (userId ? { userId } : null)),
   );
-  routes.route("/notes", createNoteRoutes(store, onSaved));
+  routes.route("/notes", createNoteRoutes(store, onSaved, onRecoveryNeeded));
   return routes;
 }
 function request(
@@ -479,7 +480,8 @@ describe("index wake after a committed note write", () => {
   it("wakes after update but not after conflicts or deletes", async () => {
     const store = service();
     const wake = vi.fn().mockResolvedValue(undefined);
-    const routes = app(store, owner, wake);
+    const recovery = vi.fn();
+    const routes = app(store, owner, wake, recovery);
     expect(
       (await routes.request(`/notes/${id}`, request("PUT", edit, { "If-Match": tag }))).status,
     ).toBe(200);
@@ -494,5 +496,6 @@ describe("index wake after a committed note write", () => {
         .status,
     ).toBe(204);
     expect(wake).not.toHaveBeenCalled();
+    expect(recovery).toHaveBeenCalledExactlyOnceWith("chat");
   });
 });
