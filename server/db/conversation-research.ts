@@ -34,7 +34,8 @@ type Database = ReturnType<typeof openDatabase>["db"];
 const requestQuestionSchema = z.string().trim().min(1).max(500);
 const queryHash = (question: string) => createHash("sha256").update(question).digest("hex");
 const RESEARCH_REQUEST_TTL_MS = 120_000;
-const RESEARCH_REQUEST_POLL_MS = 500;
+// The request lives 120 seconds. Checking every two seconds runs a quarter of the locking transactions per waiting turn.
+const RESEARCH_REQUEST_POLL_MS = 2_000;
 const MAX_RESEARCH_REQUESTS_PER_TURN = 3;
 const MAX_PRIVATE_NOTE_COUNT = 100;
 const MAX_PRIVATE_NOTE_BYTES = 250_000;
