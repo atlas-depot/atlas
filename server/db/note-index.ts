@@ -5,7 +5,8 @@ import { notePassageProjectionSchema } from "../../shared/passages.ts";
 import { noteIdSchema } from "../../shared/notes.ts";
 import { indexClaimSchema, type IndexClaim } from "../../shared/index-jobs.ts";
 import type { openDatabase } from "./connection.ts";
-import { noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
+import { passageVector, passageVectorJoin } from "./passage-embedding.ts";
+import { noteEmbeddings, noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
 
 type Database = ReturnType<typeof openDatabase>["db"];
 const publicationSchema = z
@@ -133,9 +134,10 @@ export function createNoteIndexStore(db: Database) {
           .select({
             text: notePassages.text,
             source: notePassages.source,
-            embedding: notePassages.embedding,
+            embedding: passageVector,
           })
           .from(notePassages)
+          .leftJoin(noteEmbeddings, passageVectorJoin)
           .where(eq(notePassages.noteId, id))
           .orderBy(notePassages.ordinal);
         return { revision: index.revision, fingerprint: index.fingerprint, passages };

@@ -22,6 +22,7 @@ import {
   noteIndexes,
   noteIndexIntents,
   notePassages,
+  noteEmbeddings,
   notes,
 } from "./schema.ts";
 
@@ -153,7 +154,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await connectionA.db.execute(
-    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteIndexes}, ${noteEnhancements}, ${notes}`,
+    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteEmbeddings}, ${noteIndexes}, ${noteEnhancements}, ${notes}`,
   );
 });
 

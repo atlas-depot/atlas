@@ -172,6 +172,14 @@ that carry claim mappings.
 
 Rolling back to an older API requires keeping writes blocked. If a legacy write slipped through after backfill, stop the affected writers and review a data repair before reopening. Re-running the recorded migration does not repair those intents. This is an operator procedure, not an automatically enforced deployment gate.
 
+### Single-copy passage vectors (0021)
+
+1. Schedule a maintenance window for constraint validation on populated `note_passages`. Pause writes and new dispatch, including scheduled repair. Drain old index publishers and sessions pinned to prior search runtimes. Apply `0021_note-embedding-reuse` with the reviewed migration command. No backfill or model request is needed.
+2. Upgrade **all readers first** (Hono, private eve search tools and any direct deployment URLs). Keep publishing paused. Verify that legacy inline vectors still rank correctly. Older readers cannot interpret reference-only passages. If deploying one combined build, keep traffic and maintenance gated until every reader has switched.
+3. Enable only the new publisher. Check a synthetic note, change one paragraph, verify the latest source positions and then delete it. Resume traffic and maintenance. After any reference-only publication, keep dual readers on rollback and pause publishing until a compatible worker is available. Never mix old and new publishers.
+
+Each note keeps only its last successful set of distinct vectors and SHA-256 hashes of exact passage input plus profile and provider. Editing immediately invalidates searchable passages. The previous vector set survives failed attempts until replacement or note deletion. No former text or source locations are stored in that set. A legacy note's first reindex is cold. Subsequent publications refresh source locations even if no new embedding was needed.
+
 ### Note indexing
 
 Note creation, edits, AI draft Save and development seed insertion persist an indexing intent in the same transaction. Successful API writes wake the existing private organizer runtime without waiting for embeddings. Wake failures do not fail Save. The enabled maintenance schedule recovers committed work after a process exit or dispatch outage. Source edits immediately delete old derived passages and reset the intent. Source deletion cascades to both index and intent.

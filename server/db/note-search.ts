@@ -6,7 +6,8 @@ import { EMBEDDING_FINGERPRINT, embeddingVectorSchema } from "../../shared/embed
 import { notePassageSourceSchema, type NotePassage } from "../../shared/passages.ts";
 import { projectNotePassages } from "../passages.ts";
 import type { openDatabase } from "./connection.ts";
-import { noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
+import { passageVector, passageVectorJoin } from "./passage-embedding.ts";
+import { noteEmbeddings, noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
 
 type Database = ReturnType<typeof openDatabase>["db"];
 const ownerSchema = z.string().min(1);
@@ -137,9 +138,10 @@ export function createNoteSearchStore(db: Database) {
                 revision: noteIndexes.revision,
                 text: notePassages.text,
                 source: notePassages.source,
-                distance: cosineDistance(notePassages.embedding, queryVector),
+                distance: cosineDistance(passageVector, queryVector),
               })
               .from(notePassages)
+              .leftJoin(noteEmbeddings, passageVectorJoin)
               .innerJoin(noteIndexes, eq(notePassages.noteId, noteIndexes.noteId))
               .innerJoin(
                 notes,
@@ -151,7 +153,7 @@ export function createNoteSearchStore(db: Database) {
               )
               .where(eq(noteIndexes.fingerprint, EMBEDDING_FINGERPRINT))
               .orderBy(
-                asc(cosineDistance(notePassages.embedding, queryVector)),
+                asc(cosineDistance(passageVector, queryVector)),
                 notePassages.noteId,
                 notePassages.ordinal,
               )
@@ -195,7 +197,7 @@ export function createNoteSearchStore(db: Database) {
           if (!note || note.revision !== row.revision) continue;
           const source = notePassageSourceSchema.safeParse(row.source);
           const current = note.projection;
-          const measuredDistance = Number(row.distance);
+          const measuredDistance = row.distance === null ? NaN : Number(row.distance);
           if (
             !source.success ||
             current.status !== "complete" ||
