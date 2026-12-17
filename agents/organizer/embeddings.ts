@@ -5,6 +5,7 @@ import { noteTextSchema } from "../../shared/document.ts";
 import {
   EMBEDDING_DIMENSIONS,
   EMBEDDING_MODEL,
+  EMBEDDING_PROVIDER,
   embeddingVectorSchema,
 } from "../../shared/embedding.ts";
 
@@ -38,7 +39,7 @@ export function createNoteEmbedder(options: {
   const provider = createOpenRouter({ apiKey: options.apiKey, fetch: options.fetch });
   const model = provider.textEmbeddingModel(EMBEDDING_MODEL, {
     extraBody: { dimensions: EMBEDDING_DIMENSIONS, encoding_format: "float" },
-    provider: { require_parameters: true, only: ["deepinfra"], allow_fallbacks: false },
+    provider: { require_parameters: true, only: [EMBEDDING_PROVIDER], allow_fallbacks: false },
   });
 
   return async (texts: string[], signal?: AbortSignal): Promise<number[][]> => {

@@ -15,7 +15,7 @@ import { createNoteIndexJobs } from "./note-index-jobs.ts";
 import { createNoteIndexStore } from "./note-index.ts";
 import { createNoteSearchStore } from "./note-search.ts";
 import { createNoteStore } from "./notes.ts";
-import { noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
+import { noteEmbeddings, noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
 import * as schema from "./schema.ts";
 
 const database = setupIndexTestDatabase();
@@ -100,6 +100,52 @@ it("searches only owned, current passages and removes edited or deleted evidence
   });
 });
 
+it("searches legacy inline vectors beside new references and prohibits cross-note references", async () => {
+  const owner = randomUUID();
+  const legacy = await published(owner, "Before migration.");
+  const current = await published(owner, "After migration.");
+  const oldId = legacy.note.id;
+  const orthogonal = vector().reverse();
+  await database.db
+    .update(noteEmbeddings)
+    .set({ embedding: orthogonal })
+    .where(eq(noteEmbeddings.noteId, current.note.id));
+  await database.db
+    .update(notePassages)
+    .set({ inputHash: null, embedding: vector() })
+    .where(eq(notePassages.noteId, oldId));
+  await database.db.delete(noteEmbeddings).where(eq(noteEmbeddings.noteId, oldId));
+  const [row] = await database.db
+    .select()
+    .from(notePassages)
+    .where(eq(notePassages.noteId, current.note.id));
+  expect(row.inputHash).not.toBeNull();
+  await expect(
+    database.db
+      .update(notePassages)
+      .set({ inputHash: row.inputHash, embedding: null })
+      .where(eq(notePassages.noteId, oldId)),
+  ).rejects.toThrow();
+  await expect(
+    database.db
+      .update(notePassages)
+      .set({ embedding: vector() })
+      .where(eq(notePassages.noteId, current.note.id)),
+  ).rejects.toThrow();
+  const result = await createNoteSearchStore(database.db).candidates(owner, {
+    query: "",
+    vector: vector(),
+  });
+  expect(result.passages.map((p) => [p.text, p.score])).toEqual([
+    ["Before migration.", 1],
+    ["After migration.", 0],
+  ]);
+  for (const id of [oldId, current.note.id]) {
+    const ready = await createNoteIndexStore(database.db).readCurrent(owner, id);
+    expect(ready?.passages[0].embedding).toEqual(id === oldId ? vector() : orthogonal);
+  }
+});
+
 it("rejects mismatched index profile and tampered source references", async () => {
   const owner = randomUUID();
   const note = await published(owner, "Supported source.");
@@ -148,9 +194,9 @@ it("ranks bounded candidates and reports failed indexing separately", async () =
   await published(owner, "Closest evidence.");
   const distant = await published(owner, "Distant evidence.");
   await database.db
-    .update(notePassages)
+    .update(noteEmbeddings)
     .set({ embedding: Array.from({ length: EMBEDDING_DIMENSIONS }, (_, i) => (i === 1 ? 1 : 0)) })
-    .where(eq(notePassages.noteId, distant.note.id));
+    .where(eq(noteEmbeddings.noteId, distant.note.id));
   const failed = await createNoteStore(database.db).create(owner, {
     title: "Index failed",
     content: "Unindexed evidence.",
@@ -329,11 +375,11 @@ it("reuses source validation across rejected windows and still returns later ran
     .set({ text: "Tampered." })
     .where(eq(notePassages.noteId, invalid.note.id));
   await database.db
-    .update(notePassages)
+    .update(noteEmbeddings)
     .set({
       embedding: Array.from({ length: EMBEDDING_DIMENSIONS }, (_, i) => (i === 1 ? 1 : 0)),
     })
-    .where(eq(notePassages.noteId, valid.note.id));
+    .where(eq(noteEmbeddings.noteId, valid.note.id));
   const observed = observedSearch();
   const result = await observed.search.candidates(owner, { query: "", vector: vector() }, 2);
   expect(result.passages.map((passage) => passage.text)).toEqual(["Valid first.", "Valid second."]);

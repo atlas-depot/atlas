@@ -71,6 +71,16 @@ it("publishes all current passages once and scopes reads to the live owner and p
   expect(await store.readCurrent(f.owner, f.note.note.id)).toBeUndefined();
 });
 
+it("rolls back a missing reuse reference and allows the same job to retry", async () => {
+  const f = await fixture("Alpha.");
+  const store = createNoteIndexStore(database.db);
+  await expect(
+    store.publish(f.owner, { ...f.publication, embeddings: [null] }, f.job),
+  ).rejects.toMatchObject({ cause: { code: "23503" } });
+  expect(await store.readCurrent(f.owner, f.note.note.id)).toBeUndefined();
+  expect(await store.publish(f.owner, f.publication, f.job)).toBe("published");
+});
+
 it("represents a supported empty note as ready with zero passages", async () => {
   const f = await fixture("");
   const store = createNoteIndexStore(database.db);

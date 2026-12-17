@@ -3,6 +3,7 @@ import { noteTextSchema } from "./document.ts";
 import { PASSAGE_PROJECTION_VERSION } from "./passages.ts";
 
 export const EMBEDDING_MODEL = "qwen/qwen3-embedding-8b";
+export const EMBEDDING_PROVIDER = "deepinfra";
 export const EMBEDDING_DIMENSIONS = 1536;
 const QUERY_INSTRUCTION =
   "Given a question, retrieve personal notes that contain evidence to answer it.";
