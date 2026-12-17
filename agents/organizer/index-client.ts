@@ -2,6 +2,10 @@ import { z } from "zod";
 import { indexRunStatusSchema, indexRuntimeUrlSchema } from "../../shared/index-jobs.ts";
 import { noteIdSchema } from "../../shared/notes.ts";
 
+export const recoveryRequestSchema = z.strictObject({ kind: z.enum(["chat", "organize"]) });
+const recoveryResponseSchema = z.strictObject({ status: z.literal("accepted") });
+type RecoveryRequest = z.infer<typeof recoveryRequestSchema>;
+
 export const indexRunIdSchema = z
   .string()
   .min(1)
@@ -25,7 +29,10 @@ export function createNoteIndexClient(options: {
   if (!base.success || options.serviceToken.length < 32) {
     throw new Error("Note index endpoint or service credential is invalid.");
   }
-  const request = async (path: string, body?: { noteId: string }): Promise<unknown> => {
+  const request = async (
+    path: string,
+    body?: { noteId: string } | RecoveryRequest,
+  ): Promise<unknown> => {
     try {
       const response = await (options.fetchImpl ?? fetch)(new URL(path, base.data), {
         method: body ? "POST" : "GET",
@@ -49,6 +56,11 @@ export function createNoteIndexClient(options: {
     }
   };
   return {
+    async recover(kind: RecoveryRequest["kind"]) {
+      const result = await request("/internal/recovery", { kind });
+      if (!recoveryResponseSchema.safeParse(result).success)
+        throw new Error("Invalid recovery response.");
+    },
     async start(noteId: string): Promise<IndexStartResult> {
       if (!noteIdSchema.safeParse(noteId).success) throw new Error("Invalid note identifier.");
       const parsed = indexStartResultSchema.safeParse(

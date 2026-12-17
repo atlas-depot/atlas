@@ -1,5 +1,6 @@
 import { createNoteIndexJobs } from "./db/note-index-jobs.ts";
 import { serve } from "@hono/node-server";
+import { waitUntil } from "@vercel/functions";
 import { WorkOS } from "@workos-inc/node";
 import { createApp } from "./app.ts";
 import { createAuthRoutes } from "./auth-routes.ts";
@@ -18,6 +19,20 @@ import { createSearchEmbeddingClient } from "./search-embedding-client.ts";
 import { readServerEnv } from "./env.ts";
 import { createBearerAuthenticator } from "./workos.ts";
 
+// Keep post-commit notifications alive on hosted requests. A lost wake is
+// recoverable from the database and must never fail a committed write.
+function notify(work: Promise<unknown>) {
+  const settled = work.catch(() => {
+    console.warn("Post-commit dispatch failed. Hourly repair will retry.");
+  });
+  try {
+    waitUntil(settled);
+  } catch {
+    // The task still runs when the request context is unavailable.
+  }
+  return settled;
+}
+
 /** Compose the same Atlas services for the Node server and the hosted fetch handler. */
 export async function createServerRuntime(configuration: ReturnType<typeof readServerEnv>) {
   const { workos, browserAuth } = configuration;
@@ -34,12 +49,6 @@ export async function createServerRuntime(configuration: ReturnType<typeof readS
     workosClient ? createBearerAuthenticator(workosClient) : undefined,
     browser?.authenticate,
   );
-  // Load the isolated eve adapter only when this API is configured to use it.
-  const organizer = configuration.organizer
-    ? (await import("../agents/organizer/backend.ts")).createOrganizerBackend(
-        configuration.organizer,
-      )
-    : undefined;
   const database = configuration.databaseUrl ? openDatabase(configuration.databaseUrl) : undefined;
   const indexingClient = configuration.organizer
     ? (await import("../agents/organizer/index-client.ts")).createNoteIndexClient({
@@ -48,7 +57,18 @@ export async function createServerRuntime(configuration: ReturnType<typeof readS
         deploymentProtectionSecret: configuration.organizer.deploymentProtectionSecret,
       })
     : undefined;
+  const onRecoveryNeeded = indexingClient
+    ? (kind: "chat" | "organize") => {
+        void notify(indexingClient.recover(kind));
+      }
+    : undefined;
   const organizerSettings = configuration.organizer;
+  const organizer = organizerSettings
+    ? (await import("../agents/organizer/backend.ts")).createOrganizerBackend({
+        ...organizerSettings,
+        onRecoveryNeeded,
+      })
+    : undefined;
   const answerRuntime = organizerSettings
     ? (await import("../agents/organizer/answer-client.ts")).createDurableEveAnswerer
     : undefined;
@@ -58,6 +78,7 @@ export async function createServerRuntime(configuration: ReturnType<typeof readS
   const answers =
     database && organizerSettings && answerRuntime
       ? createConversationAnswers({
+          onRecoveryNeeded,
           turns: createConversationTurns(database.db),
           cleanup: createConversationCleanupStore(database.db),
           contexts: createConversationContextStore(database.db),
@@ -101,7 +122,8 @@ export async function createServerRuntime(configuration: ReturnType<typeof readS
           deploymentProtectionSecret: configuration.organizer.deploymentProtectionSecret,
         })
       : undefined,
-    onNoteSaved: indexingClient ? (noteId) => indexingClient.start(noteId) : undefined,
+    onRecoveryNeeded,
+    onNoteSaved: indexingClient ? (noteId) => notify(indexingClient.start(noteId)) : undefined,
     appOrigin: browserAuth?.appOrigin,
     authRoutes:
       browser && browserAuth

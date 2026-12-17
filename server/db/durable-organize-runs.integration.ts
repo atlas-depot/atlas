@@ -112,8 +112,10 @@ async function fixture() {
       return { status: wasRetired ? "expired" : "ended" };
     },
   };
+  const wakes: string[] = [];
   const manager = (db = connection.db, runtimeUrl = origin) =>
     createDurableOrganizeRuns({
+      onRecoveryNeeded: (kind) => wakes.push(kind),
       store: createOrganizeRunStore(db),
       runtimeUrl,
       runtimeFor: (url) => {
@@ -134,6 +136,7 @@ async function fixture() {
     noteStore,
     store,
     runtime,
+    wakes,
     manager,
     start,
     submissions,
@@ -400,6 +403,7 @@ it("recovers a lost acceptance with the same payload and pinned deployment after
   const f = await fixture();
   f.loseAcceptance();
   await expect(f.start()).rejects.toThrow("Lost acceptance response");
+  expect(f.wakes).toEqual(["organize"]);
   await f.noteStore.update(f.owner, f.note.note.id, 1, { title: "Changed", content: "New source" });
   const runId = await f.start(
     f.manager(otherConnection.db, "https://organizer-revision-two.example"),
@@ -544,6 +548,7 @@ it("does not recreate a session when its successful retirement receipt was lost"
   const f = await fixture();
   const runId = await f.start();
   f.loseCleanup();
+  expect(f.wakes).toEqual(["organize"]);
   expect(await f.manager().cancel(f.owner, runId)).toEqual({
     status: "failed",
     reason: "cleanup_failed",
@@ -557,6 +562,7 @@ it("does not recreate a session when its successful retirement receipt was lost"
   expect(await f.manager().acknowledge(f.owner, runId)).toEqual({ status: "cancelled" });
   expect(f.submissions).toEqual([runId]);
   expect(f.inspections()).toBe(2);
+  expect(f.wakes).toEqual(["organize", "organize"]);
 });
 
 it("expires unobserved output from completion time and sweeps without a browser", async () => {

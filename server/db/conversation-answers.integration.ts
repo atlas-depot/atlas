@@ -114,8 +114,10 @@ function fakeRuntime() {
 
 async function fixture(owner = randomUUID()) {
   const fake = fakeRuntime();
+  const wakes: string[] = [];
   const service = (db: typeof database.db) =>
     createConversationAnswers({
+      onRecoveryNeeded: (kind) => wakes.push(kind),
       turns: createConversationTurns(db),
       cleanup: createConversationCleanupStore(db),
       contexts: createConversationContextStore(db),
@@ -170,6 +172,7 @@ async function fixture(owner = randomUUID()) {
     owner,
     id,
     fake,
+    wakes,
     store,
     history,
     note,
@@ -225,7 +228,9 @@ it("keeps an accepted input when delivery is interrupted and redelivers it under
     await f.first.send(f.owner, f.id, randomUUID(), { text: "Interrupted question" }),
   ).toMatchObject({ status: "saved" });
   expect(f.fake.calls.submit).toHaveLength(0);
+  expect(f.wakes).toEqual(["chat"]);
   await f.second.refresh(f.owner, f.id);
+  expect(f.wakes).toEqual(["chat"]);
   expect(f.fake.calls.submit).toHaveLength(1);
   expect(f.fake.calls.submit[0]).toMatchObject({
     sessionId: `session-${f.fake.calls.allocate[0]}`,

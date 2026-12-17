@@ -52,7 +52,11 @@ export function withCompatibleOrigin<T extends NoteSummary>(note: T, supportsReq
 }
 
 /** Mounted behind requireAuth and the app's cookie-origin protection. */
-export function createNoteRoutes(store?: NoteService, onSaved?: NoteSaved) {
+export function createNoteRoutes(
+  store?: NoteService,
+  onSaved?: NoteSaved,
+  onRecoveryNeeded?: (kind: "chat") => void,
+) {
   const routes = new Hono<AuthEnv>();
 
   routes.get("/", async (c) => {
@@ -153,6 +157,8 @@ export function createNoteRoutes(store?: NoteService, onSaved?: NoteSaved) {
           revisionHeaders(etag(result.value)),
         );
       }
+      // Deleting a source can enqueue retirement of an active conversation session.
+      onRecoveryNeeded?.("chat");
       return c.body(null, 204);
     } catch (error) {
       reportStorageFailure(c, error);

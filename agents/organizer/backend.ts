@@ -11,6 +11,7 @@ export function createOrganizerBackend({
   deploymentProtectionSecret,
   resultRetentionMs,
   requestTimeoutMs = 15_000,
+  onRecoveryNeeded,
 }: {
   connectionString: string;
   /** Immutable deployment URL, persisted before dispatch so a redeploy cannot redirect an old run. */
@@ -19,10 +20,13 @@ export function createOrganizerBackend({
   deploymentProtectionSecret?: string;
   resultRetentionMs: number;
   requestTimeoutMs?: number;
+  onRecoveryNeeded?: (kind: "organize") => void;
 }) {
   const connection = openDatabase(connectionString, { max: 2, lockTimeoutMs: 5_000 });
+  const store = createOrganizeRunStore(connection.db);
   const runs = createDurableOrganizeRuns({
-    store: createOrganizeRunStore(connection.db),
+    onRecoveryNeeded,
+    store,
     runtimeUrl,
     runtimeFor: (baseUrl) =>
       createDurableEveOrganizer({
@@ -33,5 +37,9 @@ export function createOrganizerBackend({
       }),
     resultRetentionMs,
   });
-  return { ...runs, close: connection.close };
+  return {
+    ...runs,
+    close: connection.close,
+    hasActiveRuns: () => store.hasActiveRuns(),
+  };
 }
