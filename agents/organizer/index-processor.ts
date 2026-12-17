@@ -1,5 +1,6 @@
 import type { createNoteIndexJobs } from "../../server/db/note-index-jobs.ts";
 import type { createNoteIndexStore } from "../../server/db/note-index.ts";
+import { hashEmbeddingInput } from "../../server/embedding-input.ts";
 import { projectNotePassages } from "../../server/passages.ts";
 import { indexClaimSchema, type IndexClaim } from "../../shared/index-jobs.ts";
 import { NoteEmbeddingError } from "./embeddings.ts";
@@ -8,7 +9,7 @@ import { indexRetryAt } from "./index-coordinator.ts";
 export type IndexOutcome = "published" | "superseded" | "failed";
 export function createIndexProcessor(ports: {
   jobs: Pick<ReturnType<typeof createNoteIndexJobs>, "bind" | "fail">;
-  store: Pick<ReturnType<typeof createNoteIndexStore>, "publish">;
+  store: Pick<ReturnType<typeof createNoteIndexStore>, "publish" | "readReusable">;
   embed(texts: string[]): Promise<number[][]>;
   now?: () => number;
   random?: () => number;
@@ -31,9 +32,27 @@ export function createIndexProcessor(ports: {
         await ports.jobs.fail(claim, runId, "unsupported_content", null);
         return "failed";
       }
-      const embeddings = projection.passages.length
-        ? await ports.embed(projection.passages.map((passage) => passage.text))
-        : [];
+      // Deduplicate provider inputs only. Rebuild every source from the current projection.
+      const hashes = projection.passages.map(({ text }) => hashEmbeddingInput(text));
+      const inputs = new Map(projection.passages.map(({ text }, i) => [hashes[i], text]));
+      const reused = inputs.size
+        ? await ports.store.readReusable(current.ownerId, claim, runId, [...inputs.keys()])
+        : new Set<string>();
+      if (!reused) return "superseded";
+      const vectors = new Map<string, number[]>();
+      const missing = [...inputs].filter(([hash]) => !reused.has(hash));
+      if (missing.length) {
+        const fresh = await ports.embed(missing.map(([, text]) => text));
+        if (fresh.length !== missing.length) throw new NoteEmbeddingError("invalid_embedding");
+        missing.forEach(([hash], i) => vectors.set(hash, fresh[i]));
+      }
+      const embeddings = hashes.map((hash) => {
+        // A null references the existing note-scoped vector without transferring its contents.
+        if (reused.has(hash)) return null;
+        const vector = vectors.get(hash);
+        if (!vector) throw new NoteEmbeddingError("invalid_embedding");
+        return vector;
+      });
       const result = await ports.store.publish(
         current.ownerId,
         {

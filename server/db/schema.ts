@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   customType,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -110,6 +111,19 @@ export const noteIndexes = pgTable(
   (table) => [check("note_indexes_revision_positive", sql`${table.revision} > 0`)],
 );
 
+/** Last successful vector set, scoped to one note. Never stores text or historical anchors. */
+export const noteEmbeddings = pgTable(
+  "note_embeddings",
+  {
+    noteId: uuid("note_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    inputHash: text("input_hash").notNull(),
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.noteId, table.inputHash] })],
+);
+
 export const notePassages = pgTable(
   "note_passages",
   {
@@ -119,10 +133,21 @@ export const notePassages = pgTable(
     ordinal: integer("ordinal").notNull(),
     text: text("text").notNull(),
     source: jsonb("source").$type<NotePassageSource>().notNull(),
-    embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }).notNull(),
+    // Pre-migration rows keep their original vector until the next publication.
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }),
+    inputHash: text("input_hash"),
   },
   (table) => [
     primaryKey({ columns: [table.noteId, table.ordinal] }),
+    foreignKey({
+      name: "note_passages_embedding_fk",
+      columns: [table.noteId, table.inputHash],
+      foreignColumns: [noteEmbeddings.noteId, noteEmbeddings.inputHash],
+    }),
+    check(
+      "note_passages_one_embedding",
+      sql`(${table.embedding} IS NULL) <> (${table.inputHash} IS NULL)`,
+    ),
     check("note_passages_ordinal_nonnegative", sql`${table.ordinal} >= 0`),
   ],
 );
