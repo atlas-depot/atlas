@@ -113,6 +113,10 @@ export const conversationTurns = pgTable(
       .where(sql`${table.status} = 'running'`),
     // Conversation reads resolve only the latest attempt's recovery state.
     index("conversation_turns_latest_idx").on(table.conversationId, table.createdAt, table.id),
+    // Runtime callbacks address a turn by its session alone.
+    index("conversation_turns_session_idx")
+      .on(table.sessionId)
+      .where(sql`${table.sessionId} IS NOT NULL`),
     uniqueIndex("conversation_turns_allocation_idx").on(table.allocationOperationId),
     foreignKey({
       name: "conversation_turns_retry_parent_fk",
@@ -220,6 +224,8 @@ export const conversationTurnInputs = pgTable(
   (table) => [
     primaryKey({ columns: [table.turnId, table.messageId] }),
     uniqueIndex("conversation_turn_inputs_order_idx").on(table.turnId, table.ordinal),
+    // Serves the unconsumed-input check on every conversation read and the message cascade.
+    index("conversation_turn_inputs_message_idx").on(table.messageId, table.conversationId),
     foreignKey({
       name: "conversation_turn_inputs_turn_parent_fk",
       columns: [table.conversationId, table.turnId],
