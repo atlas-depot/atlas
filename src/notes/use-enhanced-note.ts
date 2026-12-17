@@ -5,8 +5,10 @@ import type { NoteEditorHistory } from "./BlockNoteEditor";
 import { classifyFailure } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
+import { pollWhileVisible } from "../lib/visible-polling.ts";
 
 const POLL_MS = 1_500;
+const SLOW_POLL_TICKS = 40;
 const SAVE_DELAY_MS = 650;
 /** Server failures in a row after which publishing a finished run stops and reports. */
 const PUBLISH_ATTEMPTS = 4;
@@ -95,6 +97,7 @@ export function useEnhancedNote({
   const runsRef = useRef(runs);
   const polling = useRef(new Set<string>());
   const finishedRuns = useRef(new Set<string>());
+  const cleanupPending = useRef(new Set<string>());
   const cancelRequested = useRef(new Set<string>());
   const flight = useRef<Promise<boolean> | null>(null);
   // Counts accepted saves and publishes, so a read that began before one cannot replace it.
@@ -388,7 +391,7 @@ export function useEnhancedNote({
           } else failRun(run, "This generation expired before it finished. Try again.");
         } else if (state.status === "failed" && state.reason !== "cleanup_failed") {
           failRun(run, "Atlas could not enhance these notes. Your notes are unchanged.");
-        }
+        } else if (state.status === "failed") cleanupPending.current.add(run.runId);
         // "cleaning" and pending cleanup keep polling until the run settles.
       } catch (cause) {
         if (!alive.current) return;
@@ -406,12 +409,15 @@ export function useEnhancedNote({
 
   useEffect(() => {
     if (!enabled || runs.length === 0) return;
+    let ticks = 0;
     const tick = () => {
-      for (const run of runsRef.current) void pollOnce(run);
+      // Each read of a failed cleanup retries it on the server, so recheck it once a minute.
+      const slow = ticks++ % SLOW_POLL_TICKS !== 0;
+      for (const run of runsRef.current)
+        if (!slow || !cleanupPending.current.has(run.runId)) void pollOnce(run);
     };
     tick();
-    const timer = setInterval(tick, POLL_MS);
-    return () => clearInterval(timer);
+    return pollWhileVisible(tick, POLL_MS);
   }, [enabled, pollOnce, runs.length]);
 
   // Shows the run's text as it is written. Polling above keeps running either way, so a stream
