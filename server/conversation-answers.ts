@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import type { z } from "zod";
 import type {
   ConversationStreamEndReason,
@@ -14,6 +13,7 @@ import {
 import type { createConversationCleanupStore } from "./db/conversation-cleanup.ts";
 import type { createConversationTurns } from "./db/conversation-turns.ts";
 import { noteEditFocus } from "./note-edit-focus.ts";
+import { retryDelayMs } from "../shared/recovery.ts";
 import type { createConversationContextStore } from "./db/conversation-contexts.ts";
 import {
   byteSize,
@@ -409,11 +409,10 @@ export function createConversationAnswers({
       await runtime.retire(sessionId);
       return await cleanup.confirmRetired(intent.allocationOperationId, sessionId);
     } catch {
-      const backoff = Math.min(900_000, 30_000 * 2 ** Math.min(intent.attempts, 5));
       await cleanup.recordFailure(
         intent.allocationOperationId,
         intent.sessionId ? "cleanup_failed" : "allocation_unknown",
-        new Date(Date.now() + randomInt(1_000, backoff + 1)).toISOString(),
+        new Date(Date.now() + 1_000 + retryDelayMs(intent.attempts + 1)).toISOString(),
       );
       return false;
     }
