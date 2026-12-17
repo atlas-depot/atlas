@@ -224,6 +224,7 @@ export function AIDraftPanel({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, action, savePending]);
 
+  const refreshArmed = useRef(false);
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => {
@@ -263,7 +264,11 @@ export function AIDraftPanel({
         });
     };
     // No timer: an idle open draft must let the database sleep. Returning to the tab
-    // rechecks the source, and a save still reports a conflict on its own.
+    // rechecks the source, and a save still reports a conflict on its own. The session
+    // recheck on return disables this panel briefly and drops its focus event, so also
+    // recheck whenever the panel is enabled again.
+    if (refreshArmed.current) refresh();
+    refreshArmed.current = true;
     const onFocus = () => {
       void Promise.resolve().then(refresh);
     };
