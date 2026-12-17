@@ -19,7 +19,7 @@ const environment = () => ({
 it("keeps future retries armed without starting early and stops for permanent failures", async () => {
   const jobs = createNoteIndexJobs(database.db);
   const notes = createNoteStore(database.db);
-  for (const retry of [true, false]) {
+  for (const retry of [900_000, 3_600_000, null]) {
     const { note } = await notes.create("owner", {
       title: "Test",
       content: "Example",
@@ -32,10 +32,14 @@ it("keeps future retries armed without starting early and stops for permanent fa
       claim,
       "run",
       retry ? "provider_unavailable" : "unsupported_content",
-      retry ? new Date(Date.now() + 900_000) : null,
+      retry ? new Date(Date.now() + retry) : null,
     );
     await jobs.release(claim, "run");
-    expect(await reconcileNoteIndexes(environment())).toMatchObject({ checked: 0, pending: retry });
+    // A slow retry beyond the 20 minute window waits for the hourly repair.
+    expect(await reconcileNoteIndexes(environment())).toMatchObject({
+      checked: 0,
+      pending: retry === 900_000,
+    });
     await notes.delete("owner", note.id, 1);
     expect(await jobs.hasWork()).toBe(false);
   }
@@ -53,5 +57,20 @@ it("keeps delayed chat cleanup armed even when the current batch is empty", asyn
   expect(await reconcileConversationAnswers(environment())).toEqual({
     cleanupPending: 0,
     pending: true,
+  });
+});
+
+it("leaves slow chat cleanup retries to the hourly repair", async () => {
+  await database.db.delete(conversationCleanupIntents);
+  await database.db.insert(conversationCleanupIntents).values({
+    allocationOperationId: randomUUID(),
+    ownerId: "owner",
+    conversationId: randomUUID(),
+    runtimeUrl,
+    retryAt: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+  expect(await reconcileConversationAnswers(environment())).toEqual({
+    cleanupPending: 0,
+    pending: false,
   });
 });

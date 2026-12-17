@@ -586,7 +586,10 @@ test("remote draft refresh preserves visible oversized edits until explicit conf
       response.url().endsWith(`/api/note-drafts/${draftId}`) &&
       response.request().method() === "GET",
   );
-  await page.clock.fastForward(10_001);
+  // An open draft has no refresh timer. Returning to the tab rechecks it once the
+  // pending autosave attempt has settled.
+  await page.clock.runFor(1_000);
+  await page.evaluate("window.dispatchEvent(new Event('focus'))");
   await refreshed;
   await expect(
     panel(page).getByRole("alert").filter({ hasText: "This draft changed elsewhere." }),

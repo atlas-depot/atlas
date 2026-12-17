@@ -512,6 +512,7 @@ it("never discloses or mutates another owner's run or invokes the provider for i
 it("persists cleanup failure without content and retries after API replacement", async () => {
   const f = await fixture();
   const runId = await f.start();
+  expect(await f.store.hasActiveRuns()).toBe(true);
   f.complete();
   await f.manager().read(f.owner, runId);
   f.failCleanup(true);
@@ -527,6 +528,9 @@ it("persists cleanup failure without content and retries after API replacement",
     cleanupTarget: { status: "expired" },
   });
   expect(pending?.runtime).not.toBeNull();
+  // A failed cleanup stays claimable by the sweep without holding a recovery window open.
+  expect(await f.store.hasActiveRuns()).toBe(false);
+  expect((await f.store.pending(5)).map((run) => run.runId)).toEqual([runId]);
   expect(await f.manager(otherConnection.db).start(f.owner, f.note.note.id)).toEqual({
     runId,
     status: "cleanup_pending",

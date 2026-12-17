@@ -20,6 +20,7 @@ import { classifyFailure } from "./editor-state";
 import { formatNoteTimestamp } from "./note-metadata";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
+import { visibleTimeout } from "../lib/visible-polling.ts";
 
 type Run = { runId: string; input?: RunInput; attempt?: number };
 type RunInput = { kind: "request"; text: string };
@@ -542,7 +543,7 @@ function RunPanel({
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelNext = () => {};
     const enrichDraft = async (draft: NoteDraft): Promise<NoteDraft> => {
       if (draft.original !== undefined && draft.generation !== undefined) return draft;
       try {
@@ -562,7 +563,7 @@ function RunPanel({
     };
     const poll = async () => {
       if (cancelLock.current) {
-        timer = setTimeout(() => void poll(), 1_000);
+        cancelNext = visibleTimeout(() => void poll(), 1_000);
         return;
       }
       try {
@@ -576,12 +577,11 @@ function RunPanel({
           if (active) onDraft(run.runId, draft);
           return;
         }
-        if (
-          result.status === "running" ||
-          result.status === "cleaning" ||
-          (result.status === "failed" && result.reason === "cleanup_failed")
-        )
-          timer = setTimeout(() => void poll(), 1_500);
+        // Each read of a failed cleanup retries it on the server, so recheck it slowly.
+        if (result.status === "failed" && result.reason === "cleanup_failed")
+          cancelNext = visibleTimeout(() => void poll(), 60_000);
+        else if (result.status === "running" || result.status === "cleaning")
+          cancelNext = visibleTimeout(() => void poll(), 1_500);
         else {
           if (result.status === "failed" && !reportedFailure.current) {
             reportedFailure.current = true;
@@ -610,7 +610,7 @@ function RunPanel({
     void poll();
     return () => {
       active = false;
-      clearTimeout(timer);
+      cancelNext();
     };
   }, [attempt, client, enabled, onDraft, onFailed, run.runId, run.input]);
 

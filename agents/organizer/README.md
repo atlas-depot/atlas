@@ -60,7 +60,11 @@ never note text or vectors. `GET /internal/note-index/runs/:runId` returns only 
 The existing maintenance schedule also reconciles index work when
 `ORGANIZER_MAINTENANCE_ENABLED=true`. Runs retain their immutable runtime URL. Unknown
 runtime status leaves a claim untouched. Confirmed terminal runs release their claim,
-and transient failures retry with full jitter from 30 seconds up to 15 minutes.
+and transient failures retry with full jitter from 30 seconds up to 15 minutes. After six
+failed attempts the delay becomes one to two hours. Only retries due within one 20 minute
+recovery window keep a window open; slower retries and an Organize run whose cleanup
+already failed wait for the hourly repair, so a permanent failure cannot keep the
+database awake.
 Unsupported projections remain failed until the note changes. No public retry endpoint
 or retry button is required. Keep old deployments and their service credentials available
 until their work finishes. An expired allocation token fences a late Workflow before it
