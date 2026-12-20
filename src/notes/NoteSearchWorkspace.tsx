@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -13,6 +13,7 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import type { NoteSummary } from "../../shared/notes";
 import { classifyFailure } from "./editor-state";
 import { NotesRequestError } from "./notes-store";
+import { createTitleSearch } from "./note-search-display";
 import type { NoteSearchClient } from "./note-search-store";
 import {
   buildInternalNoteHref,
@@ -78,6 +79,7 @@ export function NoteSearchWorkspace({
   loadNoteSummary?: (noteId: string) => Promise<NoteSummary | null>;
 }) {
   const [query, setQuery] = useState("");
+  const [focusedTitle, setFocusedTitle] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [outcome, setOutcome] = useState<SearchOutcome | null>(null);
   /** An instant outcome holds word matches only; its empty state is not an answer yet. */
@@ -257,6 +259,7 @@ export function NoteSearchWorkspace({
   }
 
   const trimmedQuery = query.trim();
+  const findTitles = useMemo(() => (enabled ? createTitleSearch(notes) : null), [enabled, notes]);
   const isSearching = searching && enabled;
   const keepsWordMatches =
     failure !== null &&
@@ -264,6 +267,17 @@ export function NoteSearchWorkspace({
     outcome?.query === failure.query &&
     outcome.candidates.length > 0;
   const showOutcome = outcome !== null && (failure === null || keepsWordMatches);
+  // Keep shortcuts without a matching passage and never remove a focused button mid-action.
+  const titles =
+    onOpenNote && findTitles
+      ? findTitles(trimmedQuery).filter(
+          ({ id }) =>
+            id === focusedTitle ||
+            !showOutcome ||
+            outcome.query !== trimmedQuery ||
+            !outcome.candidates.some(({ source }) => source.noteId === id),
+        )
+      : [];
   // No word matched yet, but the meaning-based search for the same query has not answered.
   const awaitingFullSearch =
     enabled &&
@@ -297,6 +311,29 @@ export function NoteSearchWorkspace({
           <MagnifyingGlassIcon aria-hidden="true" />
         </Button>
       </form>
+
+      {titles.length > 0 && (
+        <ul aria-label="Matching titles" className="grid min-w-0 gap-1">
+          {titles.map(({ id, title }) => (
+            <li key={id} className="grid min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                className="note-list-button"
+                onFocus={() => setFocusedTitle(id)}
+                onBlur={() => setFocusedTitle(null)}
+                disabled={!canOpenSource}
+                onClick={() => {
+                  handleQueryChange("");
+                  onOpenNote?.(id);
+                }}
+              >
+                {title}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {isSearching ||
       awaitingFullSearch ||
@@ -332,7 +369,9 @@ export function NoteSearchWorkspace({
             </div>
           ) : null}
 
-          {outcome.emptyMessage && outcomeMode === "full" ? (
+          {outcome.emptyMessage &&
+          outcomeMode === "full" &&
+          (outcome.kind !== "no-match" || titles.length === 0) ? (
             <div className="note-search-feedback">
               <p role="note" className="note-search-empty">
                 {outcome.emptyMessage}

@@ -2774,6 +2774,60 @@ test.describe("search and source opening", () => {
     await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
   });
 
+  test("opens a loaded title by keyboard before the first search timer fires", async ({ page }) => {
+    const note = { ...serverNote, id: secondId, title: "İzmir Gezi Planı" };
+    await serveNotes(page, [
+      [serverNote, `"${firstId}:1"`],
+      [note, `"${secondId}:1"`],
+    ]);
+    let searches = 0;
+    await page.route("**/api/note-search", (route) => {
+      searches++;
+      return route.abort();
+    });
+    await page.clock.install();
+    await page.goto("/");
+    const search = await openSearch(page);
+    const input = search.getByRole("searchbox");
+    await page.clock.pauseAt(new Date(Date.now() + 5000));
+    await input.fill("izmir");
+    const match = search.getByRole("button", { name: note.title });
+    await expect(match).toBeVisible();
+    await input.fill("unrelated");
+    await expect(match).toHaveCount(0);
+    await input.fill("gezi plani");
+    await match.press("Enter");
+    await page.clock.resume();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(note.title);
+    await page.clock.fastForward(1000);
+    expect(searches).toBe(0);
+  });
+
+  test("keeps a local title on mobile when neither server search finds a passage", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const note = { ...serverNote, title: "İzmir Gezi Planı" };
+    await serveNotes(page, [[note, `"${firstId}:1"`]]);
+    await page.route("**/api/note-search", (route) =>
+      route.fulfill({
+        json: {
+          candidates: [],
+          coverage: { ready: 1, pending: 0, failed: 0 },
+          semantic: route.request().postDataJSON().mode === "instant" ? "skipped" : "included",
+        },
+      }),
+    );
+    await page.goto("/");
+    const search = await openSearch(page);
+    await search.getByRole("searchbox").fill("gezi plani");
+    await expect(search.locator('[data-search-outcome="no-match"]')).toBeAttached();
+    await expect(search.getByText("Searching…")).toHaveCount(0);
+    await expect(search.getByText(/No saved notes matched/)).toHaveCount(0);
+    await search.getByRole("button", { name: note.title }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(note.title);
+  });
+
   test("shows word matches while typing and adds meaning-based results after a pause", async ({
     page,
   }) => {

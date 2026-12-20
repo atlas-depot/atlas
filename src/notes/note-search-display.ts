@@ -5,6 +5,27 @@ function normalize(text: string): string {
   return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("ı", "i");
 }
 
+/** Build once per loaded note list. These are navigation shortcuts, never source evidence. */
+export function createTitleSearch(notes: readonly { id: string; title: string }[]) {
+  const titles = notes.map(({ id, title }) => ({ id, title, folded: normalize(title.trim()) }));
+  return (query: string) => {
+    const text = normalize(query.trim());
+    if (!text) return [];
+    const terms = text.split(/\s+/u);
+    const exact: typeof titles = [];
+    const prefixes: typeof titles = [];
+    const other: typeof titles = [];
+    for (const note of titles) {
+      if (note.folded === text) exact.push(note);
+      else if (prefixes.length < 5 && note.folded.startsWith(text)) prefixes.push(note);
+      else if (other.length < 5 && terms.every((term) => note.folded.includes(term)))
+        other.push(note);
+      if (exact.length === 5) break;
+    }
+    return [...exact, ...prefixes, ...other].slice(0, 5);
+  };
+}
+
 const weekdays = [
   /\b(?:monday|pazartesi(?:leri|ye|de|den)?)\b/,
   /\b(?:tuesday|sali(?:lari|ya|da|dan)?)\b/,
