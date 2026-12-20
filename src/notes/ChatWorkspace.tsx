@@ -61,6 +61,7 @@ import {
   formatSourceRevision,
   type SourceTarget,
 } from "./source-location";
+import { pollWhileVisible } from "../lib/visible-polling.ts";
 
 type PendingSwitch = { kind: "open"; id: string } | { kind: "new" };
 
@@ -654,10 +655,9 @@ export function ChatWorkspace({
     if (!enabled || activeConversationId === null || (!activeTurnRunning && !historyRefreshPending))
       return;
     const id = activeConversationId;
-    const timer = window.setInterval(() => {
+    return pollWhileVisible(() => {
       refreshTurnRef.current(id, false);
     }, 1_500);
-    return () => window.clearInterval(timer);
   }, [
     enabled,
     activeConversationId,

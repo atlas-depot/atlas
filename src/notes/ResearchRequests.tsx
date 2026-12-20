@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import type { ResearchDisclosureRequest } from "../../shared/research";
 import type { ConversationClient } from "./conversation-store";
 import { NotesRequestError } from "./notes-store";
+import { visibleTimeout } from "../lib/visible-polling.ts";
 
 function isOpen(request: ResearchDisclosureRequest) {
   return Date.parse(request.expiresAt) > Date.now();
@@ -51,7 +52,7 @@ export function ResearchRequests({
   useEffect(() => {
     mounted.current = true;
     let active = true;
-    let timer: number;
+    let cancelNext = () => {};
     async function refresh() {
       const current = generation.current;
       try {
@@ -66,14 +67,14 @@ export function ResearchRequests({
         if (error instanceof NotesRequestError && error.status === 401) onUnauthenticated();
         else setReadFailed(true);
       } finally {
-        if (active) timer = window.setTimeout(refresh, 1500);
+        if (active) cancelNext = visibleTimeout(() => void refresh(), 3_000);
       }
     }
     void refresh();
     return () => {
       active = false;
       mounted.current = false;
-      window.clearTimeout(timer);
+      cancelNext();
     };
   }, [conversationId, client, onUnauthenticated]);
 

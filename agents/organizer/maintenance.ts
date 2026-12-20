@@ -1,5 +1,5 @@
-import { conversationCleanupIntents } from "../../server/db/schema.ts";
 import { z } from "zod";
+import { RECOVERY_WINDOW_MS } from "../../shared/recovery.ts";
 import { createConversationAnswers } from "../../server/conversation-answers.ts";
 import { openDatabase, readDatabaseUrl } from "../../server/db/connection.ts";
 import { createConversationCleanupStore } from "../../server/db/conversation-cleanup.ts";
@@ -52,9 +52,10 @@ export async function reconcileConversationAnswers(environment: NodeJS.ProcessEn
   const connection = openDatabase(readDatabaseUrl(environment), { max: 2, lockTimeoutMs: 5_000 });
   try {
     const turns = createConversationTurns(connection.db);
+    const cleanup = createConversationCleanupStore(connection.db);
     const result = await createConversationAnswers({
       turns,
-      cleanup: createConversationCleanupStore(connection.db),
+      cleanup,
       contexts: createConversationContextStore(connection.db),
       compactorFor: (baseUrl) =>
         createDurableEveCompactor({
@@ -70,17 +71,12 @@ export async function reconcileConversationAnswers(environment: NodeJS.ProcessEn
           deploymentProtectionSecret: environment.VERCEL_AUTOMATION_BYPASS_SECRET,
         }),
     }).sweep(5);
-    // A recent reader can disappear inside the 30s grace period. Future cleanup retries
-    // also need a wake even if nothing was eligible during this particular sweep.
+    // A recent reader can disappear inside the 30s grace period. Cleanup retries due within
+    // this window also need a wake even if nothing was eligible during this particular sweep.
     const pending =
       (await turns.unobserved(1, 0)).length > 0 ||
       (await turns.runnableQueues(1)).length > 0 ||
-      (
-        await connection.db
-          .select({ id: conversationCleanupIntents.allocationOperationId })
-          .from(conversationCleanupIntents)
-          .limit(1)
-      ).length > 0;
+      (await cleanup.dueWithin(RECOVERY_WINDOW_MS));
     return { ...result, pending };
   } finally {
     await connection.close();

@@ -537,3 +537,77 @@ test("text being written shows as pending, is never saved, and the published ver
   expect(state.versions).toHaveLength(2);
   expect(writesTo(state.writes, /^\/api\/notes(\/[a-f\d-]+)?$/)).toEqual([]);
 });
+
+test("Enhanced pauses its stream and reconnect timer while the browser tab is hidden", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page);
+  const runId = state.resumeRun();
+  state.scriptRun(() => ({ runId, status: "running", phase: "writing" }));
+  const url = "/api/organize-runs/" + runId + "/stream";
+  const visibility = (value: "visible" | "hidden") =>
+    page.locator("html").evaluate((html, state) => {
+      const document = html.ownerDocument;
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+
+  await page.clock.install();
+  let streams = 0;
+  await page.route(url, (route) => {
+    streams++;
+    if (streams === 1) return; // Hold the first connection open until the tab is hidden.
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body:
+        "event: preview\ndata: " +
+        JSON.stringify({ turnId: runId, offset: 0, text: "Resumed draft" }) +
+        "\n\n",
+    });
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expect.poll(() => streams).toBe(1);
+  const aborted = page.waitForEvent("requestfailed", {
+    predicate: (request) => new URL(request.url()).pathname === url,
+  });
+  await visibility("hidden");
+  await aborted;
+  await page.clock.fastForward(10_000);
+  expect(streams).toBe(1);
+
+  await visibility("visible");
+  await expect(enhancedRegion(page).getByText("Resumed draft")).toBeVisible();
+  // The second response ended early, so hiding must also cancel its scheduled reconnect.
+  await visibility("hidden");
+  await page.clock.fastForward(10_000);
+  expect(streams).toBe(2);
+  expect(state.starts).toHaveLength(1);
+});
+
+test("Enhanced stops after one cleanup retry and can check the same run manually", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await serveEnhanced(page);
+  const runId = state.resumeRun();
+  let reads = 0;
+  state.scriptRun(() => {
+    reads++;
+    return { runId, status: "failed", reason: "cleanup_failed" };
+  });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expect(enhancedRegion(page).getByText("Finishing...")).toBeVisible();
+  await page.clock.fastForward(50_000);
+  expect(reads).toBe(1);
+  await page.clock.fastForward(13_000);
+  await expect.poll(() => reads).toBe(2);
+  await expect(enhancedRegion(page).getByRole("button", { name: "Check again" })).toBeVisible();
+  await page.clock.fastForward(125_000);
+  expect(reads).toBe(2);
+  state.scriptRun(() => ({ runId, status: "cancelled" }));
+  await enhancedRegion(page).getByRole("button", { name: "Check again" }).click();
+  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
+  expect(state.starts).toHaveLength(1);
+});

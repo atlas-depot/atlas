@@ -1,0 +1,2 @@
+CREATE INDEX "conversation_turn_inputs_message_idx" ON "conversation_turn_inputs" USING btree ("message_id","conversation_id");--> statement-breakpoint
+CREATE INDEX "conversation_turns_session_idx" ON "conversation_turns" USING btree ("session_id") WHERE "conversation_turns"."session_id" IS NOT NULL;

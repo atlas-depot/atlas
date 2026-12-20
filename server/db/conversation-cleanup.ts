@@ -252,6 +252,22 @@ export function createConversationCleanupStore(db: Database) {
         .limit(size);
     },
 
+    /** Slow retries beyond the horizon wait for the hourly repair instead of holding a wake. */
+    async dueWithin(horizonMs: number): Promise<boolean> {
+      const horizon = z.number().int().min(0).parse(horizonMs);
+      const [row] = await db
+        .select({ id: conversationCleanupIntents.allocationOperationId })
+        .from(conversationCleanupIntents)
+        .where(
+          lte(
+            conversationCleanupIntents.retryAt,
+            sql`now() + make_interval(secs => ${horizon / 1000})`,
+          ),
+        )
+        .limit(1);
+      return Boolean(row);
+    },
+
     async recordFailure(
       allocationOperationId: string,
       code: "allocation_unknown" | "cleanup_failed",
