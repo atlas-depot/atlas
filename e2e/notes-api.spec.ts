@@ -581,8 +581,11 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   const nearMiss =
     "What room hosts the PostgreSQL pgvector service for ranking passages by cosine similarity?";
   for (const query of [unrelated, nearMiss]) {
-    const rawResponse = page.waitForResponse((response) =>
-      response.url().endsWith("/api/note-search"),
+    const rawResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/note-search") &&
+        response.request().postDataJSON().mode === "full" &&
+        response.request().postDataJSON().query === query,
     );
     await searchInput.fill(query);
     await searchInput.press("Enter");

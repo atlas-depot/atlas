@@ -1742,7 +1742,7 @@ export function NotesWorkspace({
                     inputRef={searchInputRef}
                     client={search}
                     notes={notes}
-                    enabled={requestsEnabled && !blocked}
+                    enabled={navigatorView === "search" && requestsEnabled && !blocked}
                     canOpenSource={!busy}
                     activeSourceTarget={unavailableSourceTarget ?? activeSourceTarget}
                     onOpenSource={(target) => {

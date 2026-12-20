@@ -2752,9 +2752,7 @@ test.describe("search and source opening", () => {
     const search = await openSearch(page);
     const input = search.getByRole("searchbox");
     for (const query of [unrelated, nearMiss]) {
-      const rawResponse = page.waitForResponse((response) =>
-        response.url().endsWith("/api/note-search"),
-      );
+      const rawResponse = page.waitForResponse(isSearch(query, "full"));
       await input.fill(query);
       await input.press("Enter");
       const response = await (await rawResponse).json();
@@ -2843,6 +2841,104 @@ test.describe("search and source opening", () => {
     response.url().endsWith("/api/note-search") &&
     response.request().postDataJSON().query === query &&
     response.request().postDataJSON().mode === mode;
+
+  for (const scenario of [
+    "typing",
+    "Enter",
+    "full first",
+    "full fails first",
+    "leave search",
+  ] as const) {
+    test(`keeps word matches responsive during a slow search: ${scenario}`, async ({
+      page,
+    }, testInfo) => {
+      await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+      if (scenario === "Enter") await page.setViewportSize({ width: 390, height: 844 });
+      const requests: string[] = [];
+      const word = "Atlas word result.";
+      const ranked = "Atlas ranked result.";
+      let releaseWords!: () => void;
+      let releaseRanked!: () => void;
+      const words = new Promise<void>((resolve) => {
+        releaseWords = resolve;
+      });
+      const full = new Promise<void>((resolve) => {
+        releaseRanked = resolve;
+      });
+      await page.route("**/api/note-search", async (route) => {
+        const { mode } = route.request().postDataJSON();
+        requests.push(mode);
+        const instant = mode === "instant";
+        await (instant ? words : full);
+        if (!instant && scenario === "full fails first") {
+          return route.fulfill({
+            status: 429,
+            headers: { "Retry-After": "30" },
+            json: { error: { code: "RATE_LIMITED", message: "Too many search requests." } },
+          });
+        }
+        await route.fulfill({
+          json: {
+            candidates: [
+              instant ? typedCandidate(word, "lexical") : typedCandidate(ranked, "both"),
+            ],
+            semantic: instant ? "skipped" : "included",
+            coverage: { ready: 1, pending: 0, failed: 0 },
+          },
+        });
+      });
+
+      await page.goto("/");
+      const search = await openSearch(page);
+      const input = search.getByRole("searchbox");
+      await input.fill("atlas");
+      if (scenario === "Enter") await input.press("Enter");
+      await expect.poll(() => requests.includes("full")).toBe(true);
+
+      if (scenario === "leave search") {
+        await openNotesList(page);
+        const responses = Promise.all([
+          page.waitForResponse(isSearch("atlas", "instant")),
+          page.waitForResponse(isSearch("atlas", "full")),
+        ]);
+        releaseWords();
+        releaseRanked();
+        await Promise.all((await responses).map((response) => response.finished()));
+        await openSearch(page);
+        await expect(input).toHaveValue("atlas");
+        await expect(search.getByRole("list", { name: "Search results" })).toHaveCount(0);
+        return;
+      }
+      if (scenario === "full fails first") {
+        releaseRanked();
+        await expect(search.getByRole("alert")).toContainText("Search rate limit");
+        releaseWords();
+        await expect(search.getByText(word)).toBeVisible();
+        await expect(search.getByRole("alert")).toBeVisible();
+        return;
+      }
+      if (scenario === "full first") {
+        releaseRanked();
+        await expect(search.getByText(ranked)).toBeVisible();
+        const late = page.waitForResponse(isSearch("atlas", "instant"));
+        releaseWords();
+        await (await late).finished();
+        await page.evaluate(
+          "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+        );
+      } else {
+        // Neither a slow first response nor Enter should make word matches wait for the provider.
+        releaseWords();
+        await expect(search.getByText(word)).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("search-word-result.png") });
+        await input.press("Enter");
+        releaseRanked();
+      }
+      await expect(search.getByText(ranked)).toBeVisible();
+      await expect(search.getByText(word)).toHaveCount(0);
+      expect(requests.sort()).toEqual(["full", "instant"]);
+    });
+  }
 
   test("waits for the meaning-based search before saying no note contains the words", async ({
     page,
@@ -2980,10 +3076,14 @@ test.describe("search and source opening", () => {
     releaseSession();
     await expect(input).toBeEnabled();
     await page.clock.runFor(1_000);
-    const submitted = page.waitForResponse(isSearch("budget", "full"));
+    expect(searches).toEqual([]);
+    const submitted = Promise.all([
+      page.waitForResponse(isSearch("budget", "instant")),
+      page.waitForResponse(isSearch("budget", "full")),
+    ]);
     await input.press("Enter");
     await submitted;
-    expect(searches).toEqual([{ query: "budget", mode: "full" }]);
+    expect(searches).toHaveLength(2);
   });
 
   test("drops a search failure once the query changes", async ({ page }) => {
