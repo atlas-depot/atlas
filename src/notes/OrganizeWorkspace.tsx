@@ -539,6 +539,7 @@ function RunPanel({
   const [cancelling, setCancelling] = useState(false);
   const cancelLock = useRef(false);
   const reportedFailure = useRef(false);
+  const cleanupRetryUsed = useRef(false);
 
   useEffect(() => {
     if (!enabled) return;
@@ -577,10 +578,12 @@ function RunPanel({
           if (active) onDraft(run.runId, draft);
           return;
         }
-        // Each read of a failed cleanup retries it on the server, so recheck it slowly.
-        if (result.status === "failed" && result.reason === "cleanup_failed")
+        // Reading retries cleanup on the server. Leave persistent failures to hourly repair.
+        if (result.status === "failed" && result.reason === "cleanup_failed") {
+          if (cleanupRetryUsed.current) return;
+          cleanupRetryUsed.current = true;
           cancelNext = visibleTimeout(() => void poll(), 60_000);
-        else if (result.status === "running" || result.status === "cleaning")
+        } else if (result.status === "running" || result.status === "cleaning")
           cancelNext = visibleTimeout(() => void poll(), 1_500);
         else {
           if (result.status === "failed" && !reportedFailure.current) {
@@ -629,6 +632,7 @@ function RunPanel({
     }
   }
 
+  const cleanupPending = state?.status === "failed" && state.reason === "cleanup_failed";
   const progress = failedRead
     ? "Connection interrupted. Reconnect to the same work."
     : !state
@@ -647,14 +651,14 @@ function RunPanel({
               ? "Generation cancelled."
               : state.status === "expired"
                 ? "This generation expired or is no longer available."
-                : state.status === "failed" && state.reason === "cleanup_failed"
+                : cleanupPending
                   ? "Cleanup is pending. Your original is unchanged."
                   : "Generation failed. Your request text is preserved.";
   const failing = failedRead || state?.status === "failed";
   const terminal =
     state?.status === "cancelled" ||
     state?.status === "expired" ||
-    (state?.status === "failed" && state.reason !== "cleanup_failed");
+    (state?.status === "failed" && !cleanupPending);
   return (
     <section aria-label="Organize progress" className="organize-progress">
       {/* Both live regions stay mounted so a progress-to-failure switch is announced. */}
@@ -666,7 +670,7 @@ function RunPanel({
         <p>No recent progress. You can keep waiting or cancel.</p>
       )}
       <div className="organize-progress-actions">
-        {failedRead && (
+        {(failedRead || cleanupPending) && (
           <Button
             variant="ghost"
             size="sm"
