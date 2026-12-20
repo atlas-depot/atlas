@@ -1026,8 +1026,13 @@ test("a persistent cleanup failure stops automatic reads and allows reconnecting
   await openEnhanced(page);
   const progress = page.getByRole("region", { name: "Organize progress" });
   await expect(progress).toContainText("Cleanup is pending.");
+  // Advancing the clock while the retry is in flight also fires its 30s HTTP timeout.
+  const retry = page.waitForEvent("requestfinished", (request) =>
+    request.url().endsWith(`/api/organize-runs/${runId}`),
+  );
   await page.clock.fastForward(60_000);
-  await expect.poll(() => reads).toBe(2);
+  await retry;
+  expect(reads).toBe(2);
   await page.clock.fastForward(10 * 60_000);
   await expect(progress).toContainText("Cleanup is pending.");
   expect(reads).toBe(2);
