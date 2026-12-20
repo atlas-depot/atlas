@@ -13,6 +13,7 @@ import * as projection from "../passages.ts";
 import { setupIndexTestDatabase } from "./index-test-database.ts";
 import { createNoteIndexJobs } from "./note-index-jobs.ts";
 import { createNoteIndexStore } from "./note-index.ts";
+import { createSearchAdmission, instantSearchBudget } from "./note-search-admission.ts";
 import { createNoteSearchStore } from "./note-search.ts";
 import { createNoteStore } from "./notes.ts";
 import { noteEmbeddings, noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
@@ -31,6 +32,7 @@ function observedSearch() {
   });
   return {
     search: createNoteSearchStore(db),
+    admit: createSearchAdmission(db, instantSearchBudget),
     queries,
     project: vi.spyOn(projection, "projectNotePassages"),
   };
@@ -416,6 +418,20 @@ it("limits a note-scoped search to that note and never widens it to another acco
   }
 });
 
+it("admits and reads typing results in two statements, including a miss with coverage", async () => {
+  const owner = randomUUID();
+  await published(owner, "Rehearsal notes");
+  const { admit, search, queries } = observedSearch();
+  for (const query of ["rehear", "absent"]) {
+    queries.length = 0;
+    expect(await admit(owner)).toEqual({ allowed: true });
+    const result = await search.candidates(owner, { query, vector: null });
+    expect(result.passages).toHaveLength(query === "absent" ? 0 : 1);
+    expect(result.coverage).toEqual({ ready: 1, pending: 0, failed: 0 });
+    expect(queries).toHaveLength(2);
+  }
+});
+
 it("finds owned notes by word prefix before and after edits, without an index", async () => {
   const owner = randomUUID();
   const notesStore = createNoteStore(database.db);
@@ -467,7 +483,8 @@ it("finds owned notes by word prefix before and after edits, without an index", 
 it("fuses a passage found by both rankings into one result", async () => {
   const owner = randomUUID();
   await published(owner, "Quarterly budget review.");
-  const result = await createNoteSearchStore(database.db).candidates(owner, {
+  const { search, queries, project } = observedSearch();
+  const result = await search.candidates(owner, {
     query: "budget",
     vector: vector(),
   });
@@ -475,6 +492,8 @@ it("fuses a passage found by both rankings into one result", async () => {
     expect.objectContaining({ text: "Quarterly budget review.", match: "both" }),
   ]);
   expect(result.passages[0].score).toBeCloseTo(1);
+  expect(project).toHaveBeenCalledTimes(1);
+  expect(queries).toHaveLength(5);
 });
 
 it("requires every query word so question filler does not match unrelated notes", async () => {

@@ -1,5 +1,10 @@
 import { expect, it } from "vite-plus/test";
-import { readDatabaseUrl, readDevelopmentDatabaseUrl, readTestDatabaseUrl } from "./connection.ts";
+import {
+  openDatabase,
+  readDatabaseUrl,
+  readDevelopmentDatabaseUrl,
+  readTestDatabaseUrl,
+} from "./connection.ts";
 
 it("accepts PostgreSQL URLs without dropping TLS parameters", () => {
   const url = "postgresql://fixture:synthetic@db.example.test/atlas?sslmode=verify-full";
@@ -70,4 +75,17 @@ it("names TEST_DATABASE_URL when test configuration is missing", () => {
   expect(() => readTestDatabaseUrl({ DATABASE_URL: developmentUrl })).toThrow(
     "Set TEST_DATABASE_URL to a valid PostgreSQL connection URL.",
   );
+});
+
+it("allows a 12-second cold start within the 30-second client budget without extending idle time", async () => {
+  const connection = openDatabase(developmentUrl, { lockTimeoutMs: 5_000 });
+  try {
+    const { options } = connection.db.$client;
+    expect(options.connectionTimeoutMillis).toBeGreaterThan(12_000);
+    expect(options.connectionTimeoutMillis).toBeLessThan(30_000);
+    expect(options.idleTimeoutMillis).toBe(10_000);
+    expect(options.lock_timeout).toBe(5_000);
+  } finally {
+    await connection.close();
+  }
 });

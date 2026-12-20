@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { SearchAdmission } from "../note-search-routes.ts";
 import type { openDatabase } from "./connection.ts";
@@ -38,47 +38,45 @@ export function createSearchAdmission(
 ): SearchAdmission {
   return async (ownerId) => {
     const owner = ownerSchema.parse(ownerId);
-    // Commit cleanup before locking the requested owner so concurrent owners cannot deadlock.
-    // Bounded opportunistic cleanup does not wait on owners currently admitting a request.
-    await db.execute(sql`
-        WITH expired AS (
-          SELECT owner_id FROM ${table}
-          WHERE expires_at <= clock_timestamp()
-          ORDER BY expires_at, owner_id LIMIT 100 FOR UPDATE SKIP LOCKED
+    const interval = sql`(${windowMs} * interval '1 millisecond')`;
+    // ON CONFLICT locks the latest owner row before testing capacity. Sample the clock
+    // again after any lock wait so the new slot gets a full window.
+    const result = await db.execute(sql`
+      WITH admitted AS (
+        INSERT INTO ${table} AS bucket (owner_id, admitted_at, expires_at)
+        SELECT ${owner}, ARRAY[t], t + ${interval} FROM (SELECT clock_timestamp() AS t) AS first_slot
+        ON CONFLICT (owner_id) DO UPDATE SET (admitted_at, expires_at) = (
+          SELECT ARRAY(SELECT stamp FROM unnest(bucket.admitted_at) AS stamp
+                       WHERE stamp > t - ${interval}) || ARRAY[t],
+                 greatest(t, (SELECT max(stamp) FROM unnest(bucket.admitted_at) AS stamp)) + ${interval}
+          FROM (SELECT clock_timestamp() AS t) AS next_slot
         )
-        DELETE FROM ${table} AS admissions
-        USING expired WHERE admissions.owner_id = expired.owner_id
+        WHERE cardinality(bucket.admitted_at) < ${limit}
+           OR clock_timestamp() - ${interval} >= ANY(bucket.admitted_at)
+        RETURNING owner_id, expires_at
+      ), expired AS (
+        -- Lock this owner first. Never delete the row we just updated or wait for another owner.
+        SELECT old.owner_id FROM admitted
+        CROSS JOIN LATERAL (
+          SELECT owner_id FROM ${table}
+          WHERE owner_id <> admitted.owner_id AND expires_at <= statement_timestamp()
+          ORDER BY expires_at, owner_id LIMIT 100 FOR UPDATE SKIP LOCKED
+        ) AS old
+      ), cleaned AS (
+        DELETE FROM ${table} AS bucket USING expired WHERE bucket.owner_id = expired.owner_id
+      )
+      -- An insert can wait behind a concurrent delete and never enter ON CONFLICT.
+      SELECT owner_id FROM admitted WHERE expires_at > clock_timestamp()
     `);
-    return db.transaction(async (tx) => {
-      // Upsert acquires the same row lock for first and concurrent subsequent requests.
-      const [row] = await tx
-        .insert(table)
-        .values({ ownerId: owner })
-        .onConflictDoUpdate({ target: table.ownerId, set: { ownerId: owner } })
-        .returning();
-      // Read the database clock after obtaining the lock, not when the transaction began.
-      const clock = await tx.execute<{ now: string }>(
-        sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::text AS now`,
-      );
-      const now = z.number().int().safe().parse(Number(clock.rows[0]?.now));
-      const recent = row.admittedAt
-        .map((value) => z.number().finite().parse(Date.parse(value)))
-        .filter((value) => value > now - windowMs);
-      if (recent.length >= limit) {
-        return {
-          allowed: false as const,
-          retryAfterSeconds: Math.max(1, Math.ceil((Math.min(...recent) + windowMs - now) / 1000)),
-        };
-      }
-      const admitted = [...recent, now];
-      await tx
-        .update(table)
-        .set({
-          admittedAt: admitted.map((value) => new Date(value).toISOString()),
-          expiresAt: new Date(Math.max(...admitted) + windowMs).toISOString(),
-        })
-        .where(eq(table.ownerId, owner));
-      return { allowed: true as const };
-    });
+    if (result.rows.length) return { allowed: true as const };
+
+    // A blocked upsert returns no row. Read the winning transaction's committed
+    // timestamps in a fresh snapshot only when we need a Retry-After header.
+    const retry = await db.execute<{ seconds: number }>(sql`
+      SELECT greatest(1, ceil(extract(epoch FROM
+        (min(stamp) + ${interval} - clock_timestamp()))))::int AS seconds
+      FROM ${table}, unnest(admitted_at) AS stamp WHERE owner_id = ${owner}
+    `);
+    return { allowed: false as const, retryAfterSeconds: retry.rows[0].seconds };
   };
 }

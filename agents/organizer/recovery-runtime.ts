@@ -25,12 +25,24 @@ export async function sweep(kind: RecoveryKind): Promise<boolean> {
 
 /** Lost dispatches and time-based purges still have an independent backstop. */
 export async function repairMissedWork() {
+  return runRepairs(sweep, startRecovery);
+}
+
+export async function runRepairs(check: typeof sweep, schedule: typeof startRecovery) {
   const kinds = ["organize", "index", "chat"] as const;
-  const results = await Promise.allSettled(
+  const results = await Promise.all(
     kinds.map(async (kind) => {
-      if (await sweep(kind)) await startRecovery(kind);
+      let phase = "sweep";
+      try {
+        if (!(await check(kind))) return;
+        phase = "dispatch";
+        await schedule(kind);
+      } catch {
+        // The schedule surfaces the thrown message. Never forward driver or provider errors.
+        return `${kind} ${phase}`;
+      }
     }),
   );
-  if (results.some((result) => result.status === "rejected"))
-    throw new Error("Maintenance has pending work.");
+  const failures = results.filter(Boolean);
+  if (failures.length) throw new Error(`Maintenance failed (${failures.join(", ")}).`);
 }
