@@ -2842,7 +2842,13 @@ test.describe("search and source opening", () => {
     response.request().postDataJSON().query === query &&
     response.request().postDataJSON().mode === mode;
 
-  for (const scenario of ["typing", "Enter", "full first", "leave search"] as const) {
+  for (const scenario of [
+    "typing",
+    "Enter",
+    "full first",
+    "full fails first",
+    "leave search",
+  ] as const) {
     test(`keeps word matches responsive during a slow search: ${scenario}`, async ({
       page,
     }, testInfo) => {
@@ -2864,6 +2870,13 @@ test.describe("search and source opening", () => {
         requests.push(mode);
         const instant = mode === "instant";
         await (instant ? words : full);
+        if (!instant && scenario === "full fails first") {
+          return route.fulfill({
+            status: 429,
+            headers: { "Retry-After": "30" },
+            json: { error: { code: "RATE_LIMITED", message: "Too many search requests." } },
+          });
+        }
         await route.fulfill({
           json: {
             candidates: [
@@ -2894,6 +2907,14 @@ test.describe("search and source opening", () => {
         await openSearch(page);
         await expect(input).toHaveValue("atlas");
         await expect(search.getByRole("list", { name: "Search results" })).toHaveCount(0);
+        return;
+      }
+      if (scenario === "full fails first") {
+        releaseRanked();
+        await expect(search.getByRole("alert")).toContainText("Search rate limit");
+        releaseWords();
+        await expect(search.getByText(word)).toBeVisible();
+        await expect(search.getByRole("alert")).toBeVisible();
         return;
       }
       if (scenario === "full first") {
