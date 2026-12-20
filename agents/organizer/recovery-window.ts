@@ -1,3 +1,5 @@
+import { RECOVERY_PASS_MS, RECOVERY_PASSES } from "../../shared/recovery.ts";
+
 export type RecoveryKind = "chat" | "organize" | "index";
 
 type Slot = {
@@ -12,7 +14,7 @@ export async function drainRecovery(
   wait: (ms: number) => Promise<unknown>,
   check: (kind: RecoveryKind) => Promise<boolean>,
 ) {
-  for (let pass = 0; pass < 20; pass++) {
+  for (let pass = 0; pass < RECOVERY_PASSES; pass++) {
     const token = `atlas-recovery-${kind}`;
     const slot = reserve({ token });
     try {
@@ -32,7 +34,7 @@ export async function drainRecovery(
       throw error;
     }
     try {
-      await wait(60_000);
+      await wait(RECOVERY_PASS_MS);
     } finally {
       slot.dispose();
     }

@@ -1,5 +1,6 @@
 import { indexClaimSchema, type IndexClaim, type IndexRunStatus } from "../../shared/index-jobs.ts";
 import type { createNoteIndexJobs } from "../../server/db/note-index-jobs.ts";
+import { retryDelayMs } from "../../shared/recovery.ts";
 import type { IndexStartResult } from "./index-client.ts";
 
 type Jobs = ReturnType<typeof createNoteIndexJobs>;
@@ -12,10 +13,9 @@ export type IndexCoordinatorPorts = {
   random?: () => number;
 };
 
-/** One automatic retry policy, outside SDK retries. Cap exponent and delay for long outages. */
+/** One automatic retry policy, outside SDK retries. Long outages fall back to slow retries. */
 export function indexRetryAt(attempt: number, now = Date.now(), random = Math.random): Date {
-  const cap = Math.min(900_000, 30_000 * 2 ** Math.min(5, Math.max(0, attempt - 1)));
-  return new Date(now + Math.floor(Math.max(0, Math.min(1, random())) * cap));
+  return new Date(now + retryDelayMs(attempt, random));
 }
 
 export function createIndexCoordinator(ports: IndexCoordinatorPorts) {

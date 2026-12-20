@@ -20,6 +20,7 @@ import { classifyFailure } from "./editor-state";
 import { formatNoteTimestamp } from "./note-metadata";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
+import { visibleTimeout } from "../lib/visible-polling.ts";
 
 type Run = { runId: string; input?: RunInput; attempt?: number };
 type RunInput = { kind: "request"; text: string };
@@ -538,11 +539,12 @@ function RunPanel({
   const [cancelling, setCancelling] = useState(false);
   const cancelLock = useRef(false);
   const reportedFailure = useRef(false);
+  const cleanupRetryUsed = useRef(false);
 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelNext = () => {};
     const enrichDraft = async (draft: NoteDraft): Promise<NoteDraft> => {
       if (draft.original !== undefined && draft.generation !== undefined) return draft;
       try {
@@ -562,7 +564,7 @@ function RunPanel({
     };
     const poll = async () => {
       if (cancelLock.current) {
-        timer = setTimeout(() => void poll(), 1_000);
+        cancelNext = visibleTimeout(() => void poll(), 1_000);
         return;
       }
       try {
@@ -576,12 +578,13 @@ function RunPanel({
           if (active) onDraft(run.runId, draft);
           return;
         }
-        if (
-          result.status === "running" ||
-          result.status === "cleaning" ||
-          (result.status === "failed" && result.reason === "cleanup_failed")
-        )
-          timer = setTimeout(() => void poll(), 1_500);
+        // Reading retries cleanup on the server. Leave persistent failures to hourly repair.
+        if (result.status === "failed" && result.reason === "cleanup_failed") {
+          if (cleanupRetryUsed.current) return;
+          cleanupRetryUsed.current = true;
+          cancelNext = visibleTimeout(() => void poll(), 60_000);
+        } else if (result.status === "running" || result.status === "cleaning")
+          cancelNext = visibleTimeout(() => void poll(), 1_500);
         else {
           if (result.status === "failed" && !reportedFailure.current) {
             reportedFailure.current = true;
@@ -610,7 +613,7 @@ function RunPanel({
     void poll();
     return () => {
       active = false;
-      clearTimeout(timer);
+      cancelNext();
     };
   }, [attempt, client, enabled, onDraft, onFailed, run.runId, run.input]);
 
@@ -629,6 +632,7 @@ function RunPanel({
     }
   }
 
+  const cleanupPending = state?.status === "failed" && state.reason === "cleanup_failed";
   const progress = failedRead
     ? "Connection interrupted. Reconnect to the same work."
     : !state
@@ -647,14 +651,14 @@ function RunPanel({
               ? "Generation cancelled."
               : state.status === "expired"
                 ? "This generation expired or is no longer available."
-                : state.status === "failed" && state.reason === "cleanup_failed"
+                : cleanupPending
                   ? "Cleanup is pending. Your original is unchanged."
                   : "Generation failed. Your request text is preserved.";
   const failing = failedRead || state?.status === "failed";
   const terminal =
     state?.status === "cancelled" ||
     state?.status === "expired" ||
-    (state?.status === "failed" && state.reason !== "cleanup_failed");
+    (state?.status === "failed" && !cleanupPending);
   return (
     <section aria-label="Organize progress" className="organize-progress">
       {/* Both live regions stay mounted so a progress-to-failure switch is announced. */}
@@ -666,7 +670,7 @@ function RunPanel({
         <p>No recent progress. You can keep waiting or cancel.</p>
       )}
       <div className="organize-progress-actions">
-        {failedRead && (
+        {(failedRead || cleanupPending) && (
           <Button
             variant="ghost"
             size="sm"

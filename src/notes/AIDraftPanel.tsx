@@ -224,6 +224,7 @@ export function AIDraftPanel({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, action, savePending]);
 
+  const refreshArmed = useRef(false);
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => {
@@ -262,14 +263,23 @@ export function AIDraftPanel({
             setError("missing");
         });
     };
-    const timer = setInterval(refresh, 10_000);
+    // No timer: an idle open draft must let the database sleep. Returning to the tab
+    // rechecks the source, and a save still reports a conflict on its own. The session
+    // recheck on return disables this panel briefly and drops its focus event, so also
+    // recheck whenever the panel is enabled again.
+    if (refreshArmed.current) refresh();
+    refreshArmed.current = true;
     const onFocus = () => {
       void Promise.resolve().then(refresh);
     };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [accept, client, enabled]);
 

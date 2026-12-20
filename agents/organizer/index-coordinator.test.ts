@@ -138,9 +138,12 @@ void test("missing run IDs remain claimed until the two minute allocation grace 
     assert.deepEqual(f.events, age < 120_000 ? [] : ["release", "claim", "start", "record"]);
   }
 });
-void test("full jitter doubles from 30 seconds and caps at 15 minutes", () => {
+void test("full jitter doubles from 30 seconds to 15 minutes, then leaves the recovery window", () => {
   assert.equal(indexRetryAt(1, now, () => 1).getTime() - now, 30_000);
   assert.equal(indexRetryAt(2, now, () => 0.5).getTime() - now, 30_000);
-  assert.equal(indexRetryAt(99, now, () => 1).getTime() - now, 900_000);
-  assert.equal(indexRetryAt(99, now, () => 0).getTime(), now);
+  assert.equal(indexRetryAt(6, now, () => 1).getTime() - now, 900_000);
+  assert.equal(indexRetryAt(6, now, () => 0).getTime(), now);
+  // A seventh failure must not be due inside the 20 minute window it would otherwise re-arm.
+  assert.equal(indexRetryAt(7, now, () => 0).getTime() - now, 3_600_000);
+  assert.equal(indexRetryAt(99, now, () => 1).getTime() - now, 7_200_000);
 });

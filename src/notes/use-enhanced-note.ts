@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { canonicalNoteContent, type NoteContent } from "../../shared/document";
 import type { NoteEnhancement, NoteEnhancements } from "../../shared/enhancements";
 import type { NoteEditorHistory } from "./BlockNoteEditor";
@@ -7,6 +7,7 @@ import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
 
 const POLL_MS = 1_500;
+const CLEANUP_RETRY_MS = 60_000;
 const SAVE_DELAY_MS = 650;
 /** Server failures in a row after which publishing a finished run stops and reports. */
 const PUBLISH_ATTEMPTS = 4;
@@ -23,6 +24,7 @@ type Generation = {
   phase: "starting" | "researching" | "writing" | "publishing";
   stalled: boolean;
   cancelling: boolean;
+  cleanupRetryAt?: number | "paused";
   /** Kept so Try again after a failure repeats the same request. */
   instruction: string;
 };
@@ -41,6 +43,11 @@ export type EnhancedSaveError = "conflict" | "missing" | "failed";
 
 const same = (left: NoteContent, right: NoteContent) =>
   canonicalNoteContent(left) === canonicalNoteContent(right);
+
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
 
 /**
  * The Enhanced layer of the open note: the model's version, kept with the note and never
@@ -388,15 +395,21 @@ export function useEnhancedNote({
           } else failRun(run, "This generation expired before it finished. Try again.");
         } else if (state.status === "failed" && state.reason !== "cleanup_failed") {
           failRun(run, "Atlas could not enhance these notes. Your notes are unchanged.");
+        } else if (state.status === "failed") {
+          // Each read retries cleanup on the server. Allow one delayed attempt per run.
+          update({
+            cleanupRetryAt:
+              run.cleanupRetryAt === undefined ? Date.now() + CLEANUP_RETRY_MS : "paused",
+          });
         }
-        // "cleaning" and pending cleanup keep polling until the run settles.
       } catch (cause) {
         if (!alive.current) return;
         if (classifyFailure(cause) === "missing")
           failRun(run, "This generation is no longer available. Try again.");
         else if (cause instanceof NotesRequestError && cause.status === 409)
           failRun(run, "Atlas could not enhance these notes. Your notes are unchanged.");
-        // Transport failures retry on the next tick with the same run.
+        else if (run.cleanupRetryAt !== undefined) update({ cleanupRetryAt: "paused" });
+        // Other transport failures retry on the next tick with the same run.
       } finally {
         polling.current.delete(run.runId);
       }
@@ -404,20 +417,30 @@ export function useEnhancedNote({
     [acceptCurrent, client, failRun, finishRun, resetLocal],
   );
 
+  const tabVisible = useSyncExternalStore(
+    subscribeVisibility,
+    () => document.visibilityState === "visible",
+  );
+  const pollableCount = runs.filter((run) => run.cleanupRetryAt !== "paused").length;
   useEffect(() => {
-    if (!enabled || runs.length === 0) return;
+    if (!enabled || !tabVisible || pollableCount === 0) return;
     const tick = () => {
-      for (const run of runsRef.current) void pollOnce(run);
+      for (const run of runsRef.current) {
+        const retry = run.cleanupRetryAt;
+        if (retry === undefined || (retry !== "paused" && retry <= Date.now())) void pollOnce(run);
+      }
     };
     tick();
-    const timer = setInterval(tick, POLL_MS);
-    return () => clearInterval(timer);
-  }, [enabled, pollOnce, runs.length]);
+    const timer = window.setInterval(tick, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [enabled, pollOnce, pollableCount, tabVisible]);
 
-  // Shows the run's text as it is written. Polling above keeps running either way, so a stream
-  // that fails, is refused or is unsupported only leaves the progress line in place.
+  // Hiding the tab disconnects the preview and its reconnect timer, not the generation.
+  const generating = runs.find((run) => run.noteId === noteId) ?? null;
   const followedRunId =
-    enabled && visible ? (runs.find((run) => run.noteId === noteId)?.runId ?? null) : null;
+    enabled && visible && tabVisible && generating?.cleanupRetryAt === undefined
+      ? (generating?.runId ?? null)
+      : null;
   useEffect(() => {
     if (followedRunId === null || !client?.stream) return;
     const runId = followedRunId;
@@ -498,8 +521,6 @@ export function useEnhancedNote({
     recovered.current = true;
     void Promise.resolve().then(recover);
   }, [client, enabled, recover]);
-
-  const generating = runs.find((run) => run.noteId === noteId) ?? null;
 
   /** Resolves true once a run for the note is tracked, so the caller can drop its instruction. */
   async function generate(instruction = ""): Promise<boolean> {
@@ -633,6 +654,9 @@ export function useEnhancedNote({
     current,
     versions,
     generating,
+    recheckCleanup: () => {
+      if (enabled && generating?.cleanupRetryAt === "paused") void pollOnce(generating);
+    },
     /** The running generation's text so far. Pending: shown apart from saved text, never stored. */
     preview:
       generating && livePreview?.runId === generating.runId && !generating.cancelling

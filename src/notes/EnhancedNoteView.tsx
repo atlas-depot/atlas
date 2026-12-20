@@ -25,6 +25,8 @@ const ignore = () => {};
 function progress(model: EnhancedNote) {
   const run = model.generating;
   if (!run) return model.starting ? "Enhancing your notes..." : "";
+  if (run.cleanupRetryAt === "paused") return "Cleanup is still pending.";
+  if (run.cleanupRetryAt !== undefined) return "Finishing...";
   const phase =
     run.phase === "researching"
       ? "Researching sources..."
@@ -126,7 +128,11 @@ export function EnhancedNoteView({
     <section
       className="enhanced-note"
       aria-label="Enhanced notes"
-      aria-busy={generating !== null || model.starting || undefined}
+      aria-busy={
+        (generating !== null && generating.cleanupRetryAt !== "paused") ||
+        model.starting ||
+        undefined
+      }
       hidden={hidden}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -141,6 +147,11 @@ export function EnhancedNoteView({
         <p role="status" className={status ? undefined : "sr-only"}>
           {status || (model.saving ? "Saving Enhanced notes..." : "")}
         </p>
+        {generating?.cleanupRetryAt === "paused" && (
+          <Button variant="outline" size="sm" onClick={model.recheckCleanup}>
+            Check again
+          </Button>
+        )}
         {generating && (
           <Button
             variant="ghost"

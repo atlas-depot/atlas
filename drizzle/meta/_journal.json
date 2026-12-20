@@ -155,6 +155,13 @@
       "when": 1797531337145,
       "tag": "0021_note-embedding-reuse",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797545041365,
+      "tag": "0022_conversation-lookup-indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -586,7 +586,10 @@ test("remote draft refresh preserves visible oversized edits until explicit conf
       response.url().endsWith(`/api/note-drafts/${draftId}`) &&
       response.request().method() === "GET",
   );
-  await page.clock.fastForward(10_001);
+  // An open draft has no refresh timer. Returning to the tab rechecks it once the
+  // pending autosave attempt has settled.
+  await page.clock.runFor(1_000);
+  await page.evaluate("window.dispatchEvent(new Event('focus'))");
   await refreshed;
   await expect(
     panel(page).getByRole("alert").filter({ hasText: "This draft changed elsewhere." }),
@@ -999,6 +1002,38 @@ test("restoring a failed request only replaces existing composer text after conf
   await confirm.getByRole("button", { name: "Replace request" }).click();
   await expect(input).toHaveValue(recoveredText);
   await expect(input).toBeFocused();
+});
+
+test("a persistent cleanup failure stops automatic reads and allows reconnecting the same run", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await fixture(page);
+  await page.route("**/api/organize-work?include=requests", (route) =>
+    route.fulfill({ json: { runs: [{ runId, noteId: null }], drafts: [] } }),
+  );
+  let reads = 0;
+  await page.route(`**/api/organize-runs/${runId}`, (route) => {
+    reads++;
+    return route.fulfill({
+      json:
+        reads <= 2
+          ? { runId, status: "failed", reason: "cleanup_failed" }
+          : { runId, status: "cancelled" },
+    });
+  });
+  await page.goto("/");
+  await openEnhanced(page);
+  const progress = page.getByRole("region", { name: "Organize progress" });
+  await expect(progress).toContainText("Cleanup is pending.");
+  await page.clock.fastForward(60_000);
+  await expect.poll(() => reads).toBe(2);
+  await page.clock.fastForward(10 * 60_000);
+  await expect(progress).toContainText("Cleanup is pending.");
+  expect(reads).toBe(2);
+  await progress.getByRole("button", { name: "Reconnect generation" }).click();
+  await expect(progress).toContainText("Generation cancelled.");
+  expect(reads).toBe(3);
 });
 
 test("retrying a failed standalone run uses its original input and preserves the current composer", async ({
