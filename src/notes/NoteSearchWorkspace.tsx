@@ -64,6 +64,7 @@ export function NoteSearchWorkspace({
   onOpenNote,
   onUnauthenticated,
   loadNoteSummary,
+  recheckTitles,
   inputRef,
 }: {
   /** Lets a touch layout's Search button put the cursor straight into the query field. */
@@ -77,7 +78,9 @@ export function NoteSearchWorkspace({
   onOpenNote?: (noteId: string) => void;
   onUnauthenticated: () => void;
   loadNoteSummary?: (noteId: string) => Promise<NoteSummary | null>;
+  recheckTitles: (ids: string[]) => Promise<void>;
 }) {
+  const findTitles = useMemo(() => (enabled ? createTitleSearch(notes) : null), [enabled, notes]);
   const [query, setQuery] = useState("");
   const [focusedTitle, setFocusedTitle] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -168,6 +171,11 @@ export function NoteSearchWorkspace({
         activeSearch.current = null;
         setSearching(false);
         setPendingFullQuery(null);
+        // A title without a passage may be a legitimate local match or stale in this tab.
+        const unmatched = findTitles?.(trimmed).filter(
+          ({ id }) => !result.candidates.some(({ source }) => source.noteId === id),
+        );
+        if (unmatched?.length) void recheckTitles(unmatched.map(({ id }) => id));
       }
 
       const knownNoteIds = new Set(notes.map((note) => note.id));
@@ -259,7 +267,6 @@ export function NoteSearchWorkspace({
   }
 
   const trimmedQuery = query.trim();
-  const findTitles = useMemo(() => (enabled ? createTitleSearch(notes) : null), [enabled, notes]);
   const isSearching = searching && enabled;
   const keepsWordMatches =
     failure !== null &&

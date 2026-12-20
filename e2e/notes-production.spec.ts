@@ -2803,6 +2803,41 @@ test.describe("search and source opening", () => {
     expect(searches).toBe(0);
   });
 
+  test("a full search retires shortcuts deleted or renamed in another tab", async ({ page }) => {
+    const deleted = { ...serverNote, id: secondId, title: "Old checklist" };
+    const renamed = {
+      ...serverNote,
+      id: "fa100001-1234-4000-8000-000000000003",
+      title: "Old plan",
+    };
+    await serveNotes(page, [[serverNote, '"v1"'], [deleted], [renamed]]);
+    await page.route("**/api/note-search", (route) =>
+      route.fulfill({
+        json: {
+          candidates: [],
+          coverage: { ready: 2, pending: 0, failed: 0 },
+          semantic: route.request().postDataJSON().mode === "instant" ? "skipped" : "included",
+        },
+      }),
+    );
+    await page.goto("/");
+    const search = await openSearch(page);
+    let refreshes = 0;
+    await page.route("**/api/notes", (route) => {
+      refreshes++;
+      return route.fulfill({
+        json: { notes: [toListRow(serverNote), toListRow({ ...renamed, title: "New plan" })] },
+      });
+    });
+    const input = search.getByRole("searchbox");
+    await input.fill("old");
+    await expect(search.getByText('No saved notes matched "old".')).toBeVisible();
+    await expect(search.getByRole("button", { name: /^Old / })).toHaveCount(0);
+    expect(refreshes).toBe(1);
+    await input.fill("new");
+    await expect(search.getByRole("button", { name: "New plan" })).toBeVisible();
+  });
+
   test("keeps a local title on mobile when neither server search finds a passage", async ({
     page,
   }) => {
@@ -2831,7 +2866,7 @@ test.describe("search and source opening", () => {
   test("shows word matches while typing and adds meaning-based results after a pause", async ({
     page,
   }) => {
-    await serveNotes(page, [[serverNote, `"${firstId}:1"`]]);
+    await serveNotes(page, [[{ ...serverNote, title: "Atlas" }, `"${firstId}:1"`]]);
     const requests: Array<{ query: string; mode?: string }> = [];
     let releaseFull!: () => void;
     const fullGate = new Promise<void>((resolve) => {
@@ -2866,6 +2901,10 @@ test.describe("search and source opening", () => {
     });
     await page.goto("/");
     const search = await openSearch(page);
+    let refreshes = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/notes")) refreshes++;
+    });
     await search.getByLabel("Search saved notes").pressSequentially("atl");
     // No click and no Enter: the word match appears while typing.
     await expect(search.getByText("Atlas launch is on Friday.")).toBeVisible();
@@ -2874,6 +2913,7 @@ test.describe("search and source opening", () => {
     releaseFull();
     // A low similarity score never hides a passage that contains the typed word.
     await expect(search.getByText("Atlas launch and the demo plan.")).toBeVisible();
+    expect(refreshes).toBe(0);
     expect(requests.at(-1)).toEqual({ query: "atl", mode: "full" });
     expect(requests.filter((request) => request.mode === "full")).toHaveLength(1);
   });

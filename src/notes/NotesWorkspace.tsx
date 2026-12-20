@@ -1393,6 +1393,23 @@ export function NotesWorkspace({
     [handleSearchUnauthenticated, requestsEnabled, store],
   );
 
+  async function recheckTitles(ids: string[]) {
+    const epoch = privateCacheEpoch.current;
+    const checked = new Set(notes.filter((note) => ids.includes(note.id)));
+    try {
+      const list = await store.list();
+      if (!mounted.current || epoch !== privateCacheEpoch.current) return;
+      const fresh = new Map(list.map((note) => [note.id, note]));
+      // Only reconcile the exact rows searched. Preserve edits made while the request ran.
+      setNotes((current) =>
+        current.flatMap((note) => (checked.has(note) ? (fresh.get(note.id) ?? []) : note)),
+      );
+    } catch (error) {
+      if (!mounted.current || epoch !== privateCacheEpoch.current) return;
+      if (classifyFailure(error) === "unauthenticated") handleSearchUnauthenticated();
+    }
+  }
+
   async function refreshNotes() {
     if (!requestsEnabled || busyRef.current) return;
     busyRef.current = true;
@@ -1755,6 +1772,7 @@ export function NotesWorkspace({
                     }}
                     onUnauthenticated={handleSearchUnauthenticated}
                     loadNoteSummary={loadNoteSummary}
+                    recheckTitles={recheckTitles}
                   />
                 </div>
               )}
