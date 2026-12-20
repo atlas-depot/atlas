@@ -61,7 +61,8 @@ export function openDatabase(
   const pool = new Pool({
     connectionString,
     max,
-    connectionTimeoutMillis: 10_000,
+    // Neon took 12s to wake in staging. Allow a single acquisition without replaying SQL.
+    connectionTimeoutMillis: 15_000,
     idleTimeoutMillis: 10_000,
     ...(lockTimeoutMs === undefined ? {} : { lock_timeout: lockTimeoutMs }),
   });
