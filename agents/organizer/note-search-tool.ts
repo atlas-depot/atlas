@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { evidenceId } from "../../server/conversation-answer.ts";
+import type { createQueryEmbeddingCache } from "../../server/query-embedding-cache.ts";
 import { searchQuerySchema } from "../../shared/note-search.ts";
 import type { NotePassage } from "../../shared/passages.ts";
 
@@ -14,6 +15,7 @@ type Dependencies = {
   /** Owner of the running attempt bound to this runtime session, from Atlas storage. */
   ownerOfSession: (sessionId: string) => Promise<string | undefined>;
   signal?: AbortSignal;
+  queryCache?: ReturnType<typeof createQueryEmbeddingCache>;
   embed: (query: string) => Promise<number[]>;
   candidates: (
     ownerId: string,
@@ -39,11 +41,14 @@ type Dependencies = {
 export async function searchOwnedNotes(
   sessionId: string,
   input: z.infer<typeof noteSearchInputSchema>,
-  { ownerOfSession, embed, candidates, record, signal }: Dependencies,
+  { ownerOfSession, embed, candidates, record, signal, queryCache }: Dependencies,
 ) {
   const owner = await ownerOfSession(sessionId);
   if (!owner) throw new Error("Note search is not available for this session.");
-  const vector = await embed(input.query).catch(() => null);
+  signal?.throwIfAborted();
+  const vector = await (
+    queryCache ? queryCache(owner, input.query, embed, signal) : embed(input.query)
+  ).catch(() => null);
   // A provider failure can fall back to lexical matches. A cancelled turn must stop.
   signal?.throwIfAborted();
   const result = await candidates(
