@@ -5,6 +5,7 @@ import { evidenceId, resolveAnswer } from "../../server/conversation-answer.ts";
 import type { NotePassageSource } from "../../shared/passages.ts";
 import { createDurableEveAnswerer, observeAnswer } from "./answer-client.ts";
 import { isChatSession, isOrganizeSession } from "./job.ts";
+import { createQueryEmbeddingCache } from "../../server/query-embedding-cache.ts";
 import { searchOwnedNotes } from "./note-search-tool.ts";
 
 const serviceToken = "synthetic-only-organizer-service-token";
@@ -650,6 +651,61 @@ await test("lexical fallback keeps the open note scope and respects cancellation
     name: "AbortError",
   });
   assert.deepEqual(searches, [["owner-alex", { query: "deck", vector: null }, 5, source.noteId]]);
+});
+
+await test("chat reuses only the query vector across scopes, checking session and lineage every time", async () => {
+  const sessions: string[] = [];
+  const scopes: Array<string | undefined> = [];
+  let embeddings = 0;
+  let records = 0;
+  const deps = {
+    queryCache: createQueryEmbeddingCache(),
+    ownerOfSession: async (session: string) => {
+      sessions.push(session);
+      return session === "expired" ? undefined : "alex";
+    },
+    embed: async () => [++embeddings],
+    candidates: async (_owner: string, _input: unknown, _limit: number, noteId?: string) => {
+      scopes.push(noteId);
+      return { passages: [], coverage: { ready: 1, pending: 0, failed: 0 } };
+    },
+    record: async () => ++records === 1,
+  };
+  const input = { query: "deck" };
+  await searchOwnedNotes("a", { ...input, noteId: source.noteId }, deps);
+  await assert.rejects(searchOwnedNotes("b", input, deps), /context is unavailable/);
+  await assert.rejects(searchOwnedNotes("expired", input, deps), /not available/);
+  assert.deepEqual(sessions, ["a", "b", "expired"]);
+  assert.deepEqual(scopes, [source.noteId, undefined]);
+  assert.equal(embeddings, 1);
+  assert.equal(records, 2);
+});
+
+await test("cancelling a pending chat lookup cannot cancel a second turn", async () => {
+  const first = new AbortController();
+  const deps = {
+    queryCache: createQueryEmbeddingCache(),
+    ownerOfSession: async () => "alex",
+    candidates: async () => ({ passages: [], coverage: { ready: 1, pending: 0, failed: 0 } }),
+    record: async () => true,
+  };
+  const input = { query: "deck" };
+  const pending = Promise.withResolvers<number[]>();
+  const a = searchOwnedNotes("a", input, {
+    ...deps,
+    signal: first.signal,
+    embed: () => pending.promise,
+  });
+  const b = searchOwnedNotes("b", input, {
+    ...deps,
+    signal: new AbortController().signal,
+    embed: async () => [1],
+  });
+  await Promise.resolve();
+  first.abort();
+  pending.reject(first.signal.reason);
+  await assert.rejects(a, { name: "AbortError" });
+  assert.equal((await b).semantic, undefined);
 });
 
 await test("note search records every returned passage and withholds output it could not record", async () => {

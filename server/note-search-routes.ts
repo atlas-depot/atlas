@@ -6,6 +6,7 @@ import {
   type NoteSearchResponse,
 } from "../shared/note-search.ts";
 import type { AuthEnv } from "./auth.ts";
+import { createQueryEmbeddingCache } from "./query-embedding-cache.ts";
 import { readJson } from "./request-body.ts";
 import { reportStorageFailure } from "./http-errors.ts";
 
@@ -32,6 +33,7 @@ export function createNoteSearchRoutes(
   admitInstant?: SearchAdmission,
 ) {
   const routes = new Hono<AuthEnv>();
+  const queryCache = createQueryEmbeddingCache();
   routes.post("/", async (c) => {
     const input = noteSearchRequestSchema.safeParse(await readJson(c.req.raw));
     if (!input.success) return c.json(apiError("VALIDATION_ERROR", "Invalid search request."), 400);
@@ -56,7 +58,7 @@ export function createNoteSearchRoutes(
     }
     if (embedQuery) {
       try {
-        vector = await embedQuery(query);
+        vector = await queryCache(owner, query, embedQuery);
         semantic = "included";
       } catch {
         // Exact-word matches stay useful when the embedding provider is down.

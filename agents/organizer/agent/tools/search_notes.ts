@@ -3,10 +3,13 @@ import { openDatabase, readDatabaseUrl } from "../../../../server/db/connection.
 import { createConversationContextStore } from "../../../../server/db/conversation-contexts.ts";
 import { createConversationTurns } from "../../../../server/db/conversation-turns.ts";
 import { createNoteSearchStore } from "../../../../server/db/note-search.ts";
+import { createQueryEmbeddingCache } from "../../../../server/query-embedding-cache.ts";
 import { createSearchQueryEncoder } from "../../../../server/search-query.ts";
 import { createNoteEmbedder } from "../../embeddings.ts";
 import { isChatSession } from "../../job.ts";
 import { noteSearchInputSchema, searchOwnedNotes } from "../../note-search-tool.ts";
+
+const queryCache = createQueryEmbeddingCache();
 
 const tool = defineTool({
   description:
@@ -22,6 +25,7 @@ const tool = defineTool({
       const search = createNoteSearchStore(connection.db);
       return await searchOwnedNotes(ctx.session.id, input, {
         ownerOfSession: (sessionId) => turns.ownerOfSession(sessionId),
+        queryCache,
         embed: createSearchQueryEncoder(
           createNoteEmbedder({ apiKey: process.env.OPENROUTER_API_KEY ?? "" }),
           ctx.abortSignal,

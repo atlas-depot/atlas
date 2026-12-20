@@ -52,6 +52,78 @@ describe("authenticated note search", () => {
     expect(admit).toHaveBeenCalledExactlyOnceWith("verified-owner");
   });
 
+  it("reuses only the vector, checks the budget and reads current results on every hit", async () => {
+    const { app, candidates, embed, admit } = fixture();
+    const search = (limit: number) =>
+      app.request("/api/note-search", request({ query: "review", limit }));
+    expect((await search(1)).status).toBe(200);
+    candidates.mockResolvedValueOnce({
+      passages: [],
+      coverage: { ready: 0, pending: 0, failed: 0 },
+    });
+    expect(await (await search(3)).json()).toMatchObject({ coverage: { pending: 0 } });
+    admit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 3 });
+    expect((await search(3)).status).toBe(429);
+    expect(admit).toHaveBeenCalledTimes(3);
+    expect(candidates).toHaveBeenCalledTimes(2);
+    expect(candidates).toHaveBeenLastCalledWith("verified-owner", { query: "review", vector }, 3);
+    expect(embed).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces overlapping requests only for the same owner and exact query", async () => {
+    const { candidates, embed, admit } = fixture();
+    const app = createApp(async (req) => ({ userId: req.headers.get("x-test-owner")! }), {
+      search: { candidates },
+      embedSearch: embed,
+      admitSearch: admit,
+    });
+    const search = (owner: string, query: string) =>
+      app.request("/api/note-search", {
+        ...request({ query }),
+        headers: { "content-type": "application/json", "x-test-owner": owner },
+      });
+    let release!: (value: number[]) => void;
+    embed.mockReturnValueOnce(new Promise<number[]>((resolve) => (release = resolve)));
+    const a = search("a", "Atlas");
+    const b = search("a", " Atlas ");
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+    expect(embed).toHaveBeenCalledTimes(1);
+    release(vector);
+    await Promise.all([a, b]);
+    await search("b", "Atlas");
+    await search("a", "atlas");
+    expect(embed).toHaveBeenCalledTimes(3);
+    expect(candidates).toHaveBeenCalledTimes(4);
+  });
+
+  it("bounds the cache and evicts the oldest query first", async () => {
+    const { app, embed } = fixture();
+    const search = (id: number) => app.request("/api/note-search", request({ query: String(id) }));
+    for (let i = 0; i < 129; i++) await search(i);
+    await search(128);
+    expect(embed).toHaveBeenCalledTimes(129);
+    await search(0);
+    expect(embed).toHaveBeenCalledTimes(130);
+  });
+
+  it("expires vectors and never retains a failed embedding", async () => {
+    vi.useFakeTimers();
+    try {
+      const { app, embed } = fixture();
+      const search = () => app.request("/api/note-search", request({ query: "search" }));
+      embed.mockRejectedValueOnce(new Error("offline"));
+      expect(await (await search()).json()).toMatchObject({ semantic: "unavailable" });
+      expect(await (await search()).json()).toMatchObject({ semantic: "included" });
+      await search();
+      expect(embed).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(300_000);
+      await search();
+      expect(embed).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("denies anonymous calls before embedding or storage", async () => {
     const { app, embed, candidates, admit } = fixture(false);
     expect((await app.request("/api/note-search", request({ query: "private" }))).status).toBe(401);
