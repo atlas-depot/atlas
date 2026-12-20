@@ -35,6 +35,8 @@ import {
 const INSTANT_SEARCH_DELAY_MS = 150;
 const FULL_SEARCH_DELAY_MS = 700;
 
+type SearchAttempt = { query: string; instantStarted: boolean; fullInFlight: boolean };
+
 function searchFailureMessage(error: unknown): string {
   if (error instanceof NotesRequestError) {
     if (error.status === 429) {
@@ -76,7 +78,6 @@ export function NoteSearchWorkspace({
   loadNoteSummary?: (noteId: string) => Promise<NoteSummary | null>;
 }) {
   const [query, setQuery] = useState("");
-  const [submittedQuery, setSubmittedQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [outcome, setOutcome] = useState<SearchOutcome | null>(null);
   /** An instant outcome holds word matches only; its empty state is not an answer yet. */
@@ -86,17 +87,12 @@ export function NoteSearchWorkspace({
   const [failure, setFailure] = useState<{
     message: string;
     query: string;
-    /** Started by typing, so word matches already shown for the query stay visible. */
-    background: boolean;
   } | null>(null);
   const [resultTitles, setResultTitles] = useState<Record<string, string>>({});
-  const requestIdRef = useRef(0);
-  const inFlightIdRef = useRef(0);
+  const activeSearch = useRef<SearchAttempt | null>(null);
   const enabledRef = useRef(enabled);
   const instantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** The trimmed query the last typed or submitted search is for; null once cancelled. */
-  const targetQueryRef = useRef<string | null>("");
   /** The query whose full result is on screen, so returning to it needs no new request. */
   const fullOutcomeQueryRef = useRef<string | null>(null);
 
@@ -112,9 +108,7 @@ export function NoteSearchWorkspace({
     if (!enabled) {
       // A search scheduled while typing must not start once requests are allowed again.
       cancelScheduledSearches();
-      targetQueryRef.current = null;
-      requestIdRef.current += 1;
-      inFlightIdRef.current = 0;
+      activeSearch.current = null;
       void Promise.resolve().then(() => {
         setSearching(false);
         setPendingFullQuery(null);
@@ -125,8 +119,7 @@ export function NoteSearchWorkspace({
   useEffect(() => {
     return () => {
       cancelScheduledSearches();
-      requestIdRef.current += 1;
-      inFlightIdRef.current = 0;
+      activeSearch.current = null;
     };
   }, []);
 
@@ -143,36 +136,25 @@ export function NoteSearchWorkspace({
     for (const noteId of missingOriginIds) void loadNoteSummary(noteId);
   }, [loadNoteSummary, notes, outcome]);
 
-  /**
-   * The latest request wins. A failed word-only search keeps the visible results, since the
-   * full search follows. A failed full search reports a retryable error; when typing started
-   * it, word matches already shown for the query stay visible below the error. A failure for
-   * a query the user has since edited is dropped.
-   */
-  async function runSearch(
-    rawQuery: string,
-    mode: "instant" | "full" = "full",
-    background = false,
-  ) {
-    const trimmed = rawQuery.trim();
-    if (!enabledRef.current || trimmed.length === 0) return;
-
+  // Both requests belong to one attempt. Editing the query invalidates both, even
+  // when the next request is still debouncing. Only a successful full result wins.
+  async function runSearch(attempt: SearchAttempt, mode: "instant" | "full") {
+    if (!enabledRef.current || activeSearch.current !== attempt) return;
+    if (mode === "instant") {
+      if (attempt.instantStarted) return;
+      attempt.instantStarted = true;
+    } else {
+      if (attempt.fullInFlight) return;
+      attempt.fullInFlight = true;
+    }
+    const trimmed = attempt.query;
     const titles = Object.fromEntries(
       notes.map((note) => [note.id, note.title.trim() || "Untitled note"]),
     );
-    const requestId = ++requestIdRef.current;
-    inFlightIdRef.current = requestId;
-    setSubmittedQuery(trimmed);
-    setSearching(!background);
-    if (!background) {
-      targetQueryRef.current = trimmed;
-      setFailure(null);
-      setPendingFullQuery(null);
-    }
 
     try {
       const response = await client.search(trimmed, undefined, mode);
-      if (requestId !== requestIdRef.current || !enabledRef.current) {
+      if (activeSearch.current !== attempt || !enabledRef.current) {
         return;
       }
       const result = describeSearchOutcome(trimmed, response);
@@ -180,8 +162,11 @@ export function NoteSearchWorkspace({
       setOutcomeMode(mode);
       fullOutcomeQueryRef.current = mode === "full" ? trimmed : null;
       setResultTitles(titles);
-      setFailure(null);
-      if (mode === "full") setPendingFullQuery(null);
+      if (mode === "full") {
+        activeSearch.current = null;
+        setSearching(false);
+        setPendingFullQuery(null);
+      }
 
       const knownNoteIds = new Set(notes.map((note) => note.id));
       const missingNoteIds = [
@@ -191,10 +176,12 @@ export function NoteSearchWorkspace({
         void Promise.allSettled(missingNoteIds.map((noteId) => loadNoteSummary(noteId)));
       }
     } catch (error) {
-      if (requestId !== requestIdRef.current) {
+      if (activeSearch.current !== attempt) {
         return;
       }
       if (classifyFailure(error) === "unauthenticated") {
+        activeSearch.current = null;
+        fullOutcomeQueryRef.current = null;
         setOutcome(null);
         setFailure(null);
         setPendingFullQuery(null);
@@ -202,36 +189,46 @@ export function NoteSearchWorkspace({
         onUnauthenticated();
         return;
       }
-      if (mode === "instant" || trimmed !== targetQueryRef.current) return;
+      if (mode === "instant") return;
+      attempt.fullInFlight = false;
+      setSearching(false);
       setPendingFullQuery(null);
-      setFailure({ message: searchFailureMessage(error), query: trimmed, background });
-    } finally {
-      if (inFlightIdRef.current === requestId) {
-        inFlightIdRef.current = 0;
-        setSearching(false);
-      }
+      setFailure({ message: searchFailureMessage(error), query: trimmed });
     }
+  }
+
+  function submitSearch() {
+    const trimmed = query.trim();
+    if (!enabledRef.current || !trimmed) return;
+    cancelScheduledSearches();
+    const attempt = activeSearch.current ?? {
+      query: trimmed,
+      instantStarted: false,
+      fullInFlight: false,
+    };
+    activeSearch.current = attempt;
+    setFailure(null);
+    setSearching(true);
+    if (fullOutcomeQueryRef.current !== trimmed) void runSearch(attempt, "instant");
+    void runSearch(attempt, "full");
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    cancelScheduledSearches();
-    void runSearch(query);
+    submitSearch();
   }
 
   function handleQueryChange(value: string) {
     setQuery(value);
     const trimmed = value.trim();
     // Surrounding whitespace does not change the search already scheduled or shown.
-    if (trimmed === targetQueryRef.current) return;
+    if (trimmed === activeSearch.current?.query) return;
     cancelScheduledSearches();
-    targetQueryRef.current = trimmed;
+    setSearching(false);
     // A failure belongs to the query that produced it, not to the edited one.
     setFailure(null);
     if (!trimmed || trimmed === fullOutcomeQueryRef.current) {
-      requestIdRef.current += 1;
-      inFlightIdRef.current = 0;
-      setSearching(false);
+      activeSearch.current = null;
       setPendingFullQuery(null);
       // Returning to the query whose full result is still shown keeps that result.
       if (!trimmed) {
@@ -240,12 +237,14 @@ export function NoteSearchWorkspace({
       }
       return;
     }
+    const attempt = { query: trimmed, instantStarted: false, fullInFlight: false };
+    activeSearch.current = attempt;
     setPendingFullQuery(trimmed);
     instantTimerRef.current = setTimeout(() => {
-      void runSearch(trimmed, "instant", true);
+      void runSearch(attempt, "instant");
     }, INSTANT_SEARCH_DELAY_MS);
     fullTimerRef.current = setTimeout(() => {
-      void runSearch(trimmed, "full", true);
+      void runSearch(attempt, "full");
     }, FULL_SEARCH_DELAY_MS);
   }
 
@@ -258,10 +257,10 @@ export function NoteSearchWorkspace({
   }
 
   const trimmedQuery = query.trim();
-  const retryQuery = trimmedQuery.length > 0 ? trimmedQuery : submittedQuery;
   const isSearching = searching && enabled;
   const keepsWordMatches =
-    failure?.background === true &&
+    failure !== null &&
+    outcomeMode === "instant" &&
     outcome?.query === failure.query &&
     outcome.candidates.length > 0;
   const showOutcome = outcome !== null && (failure === null || keepsWordMatches);
@@ -312,16 +311,9 @@ export function NoteSearchWorkspace({
           <p role="alert" className="note-search-error">
             {failure.message}
           </p>
-          {retryQuery ? (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!enabled}
-              onClick={() => void runSearch(retryQuery)}
-            >
-              Retry search
-            </Button>
-          ) : null}
+          <Button type="button" variant="outline" disabled={!enabled} onClick={submitSearch}>
+            Retry search
+          </Button>
         </div>
       ) : null}
 
@@ -333,12 +325,7 @@ export function NoteSearchWorkspace({
                 {outcome.coverageNotice}
               </p>
               {outcome.canRetry ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!enabled}
-                  onClick={() => void runSearch(retryQuery || outcome.query)}
-                >
+                <Button type="button" variant="outline" disabled={!enabled} onClick={submitSearch}>
                   Retry search
                 </Button>
               ) : null}
@@ -351,12 +338,7 @@ export function NoteSearchWorkspace({
                 {outcome.emptyMessage}
               </p>
               {outcome.canRetry ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!enabled}
-                  onClick={() => void runSearch(retryQuery || outcome.query)}
-                >
+                <Button type="button" variant="outline" disabled={!enabled} onClick={submitSearch}>
                   Retry search
                 </Button>
               ) : null}
