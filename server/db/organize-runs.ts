@@ -419,12 +419,19 @@ export function createOrganizeRunStore(db: Database) {
       });
     },
 
-    // The rotating batch skips locked rows, which can still need another wake.
+    // The rotating batch skips locked rows, which can still need another wake. A run whose
+    // cleanup already failed has no backoff state, so it waits for the hourly repair instead
+    // of holding a recovery window open.
     async hasActiveRuns() {
       const [row] = await db
         .select({ id: organizeRuns.id })
         .from(organizeRuns)
-        .where(eq(organizeRuns.active, true))
+        .where(
+          and(
+            eq(organizeRuns.active, true),
+            sql`${organizeRuns.state} @> '{"status":"failed","reason":"cleanup_failed"}'::jsonb IS NOT TRUE`,
+          ),
+        )
         .limit(1);
       return Boolean(row);
     },

@@ -11,6 +11,7 @@ import {
   type IndexStatus,
 } from "../../shared/index-jobs.ts";
 import { noteIdSchema } from "../../shared/notes.ts";
+import { RECOVERY_WINDOW_MS } from "../../shared/recovery.ts";
 import type { openDatabase } from "./connection.ts";
 import { storedNote, type StoredNote } from "./notes.ts";
 import { noteIndexes, noteIndexIntents, notePassages, notes } from "./schema.ts";
@@ -177,7 +178,8 @@ export function createNoteIndexJobs(db: Database) {
         return Boolean(row);
       });
     },
-    // Include future retries, but not a terminal failure waiting for the next edit.
+    // Include retries due within one recovery window, but neither a terminal failure waiting
+    // for the next edit nor a slow retry that the hourly repair picks up.
     async hasWork() {
       const [intent] = await db
         .select({ id: noteIndexIntents.noteId })
@@ -185,7 +187,13 @@ export function createNoteIndexJobs(db: Database) {
         .where(
           and(
             eq(noteIndexIntents.fingerprint, EMBEDDING_FINGERPRINT),
-            or(isNotNull(noteIndexIntents.claimToken), isNotNull(noteIndexIntents.retryAt)),
+            or(
+              isNotNull(noteIndexIntents.claimToken),
+              lte(
+                noteIndexIntents.retryAt,
+                sql`clock_timestamp() + make_interval(secs => ${RECOVERY_WINDOW_MS / 1000})`,
+              ),
+            ),
           ),
         )
         .limit(1);
