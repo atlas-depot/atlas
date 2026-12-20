@@ -26,3 +26,23 @@ void test("idle maintenance succeeds without scheduling a recovery", async () =>
     async () => assert.fail("Unexpected recovery"),
   );
 });
+
+void test("a cold start failure does not replay a successful peer or retry the failed sweep", async () => {
+  const checks: string[] = [];
+  const dispatched: string[] = [];
+  await assert.rejects(
+    runRepairs(
+      async (kind) => {
+        checks.push(kind);
+        if (kind === "organize") throw new Error("connection timeout");
+        return kind === "index";
+      },
+      async (kind) => {
+        dispatched.push(kind);
+      },
+    ),
+    { message: "Maintenance failed (organize sweep)." },
+  );
+  assert.deepEqual(checks.sort(), ["chat", "index", "organize"]);
+  assert.deepEqual(dispatched, ["index"]);
+});
