@@ -129,7 +129,7 @@ export function createNoteSearchStore(db: Database) {
         only === undefined ? undefined : eq(notes.id, only),
       );
       const { terms, tsquery } = lexicalTerms(query);
-      return db.transaction(async (tx) => {
+      const read = async (tx: Pick<Database, "select">) => {
         const rows = !queryVector
           ? []
           : await tx
@@ -213,27 +213,82 @@ export function createNoteSearchStore(db: Database) {
             continue;
           passages.push({ text: row.text, source: source.data, score: 1 - measuredDistance });
         }
+
+        // One statement gives matches and counts the same snapshot. The aggregate
+        // always returns one row, so even an empty ranking carries coverage.
+        const coverage = tx
+          .select({
+            ready: sql<number>`count(*) filter (where ${noteIndexes.noteId} is not null)`.as(
+              "ready",
+            ),
+            failed:
+              sql<number>`count(*) filter (where ${noteIndexes.noteId} is null and ${noteIndexIntents.failureCode} is not null)`.as(
+                "failed",
+              ),
+            pending:
+              sql<number>`count(*) filter (where ${noteIndexes.noteId} is null and ${noteIndexIntents.failureCode} is null)`.as(
+                "pending",
+              ),
+          })
+          .from(notes)
+          .leftJoin(
+            noteIndexes,
+            and(
+              eq(noteIndexes.noteId, notes.id),
+              eq(noteIndexes.revision, notes.revision),
+              eq(noteIndexes.fingerprint, EMBEDDING_FINGERPRINT),
+            ),
+          )
+          .leftJoin(
+            noteIndexIntents,
+            and(
+              eq(noteIndexIntents.noteId, notes.id),
+              eq(noteIndexIntents.revision, notes.revision),
+              eq(noteIndexIntents.fingerprint, EMBEDDING_FINGERPRINT),
+            ),
+          )
+          .where(scope)
+          .as("coverage");
+        const search = sql`to_tsquery('simple', ${tsquery})`;
+        const rank = sql`ts_rank_cd(${searchVector}, ${search})`.as("rank");
+        const matches = tx
+          .select({
+            id: notes.id,
+            revision: notes.revision,
+            content: notes.content,
+            updatedAt: notes.updatedAt,
+            rank,
+          })
+          .from(notes)
+          .where(and(scope, tsquery ? sql`${searchVector} @@ ${search}` : sql`false`))
+          .orderBy(desc(rank), desc(notes.updatedAt), notes.id)
+          .limit(size * 3)
+          .as("matches");
+        const results = await tx
+          .select({
+            ready: coverage.ready,
+            failed: coverage.failed,
+            pending: coverage.pending,
+            note: { id: matches.id, revision: matches.revision, content: matches.content },
+          })
+          .from(coverage)
+          .leftJoin(matches, sql`true`)
+          .orderBy(desc(matches.rank), desc(matches.updatedAt), matches.id);
+        const [counts] = results;
         const lexical: NotePassage[] = [];
-        if (tsquery) {
-          const matched = await tx
-            .select({ id: notes.id, revision: notes.revision, content: notes.content })
-            .from(notes)
-            .where(and(scope, sql`${searchVector} @@ to_tsquery('simple', ${tsquery})`))
-            .orderBy(
-              desc(sql`ts_rank_cd(${searchVector}, to_tsquery('simple', ${tsquery}))`),
-              desc(notes.updatedAt),
-              notes.id,
-            )
-            .limit(size * 3);
-          for (const note of matched) {
-            const projection = projectNotePassages({
-              noteId: note.id,
-              version: JSON.stringify(`${note.id}:${note.revision}`),
-              content: note.content,
-            });
-            if (projection.status !== "complete" || !projection.passages.length) continue;
-            lexical.push(...lexicalExcerpts(projection.passages, terms));
-          }
+        for (const { note } of results) {
+          if (!note) continue;
+          const cached = sources.get(note.id);
+          const projection =
+            cached?.revision === note.revision
+              ? cached.projection
+              : projectNotePassages({
+                  noteId: note.id,
+                  version: JSON.stringify(`${note.id}:${note.revision}`),
+                  content: note.content,
+                });
+          if (projection.status !== "complete" || !projection.passages.length) continue;
+          lexical.push(...lexicalExcerpts(projection.passages, terms));
         }
 
         const fused = new Map<string, SearchCandidate & { fusion: number }>();
@@ -260,30 +315,6 @@ export function createNoteSearchStore(db: Database) {
           .slice(0, size)
           .map(({ fusion: _fusion, ...candidate }) => candidate);
 
-        const [counts] = await tx
-          .select({
-            ready: sql<number>`count(*) filter (where ${noteIndexes.noteId} is not null)`,
-            failed: sql<number>`count(*) filter (where ${noteIndexes.noteId} is null and ${noteIndexIntents.failureCode} is not null)`,
-            pending: sql<number>`count(*) filter (where ${noteIndexes.noteId} is null and ${noteIndexIntents.failureCode} is null)`,
-          })
-          .from(notes)
-          .leftJoin(
-            noteIndexes,
-            and(
-              eq(noteIndexes.noteId, notes.id),
-              eq(noteIndexes.revision, notes.revision),
-              eq(noteIndexes.fingerprint, EMBEDDING_FINGERPRINT),
-            ),
-          )
-          .leftJoin(
-            noteIndexIntents,
-            and(
-              eq(noteIndexIntents.noteId, notes.id),
-              eq(noteIndexIntents.revision, notes.revision),
-              eq(noteIndexIntents.fingerprint, EMBEDDING_FINGERPRINT),
-            ),
-          )
-          .where(scope);
         return {
           passages: ranked,
           coverage: {
@@ -292,7 +323,9 @@ export function createNoteSearchStore(db: Database) {
             failed: Number(counts.failed),
           },
         };
-      });
+      };
+      // Only semantic source validation needs locks across statements.
+      return queryVector ? db.transaction(read) : read(db);
     },
   };
 }
