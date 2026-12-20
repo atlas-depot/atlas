@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { selectSearchResults } from "./note-search-display.ts";
+import { createTitleSearch, selectSearchResults } from "./note-search-display.ts";
 
 it.each([
   ["Fidan dikimine ne kadar ödenek ayrıldı?", "Fidan dikimine baharda başlanacak.", false],
@@ -64,4 +64,26 @@ it("shows a weekday location paraphrase below a higher-scoring passage with no l
     match: "semantic" as const,
   };
   expect(selectSearchResults("Where is the Friday critique?", [lunch, review])).toEqual([review]);
+});
+
+it("prioritizes exact titles, then prefixes, folding accents and Turkish i", () => {
+  const titles = [
+    "Bir İzmir turu",
+    "İZMİR 1",
+    "İzmir",
+    "İzmir 2",
+    "İzmir 3",
+    "İzmir 4",
+    "Yaz Planı",
+  ];
+  const search = createTitleSearch(titles.map((title) => ({ id: title, title })));
+  expect(search(" izmir ").map(({ title }) => title)).toEqual([
+    "İzmir",
+    "İZMİR 1",
+    "İzmir 2",
+    "İzmir 3",
+    "İzmir 4",
+  ]);
+  expect(search("planı yaz")[0]?.title).toBe("Yaz Planı");
+  expect(search("  ")).toEqual([]);
 });
