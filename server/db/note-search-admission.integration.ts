@@ -3,7 +3,11 @@ import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vite-plus/test";
 import { createApp } from "../app.ts";
 import { setupIndexTestDatabase } from "./index-test-database.ts";
-import { createSearchAdmission, instantSearchBudget } from "./note-search-admission.ts";
+import {
+  createSearchAdmission,
+  fullSearchBudget,
+  instantSearchBudget,
+} from "./note-search-admission.ts";
 import { noteSearchAdmissions } from "./schema.ts";
 
 const database = setupIndexTestDatabase();
@@ -59,6 +63,30 @@ it("expires individual admissions rather than resetting a minute bucket", async 
   if (rejected.allowed) throw new Error("Expected rolling window rejection");
   expect(rejected.retryAfterSeconds).toBeGreaterThan(0);
   expect(rejected.retryAfterSeconds).toBeLessThanOrEqual(30);
+});
+
+it("does not spend an expired slot after waiting for concurrent owner cleanup", async () => {
+  const owner = randomUUID();
+  await database.db.insert(noteSearchAdmissions).values({ ownerId: owner });
+  const admit = createSearchAdmission(database.db, { ...fullSearchBudget, windowMs: 50 });
+  let request!: ReturnType<typeof admit>;
+  await database.other.transaction(async (tx) => {
+    await tx.delete(noteSearchAdmissions).where(eq(noteSearchAdmissions.ownerId, owner));
+    request = admit(owner);
+    // Release the delete only after the insert has waited longer than its entire window.
+    await vi.waitFor(
+      async () => {
+        const locks = await database.db.execute(sql`
+          SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+          WHERE datname = current_database() AND NOT granted
+            AND waitstart < clock_timestamp() - interval '50 milliseconds'
+        `);
+        expect(locks.rows.length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
+  });
+  expect(await request).toEqual({ allowed: false, retryAfterSeconds: 1 });
 });
 
 it("keeps failed embedding calls consumed when the HTTP request is retried on another process", async () => {
@@ -122,7 +150,7 @@ it("rolls back admission when persistence fails instead of reporting an accepted
     BEGIN RAISE EXCEPTION 'synthetic admission failure'; END; $$
   `);
   await database.db.execute(sql`
-    CREATE TRIGGER fail_search_admission BEFORE UPDATE ON ${noteSearchAdmissions}
+    CREATE TRIGGER fail_search_admission BEFORE INSERT OR UPDATE ON ${noteSearchAdmissions}
     FOR EACH ROW EXECUTE FUNCTION fail_search_admission()
   `);
   try {
