@@ -46,4 +46,4 @@ See [note schema and migrations](docs/development.md#note-schema-and-migrations)
 
 Older UI prototypes are historical references in Git history, not the selected design. Agents start with [AGENTS.md](AGENTS.md).
 
-License: all rights reserved; this is a university project and not yet open for reuse.
+License: [MIT](LICENSE).
