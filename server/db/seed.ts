@@ -1,5 +1,6 @@
 import type { openDatabase } from "./connection.ts";
 import { notes } from "./schema.ts";
+import { saveNoteVersion } from "./note-versions.ts";
 import { requestNoteIndex } from "./note-index-intents.ts";
 
 /** Synthetic owners intentionally do not identify real WorkOS accounts. */
@@ -30,8 +31,11 @@ export async function seedNotes(db: ReturnType<typeof openDatabase>["db"]) {
       .insert(notes)
       .values(sampleNotes)
       .onConflictDoNothing({ target: notes.id })
-      .returning({ id: notes.id, revision: notes.revision });
-    for (const note of inserted) await requestNoteIndex(tx, note);
+      .returning();
+    for (const note of inserted) {
+      await saveNoteVersion(tx, note, "initial");
+      await requestNoteIndex(tx, note);
+    }
     return inserted.length;
   });
 }

@@ -1,3 +1,4 @@
+import { historyListSchema } from "../../shared/history.ts";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
@@ -14,7 +15,14 @@ import { applyMigrations } from "./migrations.ts";
 import { withoutRepeatedTitle } from "./note-enhancements.ts";
 import { createNoteStore, noteTag } from "./notes.ts";
 import { createOrganizeRunStore } from "./organize-runs.ts";
-import { noteDrafts, noteEnhancements, notes, organizeRuns } from "./schema.ts";
+import {
+  noteDrafts,
+  noteEnhancements,
+  notes,
+  organizeRuns,
+  noteHistory,
+  noteIndexIntents,
+} from "./schema.ts";
 
 // Hono, ownership-scoped storage, migrations and PostgreSQL transactions are real.
 // Authentication and eve are synthetic; no WorkOS or model/provider claim is made.
@@ -330,4 +338,108 @@ it("drops only a leading heading that repeats the note's or the proposed title",
   expect(withoutRepeatedTitle("# Search rollout\n\nBody", titles)).toBe("Body");
   expect(withoutRepeatedTitle("# Other\n\nBody", titles)).toBe("# Other\n\nBody");
   expect(withoutRepeatedTitle("# Weekly sync", titles)).toBe("# Weekly sync");
+});
+
+it("checkpoints edit bursts, AI edits and restores independently, scoped to the note owner", async () => {
+  const f = await fixture();
+  const path = `/notes/${f.noteId}`,
+    history = path + "/history/plain";
+  const list = async () =>
+    historyListSchema.parse(await (await f.request(history)).json()).versions;
+  const [initial] = await list();
+  expect(initial).toMatchObject({ kind: "initial", title: "Weekly sync" });
+  expect(initial).not.toHaveProperty("content");
+  const route = history + "/" + initial!.id;
+  expect(await (await f.request(route)).json()).toMatchObject({
+    content: "Ship search, then titles.",
+  });
+  const change = async (title: string, ai = false) => {
+    const result = await f.request(path, {
+      method: "PUT",
+      headers: {
+        "If-Match": noteTag(f.noteId, await f.revision()),
+        ...(ai ? { "X-Atlas-Edit": "ai" } : {}),
+      },
+      body: JSON.stringify({ title, content: "Edited" }),
+    });
+    expect(result.status).toBe(200);
+  };
+  await change("a");
+  const first = (await list())[0]!;
+  await change("ab");
+  expect((await f.request(history + "/" + first.id)).status).toBe(404);
+  await connection.db
+    .update(noteHistory)
+    .set({ createdAt: "2025-01-01T00:00:00.000Z" })
+    .where(eq(noteHistory.kind, "edit"));
+  await change("abc");
+  await change("AI", true);
+  await change("abcd");
+  expect((await list()).map((v) => [v.kind, v.title])).toEqual([
+    ["edit", "abcd"],
+    ["ai", "AI"],
+    ["edit", "abc"],
+    ["edit", "ab"],
+    ["initial", "Weekly sync"],
+  ]);
+  const other = randomUUID();
+  const restore = route + "/restore";
+  const post = { method: "POST", headers: { "If-Match": noteTag(f.noteId, 6) } };
+  expect((await f.request(history, {}, other)).status).toBe(404);
+  expect((await f.request(route, {}, other)).status).toBe(404);
+  expect((await f.request(restore, post, other)).status).toBe(404);
+  expect((await f.request(restore, { method: "POST" })).status).toBe(428);
+  const responses = await Promise.all([f.request(restore, post), f.request(restore, post)]);
+  expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 412]);
+  const success = responses.find((r) => r.status === 200)!;
+  expect(success.headers.get("ETag")).toBe(noteTag(f.noteId, 7));
+  expect(await success.json()).toMatchObject({
+    title: "Weekly sync",
+    content: "Ship search, then titles.",
+  });
+  expect((await list()).slice(0, 2).map((v) => v.kind)).toEqual(["restore", "edit"]);
+  expect((await connection.db.select().from(noteIndexIntents))[0]?.revision).toBe(7);
+  for (let i = 0; i < 51; i++) await change("v" + i, true);
+  const kept = await list();
+  expect(kept).toHaveLength(50);
+  expect(kept.at(-1)?.title).toBe("v1");
+  expect((await f.request(route)).status).toBe(404);
+  await f.notesStore.delete(f.owner, f.noteId, await f.revision());
+  expect(await connection.db.select().from(noteHistory)).toHaveLength(0);
+});
+
+it("restores Enhanced with its original source revision, protects hand edits and leaves My notes alone", async () => {
+  const f = await fixture();
+  const path = `/notes/${f.noteId}`,
+    history = path + "/history/enhanced";
+  const list = async () =>
+    historyListSchema.parse(await (await f.request(history)).json()).versions;
+  expect(await list()).toEqual([]);
+  const initial = await f.enhance();
+  const [version] = await list();
+  const restore = history + "/" + version!.id + "/restore";
+  const changed = await f.request(path + "/enhanced", {
+    method: "PUT",
+    headers: { "If-Match": initial.etag },
+    body: JSON.stringify({ content: "My edit" }),
+  });
+  expect(changed.status).toBe(200);
+  await f.notesStore.update(f.owner, f.noteId, 1, { title: "Changed", content: "Current source" });
+  const second = await f.enhance();
+  const post = { method: "POST", headers: { "If-Match": second.etag } };
+  expect((await f.request(restore, post, randomUUID())).status).toBe(404);
+  const restored = await f.request(restore, post);
+  expect(restored.status).toBe(200);
+  const result = noteEnhancementSchema.parse(await restored.json());
+  expect(restored.headers.get("ETag")).toBe(result.etag);
+  expect(result).toMatchObject({
+    content: initial.content,
+    stale: true,
+    basedOnRevision: 1,
+    version: 3,
+  });
+  expect(result.editedAt).not.toBeNull();
+  expect((await f.request(restore, post)).status).toBe(412);
+  expect((await list()).map((v) => v.kind)).toEqual(["restore", "ai", "edit", "ai"]);
+  expect(await f.revision()).toBe(2);
 });

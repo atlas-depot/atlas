@@ -39,6 +39,14 @@ Titles are at most 256 UTF-16 code units. Content is a legacy Markdown string or
 
 Responses never include the owner ID or the internal revision. `origin` appears only on notes saved from an AI draft. It holds the source note ID, source revision and research sources. Note writes cannot set or replace it.
 
+Version history is private to the note owner. Use `plain` for My notes and `enhanced` for Enhanced.
+
+- `GET /api/notes/:id/history/:layer` returns up to 50 version summaries, newest first.
+- `GET /api/notes/:id/history/:layer/:versionId` returns one preview with content.
+- `POST /api/notes/:id/history/:layer/:versionId/restore` requires the current layer's `If-Match` tag. It returns the newly saved layer and its new tag.
+
+Each successful save persists immediately. Within five seconds of the previous edit, another manual save updates the newest edit snapshot and replaces its ID. Initial, AI and restored snapshots start separate entries. Deleting the note removes its history. Restoring My notes requests indexing. Restoring Enhanced protects the restored text as a manual edit.
+
 ## Note search
 
 `POST /api/note-search` accepts `{ query, limit?, mode? }` for a verified user. After trimming,

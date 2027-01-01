@@ -287,7 +287,7 @@ describe("notes HTTP contract with a stubbed persistence boundary", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("ETag")).toBe(`"${id}:8"`);
     expect(await response.json()).toEqual({ ...note, ...edit });
-    expect(store.update).toHaveBeenCalledExactlyOnceWith(owner, id, 7, edit);
+    expect(store.update).toHaveBeenCalledExactlyOnceWith(owner, id, 7, edit, "edit");
   });
 
   it.each(["conflict", "not_found"] as const)(

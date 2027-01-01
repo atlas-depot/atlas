@@ -10,6 +10,7 @@ import {
 import { noteIdSchema } from "../../shared/notes.ts";
 import { generatedDraftSchema } from "../../shared/organize.ts";
 import type { openDatabase } from "./connection.ts";
+import { saveEnhancedVersion } from "./note-versions.ts";
 import { retireHandedOffRun } from "./note-drafts.ts";
 import { noteEnhancements, notes, organizeRuns } from "./schema.ts";
 
@@ -43,7 +44,7 @@ export function withoutRepeatedTitle(
   return rest.trim() ? rest : markdown;
 }
 
-function present(
+export function presentEnhancement(
   row: RowWithoutOriginal,
   noteRevision: number,
   includeOriginal = false,
@@ -112,7 +113,10 @@ export function createNoteEnhancementStore(db: Database) {
           .innerJoin(notes, eq(notes.id, noteEnhancements.noteId))
           .where(and(eq(noteEnhancements.runId, id), eq(notes.ownerId, owner)));
         if (published)
-          return { status: "ready", enhancement: present(published.row, published.noteRevision) };
+          return {
+            status: "ready",
+            enhancement: presentEnhancement(published.row, published.noteRevision),
+          };
         if (!run) return { status: "not_found" };
         // Request runs have no note to enhance; they stay standalone drafts.
         if (run.noteId === null || run.sourceRevision === null) return { status: "not_ready" };
@@ -151,8 +155,9 @@ export function createNoteEnhancementStore(db: Database) {
               lte(noteEnhancements.version, version - ENHANCEMENT_VERSION_LIMIT),
             ),
           );
+        await saveEnhancedVersion(tx, note.title, row!, "ai");
         await retireHandedOffRun(tx, owner, id, at);
-        return { status: "ready", enhancement: present(row!, note.revision) };
+        return { status: "ready", enhancement: presentEnhancement(row!, note.revision) };
       });
     },
 
@@ -180,7 +185,7 @@ export function createNoteEnhancementStore(db: Database) {
             .orderBy(desc(noteEnhancements.version))
             .limit(1);
           return noteEnhancementsSchema.parse({
-            current: latest ? present(latest, note.revision) : null,
+            current: latest ? presentEnhancement(latest, note.revision) : null,
             versions: versions.map((row) => ({
               version: row.version,
               editedAt: row.editedAt === null ? null : new Date(row.editedAt).toISOString(),
@@ -204,7 +209,7 @@ export function createNoteEnhancementStore(db: Database) {
         .select()
         .from(noteEnhancements)
         .where(and(eq(noteEnhancements.noteId, note.id), eq(noteEnhancements.version, version)));
-      return row ? present(row, note.revision, includeOriginal) : undefined;
+      return row ? presentEnhancement(row, note.revision, includeOriginal) : undefined;
     },
 
     /** Hand edits apply only to the current version and mark it edited. */
@@ -223,7 +228,7 @@ export function createNoteEnhancementStore(db: Database) {
         if (!row) return { status: "not_found" };
         if (enhancementTag(row) !== expected) return { status: "stale" };
         if (canonicalJson(row.content) === canonicalJson(content))
-          return { status: "saved", enhancement: present(row, note.revision) };
+          return { status: "saved", enhancement: presentEnhancement(row, note.revision) };
         const [updated] = await tx
           .update(noteEnhancements)
           .set({
@@ -239,8 +244,9 @@ export function createNoteEnhancementStore(db: Database) {
             ),
           )
           .returning();
+        if (updated) await saveEnhancedVersion(tx, note.title, updated, "edit");
         return updated
-          ? { status: "saved", enhancement: present(updated, note.revision) }
+          ? { status: "saved", enhancement: presentEnhancement(updated, note.revision) }
           : { status: "stale" };
       });
     },

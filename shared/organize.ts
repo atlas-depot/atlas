@@ -16,6 +16,7 @@ export const draftProposalSchema = z.strictObject({
 /** The final turn timestamp and the model selected for its successful eve call. */
 export const draftGenerationSchema = z.strictObject({
   generatedAt: z.iso.datetime(),
+  durationMs: z.number().int().nonnegative().safe().optional(),
   // The provider may resolve this to another model; eve does not retain its response model ID.
   runtimeModelId: noteTextSchema.min(1).max(512).optional(),
 });

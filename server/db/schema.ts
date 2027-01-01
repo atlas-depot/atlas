@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigserial,
   boolean,
   check,
   customType,
@@ -17,6 +18,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { OrganizeUsage } from "../organize-note.ts";
 import type { OrganizeRunState, RunTerminalState } from "./organize-runs.ts";
+import type { HistoryLayer, HistoryVersion } from "../../shared/history.ts";
 import type { OrganizerOriginal } from "../../shared/notes.ts";
 import type { DraftGeneration, NoteOrigin } from "../../shared/organize.ts";
 import type { NoteContent } from "../../shared/document.ts";
@@ -353,4 +355,34 @@ export const draftSaveRequests = pgTable(
     noteId: uuid("note_id").notNull(),
   },
   (table) => [primaryKey({ columns: [table.ownerId, table.draftId] })],
+);
+
+/** Snapshots are scoped through their parent note, including deletion and owner checks. */
+export const noteHistory = pgTable(
+  "note_history",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    noteId: uuid("note_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    layer: text("layer").$type<HistoryLayer>().notNull(),
+    sequence: bigserial("sequence", { mode: "bigint" }).notNull(),
+    kind: text("kind").$type<HistoryVersion["kind"]>().notNull(),
+    title: text("title").notNull(),
+    content: documentJson("content").notNull(),
+    basedOnRevision: integer("based_on_revision"),
+    sources: jsonb("sources").$type<NoteOrigin["sources"]>(),
+    generation: jsonb("generation").$type<DraftGeneration>(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (table) => [
+    index("note_history_order_idx").on(table.noteId, table.layer, table.sequence),
+    check(
+      "note_history_layer",
+      sql`(${table.layer} = 'plain' AND ${table.basedOnRevision} IS NULL) OR (${table.layer} = 'enhanced' AND ${table.basedOnRevision} IS NOT NULL AND ${table.sources} IS NOT NULL)`,
+    ),
+    check("note_history_kind", sql`${table.kind} IN ('initial','edit','ai','restore')`),
+  ],
 );

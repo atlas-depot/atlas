@@ -14,6 +14,8 @@ import {
 } from "../../shared/notes.ts";
 import type { openDatabase } from "./connection.ts";
 import { noteCreateRequests, notes } from "./schema.ts";
+import { saveNoteVersion } from "./note-versions.ts";
+import { createHistoryStore } from "./note-history.ts";
 import { requestNoteIndex } from "./note-index-intents.ts";
 import { conversationCitations, conversationNoteEdits } from "./conversation-schema.ts";
 import { invalidateSourceContext } from "./conversation-contexts.ts";
@@ -34,6 +36,12 @@ const ownerSchema = z.string().min(1);
 /** Strong ETag for one note revision. Routes and tests use this, never a copied template. */
 export function noteTag(id: string, revision: number): string {
   return JSON.stringify(`${id}:${revision}`);
+}
+
+/** The revision a tag names for this note, or null when the tag belongs to another note. */
+export function noteTagRevision(id: string, tag: string): number | null {
+  const match = /^"([^":]+):([1-9]\d*)"$/.exec(tag);
+  return match && match[1]!.toLowerCase() === id.toLowerCase() ? Number(match[2]) : null;
 }
 
 function noteSummary(row: SummaryRow): NoteSummary {
@@ -73,6 +81,7 @@ export function storedNote(row: NoteRow, includeOriginal = false): StoredNote {
  */
 export function createNoteStore(db: Database) {
   return {
+    history: createHistoryStore(db),
     /** Test support only; routes use createIdempotent. */
     async create(ownerId: string, data: CreateNote): Promise<StoredNote> {
       const owner = ownerSchema.parse(ownerId);
@@ -87,6 +96,7 @@ export function createNoteStore(db: Database) {
             updatedAt: data.createdAt,
           })
           .returning();
+        await saveNoteVersion(tx, row, "initial");
         await requestNoteIndex(tx, row);
         return storedNote(row);
       });
@@ -122,6 +132,7 @@ export function createNoteStore(db: Database) {
                 updatedAt: data.createdAt,
               })
               .returning();
+            await saveNoteVersion(tx, row, "initial");
             await requestNoteIndex(tx, row);
             return { status: "saved", value: storedNote(row) };
           }
@@ -182,6 +193,7 @@ export function createNoteStore(db: Database) {
       id: string,
       expectedRevision: number,
       data: UpdateNote,
+      kind: "edit" | "ai" = "edit",
     ): Promise<NoteWriteResult> {
       const owner = ownerSchema.parse(ownerId);
       const noteId = noteIdSchema.parse(id);
@@ -201,6 +213,7 @@ export function createNoteStore(db: Database) {
           })
           .where(and(scope, eq(notes.revision, expected)))
           .returning();
+        await saveNoteVersion(tx, row, kind);
         await requestNoteIndex(tx, row);
         return { status: "saved", value: storedNote(row) };
       });

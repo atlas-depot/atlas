@@ -1,3 +1,4 @@
+import { upgradeFixture } from "./index-test-database.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sql } from "drizzle-orm";
@@ -49,24 +50,7 @@ beforeAll(async () => {
   await connection.db.execute(
     sql`INSERT INTO note_create_requests (owner_id, key, payload_hash, note_id) VALUES ('legacy-owner', ${legacyKey}, ${oldHash}, ${legacyId})`,
   );
-  await connection.db.execute(
-    sql.raw(
-      await readFile(new URL("../../drizzle/0004_note-documents.sql", import.meta.url), "utf8"),
-    ),
-  );
-  await connection.db.execute(
-    sql.raw(
-      await readFile(new URL("../../drizzle/0005_ai-note-drafts.sql", import.meta.url), "utf8"),
-    ),
-  );
-  await connection.db.execute(
-    sql.raw(await readFile(new URL("../../drizzle/0006_note-index.sql", import.meta.url), "utf8")),
-  );
-  await connection.db.execute(
-    sql.raw(
-      await readFile(new URL("../../drizzle/0012_organizer-inputs.sql", import.meta.url), "utf8"),
-    ),
-  );
+  await upgradeFixture(connection.db, "0003_note-create-idempotency");
   store = createNoteStore(connection.db);
   reopened = openDatabase(url.href);
 });

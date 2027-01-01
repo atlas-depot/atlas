@@ -1,3 +1,5 @@
+import { createHistoryRoutes } from "./history-routes.ts";
+import type { createHistoryStore } from "./db/note-history.ts";
 import { wakeNoteIndex, type NoteSaved } from "./note-index-routes.ts";
 import { readJson, readBody } from "./request-body.ts";
 import { Hono } from "hono";
@@ -17,6 +19,7 @@ import { noteTag, type NoteWriteResult, type StoredNote } from "./db/notes.ts";
 import { reportStorageFailure } from "./http-errors.ts";
 
 export interface NoteService {
+  history?: ReturnType<typeof createHistoryStore>;
   list(ownerId: string): Promise<NoteSummary[]>;
   read(ownerId: string, id: string, includeOriginal?: boolean): Promise<StoredNote | undefined>;
   createIdempotent(
@@ -29,6 +32,7 @@ export interface NoteService {
     id: string,
     expectedRevision: number,
     input: UpdateNote,
+    kind?: "edit" | "ai",
   ): Promise<NoteWriteResult>;
   delete(
     ownerId: string,
@@ -58,6 +62,7 @@ export function createNoteRoutes(
   onRecoveryNeeded?: (kind: "chat") => void,
 ) {
   const routes = new Hono<AuthEnv>();
+  routes.route("/", createHistoryRoutes(store?.history, onSaved));
 
   routes.get("/", async (c) => {
     if (!store) return c.json(unavailable(), 503);
@@ -141,7 +146,13 @@ export function createNoteRoutes(
       const result = deleting
         ? await store.delete(owner, id.data, current.revision)
         : input?.success
-          ? await store.update(owner, id.data, current.revision, input.data)
+          ? await store.update(
+              owner,
+              id.data,
+              current.revision,
+              input.data,
+              c.req.header("X-Atlas-Edit") === "ai" ? "ai" : "edit",
+            )
           : undefined;
       if (!result) return c.json(invalid(), 400);
       if (result.status === "not_found") return c.json(notFound(), 404);

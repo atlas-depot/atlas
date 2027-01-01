@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll } from "vite-plus/test";
@@ -49,4 +51,17 @@ export function setupIndexTestDatabase(
       return url;
     },
   };
+}
+
+/** Upgrade a fixture seeded at a historical schema through every later migration. */
+export async function upgradeFixture(db: Connection["db"], after: string) {
+  const folder = new URL("../../drizzle/", import.meta.url);
+  const journal: { entries: { tag: string }[] } = JSON.parse(
+    await readFile(new URL("meta/_journal.json", folder), "utf8"),
+  );
+  const boundary = journal.entries.findIndex(({ tag }) => tag === after);
+  if (boundary < 0) throw new Error("Unknown fixture migration: " + after);
+  for (const { tag } of journal.entries.slice(boundary + 1)) {
+    await db.execute(sql.raw(await readFile(new URL(tag + ".sql", folder), "utf8")));
+  }
 }

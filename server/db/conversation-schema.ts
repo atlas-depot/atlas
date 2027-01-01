@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ChatNoteDraft } from "../../shared/chat-drafts.ts";
 import type { ClaimCitations } from "../../shared/conversations.ts";
 import type { NoteEditOperation } from "../../shared/note-edits.ts";
 import type { AnswerEvidenceSource } from "../../shared/evidence.ts";
@@ -155,7 +156,7 @@ export const conversationTurns = pgTable(
   ],
 );
 
-/** Accepted inputs and finalized outputs are immutable; checkpoints belong to the turn. */
+/** Message text is immutable. The optional draft attached to a reply lives with its conversation. */
 export const conversationMessages = pgTable(
   "conversation_messages",
   {
@@ -173,6 +174,8 @@ export const conversationMessages = pgTable(
     focusNoteId: uuid("focus_note_id"),
     /** Blocks selected in the focus note at send time: the scope a requested change may touch. */
     selectionBlockIds: jsonb("selection_block_ids").$type<string[]>(),
+    noteDraft: jsonb("note_draft").$type<ChatNoteDraft>(),
+    draftSaveHash: text("draft_save_hash"),
     claimCitations: jsonb("claim_citations").$type<ClaimCitations>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
@@ -189,6 +192,14 @@ export const conversationMessages = pgTable(
       columns: [table.conversationId, table.turnId],
       foreignColumns: [conversationTurns.conversationId, conversationTurns.id],
     }).onDelete("cascade"),
+    check(
+      "conversation_messages_draft_valid",
+      sql`(${table.noteDraft} IS NULL AND ${table.draftSaveHash} IS NULL) OR
+        (${table.role} = 'assistant' AND (
+          (${table.noteDraft}->>'status' IS NOT DISTINCT FROM 'draft' AND ${table.draftSaveHash} IS NULL) OR
+          (${table.noteDraft}->>'status' IS NOT DISTINCT FROM 'saved' AND ${table.draftSaveHash} IS NOT NULL)
+        ))`,
+    ),
     check("conversation_messages_sequence_positive", sql`${table.sequence} > 0`),
     check(
       "conversation_messages_role_valid",
