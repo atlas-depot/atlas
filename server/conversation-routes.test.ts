@@ -30,16 +30,22 @@ function fixture(authenticated = true) {
       .fn<ConversationService["messages"]>()
       .mockResolvedValue({ messages: [], nextCursor: null }),
     delete: vi.fn<ConversationService["delete"]>().mockResolvedValue({ status: "deleted" }),
+    updateNoteDraft: vi
+      .fn<ConversationService["updateNoteDraft"]>()
+      .mockResolvedValue({ status: "not_found" }),
     reviewNoteEdit: vi
       .fn<ConversationService["reviewNoteEdit"]>()
       .mockResolvedValue({ status: "not_found" }),
   };
   const recovery = vi.fn();
+  const onNoteSaved = vi.fn(async (_noteId: string) => {});
   return {
     recovery,
+    onNoteSaved,
     store,
     app: createApp(async () => (authenticated ? { userId: "verified-owner" } : null), {
       conversations: store,
+      onNoteSaved,
       onRecoveryNeeded: recovery,
     }),
   };
@@ -69,6 +75,12 @@ describe("conversation HTTP boundary", () => {
     );
     expect(review.status).toBe(401);
     expect(unauthenticated.store.reviewNoteEdit).not.toHaveBeenCalled();
+    const draft = await unauthenticated.app.request(
+      `/api/conversations/${id}/messages/${key}/note-draft`,
+      { ...create({ title: "A", content: "B", save: true, revision: 1 }), method: "PUT" },
+    );
+    expect(draft.status).toBe(401);
+    expect(unauthenticated.store.updateNoteDraft).not.toHaveBeenCalled();
     const { app, store } = fixture();
     expect((await app.request("/api/conversations", create())).status).toBe(201);
     expect(store.createIdempotent).toHaveBeenCalledExactlyOnceWith("verified-owner", key, {});
@@ -128,6 +140,37 @@ describe("conversation HTTP boundary", () => {
     store.delete.mockResolvedValue({ status: "deleted" });
     expect((await app.request(`/api/conversations/${id}`, { method: "DELETE" })).status).toBe(204);
     expect(recovery).toHaveBeenCalledExactlyOnceWith("chat");
+  });
+  it("validates draft edits and wakes the index once for the newly created note", async () => {
+    const { app, store, onNoteSaved } = fixture();
+    const put = (body: unknown) =>
+      app.request(`/api/conversations/${id}/messages/${key}/note-draft`, {
+        ...create(body),
+        method: "PUT",
+      });
+    const data = { title: "A", content: "B", save: true, revision: 1 };
+    for (const body of [
+      { ...data, owner: "foreign" },
+      { ...data, revision: 0 },
+      { ...data, save: "yes" },
+      { ...data, discard: true },
+    ])
+      expect((await put(body)).status).toBe(400);
+    expect(store.updateNoteDraft).not.toHaveBeenCalled();
+    expect((await put(data)).status).toBe(404);
+    expect(store.updateNoteDraft).toHaveBeenCalledExactlyOnceWith("verified-owner", id, key, data);
+    store.updateNoteDraft.mockResolvedValueOnce({ status: "conflict" });
+    expect((await put(data)).status).toBe(409);
+    store.updateNoteDraft.mockResolvedValueOnce({ status: "ok", value: null, created: false });
+    expect((await put({ ...data, save: false, discard: true })).status).toBe(204);
+    expect(onNoteSaved).not.toHaveBeenCalled();
+    const receipt = { status: "saved" as const, noteId: "07e04d16-dabe-4552-8321-bce66d50d7da" };
+    store.updateNoteDraft
+      .mockResolvedValueOnce({ status: "ok", value: receipt, created: true })
+      .mockResolvedValueOnce({ status: "ok", value: receipt });
+    expect(await (await put(data)).json()).toEqual(receipt);
+    expect(await (await put(data)).json()).toEqual(receipt);
+    expect(onNoteSaved).toHaveBeenCalledExactlyOnceWith(receipt.noteId);
   });
   it("records a review outcome only for a valid body and the verified owner's proposal", async () => {
     const { app, store } = fixture();

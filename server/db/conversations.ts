@@ -10,6 +10,16 @@ import {
   createConversationSchema,
   type ConversationPage,
 } from "../../shared/conversations.ts";
+import { canonicalJson } from "../../shared/document.ts";
+import {
+  chatNoteDraftUpdateSchema,
+  type ChatNoteDraft,
+  type ChatNoteDraftUpdate,
+} from "../../shared/chat-drafts.ts";
+import { notes } from "./schema.ts";
+import { draftSource } from "./chat-draft-source.ts";
+import { saveNoteVersion } from "./note-versions.ts";
+import { requestNoteIndex } from "./note-index-intents.ts";
 import { noteEditReviewSchema, type NoteEditReview } from "../../shared/note-edits.ts";
 import { automaticRetryOperation } from "../conversation-answer.ts";
 import type { openDatabase } from "./connection.ts";
@@ -207,6 +217,99 @@ export function createConversationStore(db: Database) {
         };
       });
     },
+    /** Lock the parent before editing or saving, as conversation deletion does. */
+    async updateNoteDraft(
+      owner: string,
+      id: string,
+      messageId: string,
+      update: ChatNoteDraftUpdate,
+    ) {
+      const input = chatNoteDraftUpdateSchema.parse(update);
+      const target = and(
+        eq(conversationMessages.conversationId, conversationIdSchema.parse(id)),
+        eq(conversationMessages.id, conversationIdSchema.parse(messageId)),
+        eq(conversationMessages.role, "assistant"),
+      );
+      return db.transaction(async (tx) => {
+        const [parent] = await tx
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(owned(owner, id))
+          .for("update");
+        if (!parent) return { status: "not_found" as const };
+        const [row] = await tx
+          .select({
+            draft: conversationMessages.noteDraft,
+            hash: conversationMessages.draftSaveHash,
+            turnId: conversationMessages.turnId,
+          })
+          .from(conversationMessages)
+          .where(target);
+        if (input.discard && row) {
+          if (!row.draft) return { status: "ok" as const, value: null, created: false };
+          if (row.draft.status !== "draft" || row.draft.revision !== input.revision)
+            return { status: "conflict" as const };
+          await tx.update(conversationMessages).set({ noteDraft: null }).where(target);
+          return { status: "ok" as const, value: null, created: false };
+        }
+        if (!row?.draft) return { status: "not_found" as const };
+
+        // A saved proposal retains only a receipt. Retrying a lost Save never recreates a deleted note.
+        const hash = input.save
+          ? createHash("sha256").update(canonicalJson(input)).digest("hex")
+          : null;
+        if (row.draft.status === "saved") {
+          if (!hash || row.hash !== hash) return { status: "conflict" as const };
+          const [note] = await tx
+            .select({ revision: notes.revision })
+            .from(notes)
+            .where(and(eq(notes.ownerId, owner), eq(notes.id, row.draft.noteId)));
+          return note?.revision === 1
+            ? { status: "ok" as const, value: row.draft }
+            : { status: "conflict" as const };
+        }
+
+        const { title, content, revision } = input;
+        if (row.draft.revision !== revision) {
+          // Same autosave retried after a lost response.
+          if (
+            !input.save &&
+            row.draft.revision === revision + 1 &&
+            title === row.draft.title &&
+            canonicalJson(content) === canonicalJson(row.draft.content)
+          )
+            return { status: "ok" as const, value: row.draft };
+          return { status: "conflict" as const };
+        }
+        let value: ChatNoteDraft;
+        if (input.save) {
+          const at = new Date().toISOString();
+          const [note] = await tx
+            .insert(notes)
+            .values({
+              ownerId: owner,
+              title,
+              content,
+              createdAt: at,
+              updatedAt: at,
+              generation: row.draft.generation,
+              origin: { ...(await draftSource(tx, row.turnId)), sources: [] },
+            })
+            .returning();
+          await saveNoteVersion(tx, note, "initial");
+          await requestNoteIndex(tx, note);
+          value = { status: "saved", noteId: note.id };
+        } else {
+          value = { ...row.draft, revision: revision + 1, title, content };
+        }
+        await tx
+          .update(conversationMessages)
+          .set({ noteDraft: value, draftSaveHash: hash })
+          .where(target);
+        return { status: "ok" as const, value, created: input.save };
+      });
+    },
+
     /**
      * Records how the owner's review of a proposal ended, for the chat record. It never writes
      * the note and is not evidence that anything was saved: accepted text reaches the note

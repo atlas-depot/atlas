@@ -10,6 +10,12 @@ export const openNoteInputSchema = z.strictObject({});
 /** UTF-8 budget for the blocks of one read, half of a turn's retrieval budget. */
 export const OPEN_NOTE_BYTES = 24_000;
 
+/** Said to the model in place of block IDs, so it does not pass a passage id off as one. */
+export const UNANCHORED_EDITING =
+  "This note has no block IDs, so replace, delete and insertAfter cannot be used on it. " +
+  "A passage id is a citation id, never a blockId. To change this note, propose the whole " +
+  "addition as one append (end of the note) or one insertAtStart, each at most once.";
+
 type Dependencies = {
   /** Owner and focus note of the running attempt bound to this runtime session. */
   focusOfSession: (
@@ -82,16 +88,37 @@ export async function readOpenNote(
       Number(right.source.kind === "block" && selected.has(right.source.blockId)) -
       Number(left.source.kind === "block" && selected.has(left.source.blockId)),
   );
-  const passages: { id: string; text: string; source: NotePassage["source"] }[] = [];
+  // Search and citations need the original plain text. Tell the editor model
+  // separately when those pipe-separated lines actually represent a table.
+  const tables = new Set(
+    typeof note.content === "string"
+      ? []
+      : note.content.blocks.filter((block) => block.type === "table").map((block) => block.id),
+  );
+  const passages: {
+    id: string;
+    text: string;
+    editing?: string;
+    source: NotePassage["source"];
+  }[] = [];
+
   let bytes = 0;
   let truncated = projection.status === "partial";
   // Whole blocks only: a block is cut at the budget with all of its parts or not at all.
   for (let start = 0; start < ordered.length;) {
     let end = start + 1;
     while (end < ordered.length && sameBlock(ordered[end]!.source, ordered[start]!.source)) end++;
-    const group = ordered
-      .slice(start, end)
-      .map(({ text, source }) => ({ id: evidenceId(source), text, source }));
+    const group = ordered.slice(start, end).map(({ text, source }) => ({
+      id: evidenceId(source),
+      text,
+      source,
+      ...(source.kind === "block" && tables.has(source.blockId)
+        ? {
+            editing:
+              "Table block. For cell edits return the entire GFM table, including the separator row under the header. Preserve row order and all other cells.",
+          }
+        : {}),
+    }));
     const size = group.reduce(
       (total, passage) => total + Buffer.byteLength(JSON.stringify(passage)),
       0,
@@ -110,6 +137,7 @@ export async function readOpenNote(
     passages,
     // Blocks that are missing here cannot be named by an edit.
     truncated,
+    ...(typeof note.content === "string" ? { editing: UNANCHORED_EDITING } : {}),
   };
   // Lineage is saved before the model sees the note, edited later or not.
   if (!(await record(sessionId, [{ noteId: note.noteId, version: note.version }], output)))

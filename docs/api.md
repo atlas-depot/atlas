@@ -94,6 +94,8 @@ search is rejected.
 | `POST /api/conversations/:id/turns/:turnId/retry`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/regenerate`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
 
+An explicit request to create a note can produce a [chat draft](../shared/chat-drafts.ts) on an assistant message. Send `PUT /api/conversations/:id/messages/:messageId/note-draft` with `{ title, content, revision, save }`. With `save: false`, the draft stays in the chat. With `save: true`, the server creates a separate note and replaces the draft with a receipt. Retrying the same save cannot duplicate the note. Conflicting edits return `409`. Chat drafts have no timer. Deleting the conversation removes the request and any unsaved draft. Saved notes survive. To discard an unsaved draft, submit `{ title, content, revision, save: false, discard: true }`.
+
 Pages default to 50 and allow at most 100 records. Use the returned cursor unchanged.
 Creation accepts no owner, ID or title. Identical owner/key replay returns the current
 conversation. Replaying creation after deletion returns `409` without recreating content.

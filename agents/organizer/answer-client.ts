@@ -1,8 +1,10 @@
+import { generationFromEvents } from "./generation.ts";
 import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
 import {
   answerOutputSchema,
   isGeneralKnowledgeOnly,
+  isStandaloneDraft,
   readOpenNoteEvidence,
   readResearchEvidence,
   readSearchEvidence,
@@ -23,6 +25,15 @@ import {
 import { CHAT_PRINCIPAL } from "./job.ts";
 
 export type AnswerDeliveries = { deliveryId: string; steerDeliveryIds: readonly string[] };
+
+// A successful whole-note request needs an editable draft. Missing evidence
+// may still be reported, and ordinary questions keep the full reply schema.
+const { claims, missingEvidence, noteDraft, status, title } = answerOutputSchema.properties;
+const draftOutputSchema = {
+  ...answerOutputSchema,
+  properties: { claims, missingEvidence, noteDraft, status, title },
+  anyOf: [{ required: ["noteDraft"] }, { properties: { status: { enum: ["no-support"] } } }],
+};
 
 const MAX_TEXT = 100_000;
 
@@ -50,11 +61,11 @@ export function createDurableEveAnswerer(
     },
 
     /** Persist the session ID first. The key makes a lost receipt safe to repeat. */
-    submit: (sessionId: string, operationId: string, message: string) =>
+    submit: (sessionId: string, operationId: string, message: string, separateDraft = false) =>
       deliver(sessionId, {
         idempotencyKey: operationId,
         message,
-        outputSchema: answerOutputSchema,
+        outputSchema: separateDraft ? draftOutputSchema : answerOutputSchema,
       }),
 
     /** Joins the running turn. The runtime, not Atlas, decides where generation is cut. */
@@ -248,7 +259,7 @@ export function observeAnswer(
   // Reading the open note grounds a proposal, but only a note search can establish no support.
   let readNote = false;
   let researchMissing = false;
-  let result: { value: unknown } | undefined;
+  let result: { value: unknown; runId: string } | undefined;
   for (const event of scoped) {
     if (
       event.type === "call.requested" &&
@@ -293,16 +304,23 @@ export function observeAnswer(
         for (const source of research.evidence) evidence.set(source.id, source);
     } else if (event.type === "content.completed" && event.scope?.turnId === turnId) {
       const part = resultPartSchema.safeParse(event.data);
-      if (part.success) result = { value: part.data.value };
+      if (part.success) result = { value: part.data.value, runId: event.data.runId };
     }
   }
   if (!result) return { status: "failed", text };
   const noSupport = z.object({ status: z.literal("no-support") }).safeParse(result.value).success;
   const grounded = searched || (readNote && !noSupport);
-  if (!grounded && (searches.size || researches.size || !isGeneralKnowledgeOnly(result.value)))
-    return { status: "failed", text };
+  if (!grounded) {
+    if (searches.size || researches.size) return { status: "failed", text };
+    const standalone = !reads.size && isStandaloneDraft(result.value);
+    if (!standalone && !isGeneralKnowledgeOnly(result.value)) return { status: "failed", text };
+  }
+  const completedAt = Date.parse(turn.meta.at);
   return {
     status: "result",
+    ...(result.runId && Number.isFinite(completedAt)
+      ? { generation: generationFromEvents(scoped, result.runId, completedAt) }
+      : {}),
     result: result.value,
     evidence: [...evidence.values()],
     ...(researchMissing ? { researchUnavailable: true as const } : {}),

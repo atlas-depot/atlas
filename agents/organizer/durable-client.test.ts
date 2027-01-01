@@ -331,7 +331,7 @@ await test("a completed structured proposal preserves the requested title, body 
     status: "draft",
     draft: {
       ...proposal,
-      generation: { ...generationTime, runtimeModelId: "producing-model" },
+      generation: { ...generationTime, durationMs: 0, runtimeModelId: "producing-model" },
       sources: [draftSource],
     },
     completedAt,

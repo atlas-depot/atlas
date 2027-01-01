@@ -14,7 +14,7 @@ import {
   conversations,
 } from "./conversation-schema.ts";
 import { createNoteStore, noteTag } from "./notes.ts";
-import { notes } from "./schema.ts";
+import { notes, noteIndexIntents, noteHistory } from "./schema.ts";
 
 const database = setupIndexTestDatabase();
 async function fixture() {
@@ -476,10 +476,14 @@ it("keeps an owned open note on the message and drops another account's note", a
   ]);
 });
 
-it("names a conversation from its first titled answer and never renames it", async () => {
-  const f = await fixture();
-  const answer = async (title?: string) => {
-    const turn = await f.start([(await f.input()).id]);
+it("names a conversation once: from its first answer's title, else from the first question", async () => {
+  const store = createConversationStore(database.other);
+  const answer = async (
+    f: Awaited<ReturnType<typeof fixture>>,
+    question: string,
+    title?: string,
+  ) => {
+    const turn = await f.start([(await f.input(question)).id]);
     await f.first.finalize(f.owner, f.id, turn.id, {
       status: "no-support",
       text: "No support in current notes.",
@@ -488,15 +492,153 @@ it("names a conversation from its first titled answer and never renames it", asy
       ...(title && { title }),
     });
   };
-  const store = createConversationStore(database.other);
-  await answer();
-  expect(await store.read(f.owner, f.id)).toMatchObject({ conversation: { title: null } });
-  await answer("Library meeting");
-  await answer("Something else");
-  expect(await store.read(f.owner, f.id)).toMatchObject({
+  const titled = await fixture();
+  await answer(titled, "When does the library group meet?", "Library meeting");
+  await answer(titled, "And where?", "Something else");
+  expect(await store.read(titled.owner, titled.id)).toMatchObject({
     conversation: { title: "Library meeting" },
   });
-  expect((await store.list(f.owner, { limit: 10 })).conversations).toMatchObject([
-    { id: f.id, title: "Library meeting" },
+  expect((await store.list(titled.owner, { limit: 10 })).conversations).toMatchObject([
+    { id: titled.id, title: "Library meeting" },
   ]);
+
+  // An answer that leaves the title out still names the conversation, and stays named.
+  const untitled = await fixture();
+  await answer(untitled, "  When does the library\ngroup meet?  ");
+  await answer(untitled, "And where?", "Something else");
+  expect(await store.read(untitled.owner, untitled.id)).toMatchObject({
+    conversation: { title: "When does the library group meet" },
+  });
+});
+
+it("keeps draft changes on the answer, commits once under concurrent Save and isolates deletion", async () => {
+  const f = await fixture();
+  const store = createConversationStore(database.db);
+  const other = createConversationStore(database.other);
+  const draft = async () => {
+    const turn = await f.start([(await f.input("Create a note")).id]);
+    const publication = await f.first.finalize(f.owner, f.id, turn.id, {
+      status: "completed",
+      expectedVersion: 0,
+      text: "Draft ready.",
+      citations: [],
+      noteDraft: { title: "Checklist", markdown: "Verify citations" },
+    });
+    if (publication.status !== "saved") throw new Error("Draft missing");
+    expect(publication.value).toMatchObject({
+      role: "assistant",
+      noteDraft: { status: "draft", title: "Checklist", content: "Verify citations", revision: 1 },
+    });
+    return publication.value.id;
+  };
+  const input = { title: "Final checklist", content: "Check sources", save: false, revision: 1 };
+  const discarded = await draft();
+  const discard = { ...input, discard: true as const };
+  expect((await other.updateNoteDraft(randomUUID(), f.id, discarded, discard)).status).toBe(
+    "not_found",
+  );
+  expect(
+    (await store.updateNoteDraft(f.owner, f.id, discarded, { ...discard, revision: 2 })).status,
+  ).toBe("conflict");
+  for (const db of [store, other]) {
+    expect(await db.updateNoteDraft(f.owner, f.id, discarded, discard)).toMatchObject({
+      status: "ok",
+      value: null,
+    });
+  }
+  expect(
+    (await store.updateNoteDraft(f.owner, f.id, discarded, { ...input, save: true })).status,
+  ).toBe("not_found");
+  const message = await draft();
+  expect((await other.updateNoteDraft(randomUUID(), f.id, message, input)).status).toBe(
+    "not_found",
+  );
+  const update = await store.updateNoteDraft(f.owner, f.id, message, input);
+  expect(update).toMatchObject({ value: { status: "draft", revision: 2 } });
+  expect((await other.updateNoteDraft(f.owner, f.id, message, input)).value).toEqual(update.value);
+  expect(
+    (await other.updateNoteDraft(f.owner, f.id, message, { ...input, save: true })).status,
+  ).toBe("conflict");
+  const page = await other.messages(f.owner, f.id, { limit: 10 });
+  expect(page?.messages.at(-1)).toMatchObject({
+    noteDraft: { ...update.value, content: "Check sources", revision: 2 },
+  });
+  const owned = () => database.db.select().from(notes).where(eq(notes.ownerId, f.owner));
+  expect(await owned()).toHaveLength(0);
+  const save = { ...input, save: true, revision: 2 };
+  const results = await Promise.all(
+    [store, other].map((client) => client.updateNoteDraft(f.owner, f.id, message, save)),
+  );
+  const rows = await owned();
+  expect(rows).toHaveLength(1);
+  const note = rows[0]!;
+  expect(note).toMatchObject({
+    title: input.title,
+    content: input.content,
+    origin: { sourceNoteId: null },
+  });
+  for (const result of results) expect(result.value).toEqual({ status: "saved", noteId: note.id });
+  expect(results.filter((r) => r.created)).toHaveLength(1);
+  expect(
+    (await other.updateNoteDraft(f.owner, f.id, message, { ...save, title: "Changed" })).status,
+  ).toBe("conflict");
+  expect(
+    await database.db.select().from(noteIndexIntents).where(eq(noteIndexIntents.noteId, note.id)),
+  ).toHaveLength(1);
+  expect(
+    await database.db.select().from(noteHistory).where(eq(noteHistory.noteId, note.id)),
+  ).toHaveLength(1);
+  const second = await draft();
+  const command = { ...input, save: true };
+  const created = await other.updateNoteDraft(f.owner, f.id, second, command);
+  if (created.value?.status !== "saved") throw new Error("Missing receipt");
+  await database.db.delete(notes).where(eq(notes.id, created.value.noteId));
+  expect((await store.updateNoteDraft(f.owner, f.id, second, command)).status).toBe("conflict");
+  expect(await owned()).toEqual(rows);
+
+  const unsaved = await draft();
+  await store.delete(f.owner, f.id);
+  expect((await other.updateNoteDraft(f.owner, f.id, unsaved, input)).status).toBe("not_found");
+  expect(
+    await database.db
+      .select()
+      .from(conversationMessages)
+      .where(eq(conversationMessages.conversationId, f.id)),
+  ).toHaveLength(0);
+  expect(await owned()).toEqual(rows);
+});
+
+it("links a note saved from a chat draft to the open note at the revision the turn read", async () => {
+  const f = await fixture();
+  const original = await source(f.owner);
+  const { noteId, version } = original.source;
+  const input = await f.first.acceptInput(f.owner, f.id, randomUUID(), {
+    text: "Make a checklist from this note",
+    focusNoteId: noteId,
+  });
+  if (input.status !== "saved") throw new Error("Input not saved");
+  const turn = await f.start([input.value.id]);
+  const publication = await f.first.finalize(f.owner, f.id, turn.id, {
+    status: "completed",
+    expectedVersion: 0,
+    text: "Draft ready.",
+    citations: [],
+    sourceDependencies: [{ noteId, version }],
+    noteDraft: { title: "Checklist", markdown: "Verify citations" },
+  });
+  if (publication.status !== "saved") throw new Error("Draft missing");
+  expect(publication.value).toMatchObject({ noteDraft: { sourceNoteId: noteId } });
+  const saved = await createConversationStore(database.db).updateNoteDraft(
+    f.owner,
+    f.id,
+    publication.value.id,
+    { title: "Checklist", content: "Verify citations", save: true, revision: 1 },
+  );
+  if (saved.value?.status !== "saved") throw new Error("Missing receipt");
+  expect(
+    await database.db
+      .select({ origin: notes.origin })
+      .from(notes)
+      .where(eq(notes.id, saved.value.noteId)),
+  ).toEqual([{ origin: { sourceNoteId: noteId, sourceRevision: 1, sources: [] } }]);
 });

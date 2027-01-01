@@ -92,6 +92,7 @@ export async function serializeConversationMessages(
       turnId: row.turnId,
       status: turn?.status,
       reason: turn?.reason,
+      ...(row.noteDraft ? { noteDraft: row.noteDraft } : {}),
       ...(row.claimCitations ? { claimCitations: row.claimCitations } : {}),
       ...(edit && noteVersion !== undefined
         ? {

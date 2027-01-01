@@ -1,3 +1,4 @@
+import { generationFromEvents } from "./generation.ts";
 import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
 import { draftProposalSchema } from "../../shared/organize.ts";
@@ -503,14 +504,8 @@ function observeDraft(
   }
   const completedAt = Date.parse(turn.meta.at);
   if (!Number.isFinite(completedAt)) return { status: "failed", reason: "invalid_draft" };
-  const producer = scoped.findLast(
-    (event) => event.type === "model.started" && event.data.runId === replyRunId,
-  );
   const draft = generatedDraftSchema.safeParse({
-    generation: {
-      generatedAt: new Date(completedAt).toISOString(),
-      ...(producer?.type === "model.started" ? { runtimeModelId: producer.data.modelId } : {}),
-    },
+    generation: generationFromEvents(scoped, replyRunId, completedAt),
     ...(proposal ?? { markdown: text.join("\n") }),
     sources: [...sources.values()],
   });

@@ -14,6 +14,8 @@ import {
   sendConversationMessageSchema,
 } from "../shared/conversations.ts";
 import { noteEditReviewSchema } from "../shared/note-edits.ts";
+import { chatNoteDraftSchema, chatNoteDraftUpdateSchema } from "../shared/chat-drafts.ts";
+import { wakeNoteIndex, type NoteSaved } from "./note-index-routes.ts";
 import type { AuthEnv } from "./auth.ts";
 import type { ConversationAnswerService } from "./conversation-answers.ts";
 import { answerEventStream, createStreamSlots } from "./conversation-stream.ts";
@@ -37,6 +39,7 @@ const notFound = () => apiError("NOT_FOUND", "Conversation not found.");
 export function createConversationRoutes(
   store?: ConversationService,
   answers?: ConversationAnswerService,
+  onSaved?: NoteSaved,
   onRecoveryNeeded?: (kind: "chat") => void,
 ) {
   const routes = new Hono<AuthEnv>();
@@ -132,6 +135,31 @@ export function createConversationRoutes(
       const current = await store.read(owner, id.data);
       if (!current) return c.json(notFound(), 404);
       return c.json(conversationSendSchema.parse({ message: result.value, ...current }), 202);
+    } catch (error) {
+      reportStorageFailure(c, error);
+      return c.json(unavailable(), 503);
+    }
+  });
+  routes.put("/:id/messages/:messageId/note-draft", async (c) => {
+    if (!store) return c.json(unavailable(), 503);
+    const id = conversationIdSchema.safeParse(c.req.param("id"));
+    const messageId = conversationIdSchema.safeParse(c.req.param("messageId"));
+    const input = chatNoteDraftUpdateSchema.safeParse(await readJson(c.req.raw));
+    if (!id.success || !messageId.success || !input.success) return c.json(invalid(), 400);
+    try {
+      const result = await store.updateNoteDraft(
+        c.get("user").userId,
+        id.data,
+        messageId.data,
+        input.data,
+      );
+      if (result.status === "not_found") return c.json(notFound(), 404);
+      if (result.status === "conflict")
+        return c.json(conflict("This draft has changed or was already saved."), 409);
+      if (result.value === null && input.data.discard) return c.body(null, 204);
+      const value = chatNoteDraftSchema.parse(result.value);
+      if (result.created && value.status === "saved") wakeNoteIndex(onSaved, value.noteId);
+      return c.json(value);
     } catch (error) {
       reportStorageFailure(c, error);
       return c.json(unavailable(), 503);

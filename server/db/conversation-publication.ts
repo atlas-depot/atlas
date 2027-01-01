@@ -9,6 +9,9 @@ import {
   conversationTitleSchema,
   validClaimCitations,
 } from "../../shared/conversations.ts";
+import { draftSource } from "./chat-draft-source.ts";
+import { draftGenerationSchema } from "../../shared/organize.ts";
+import { chatNoteDraftInputSchema } from "../../shared/chat-drafts.ts";
 import { noteEditOperationsSchema } from "../../shared/note-edits.ts";
 import { noteIdSchema } from "../../shared/notes.ts";
 import { notePassageVersionSchema } from "../../shared/passages.ts";
@@ -24,6 +27,7 @@ import {
   conversationTurns,
 } from "./conversation-schema.ts";
 import { notes } from "./schema.ts";
+import { normalizeConversationTitle } from "../conversation-answer.ts";
 import { sourceDependenciesSchema, mergeDependencies } from "../conversation-context.ts";
 import { conversationContexts } from "./conversation-schema.ts";
 
@@ -61,6 +65,8 @@ const finalizationSchema = z
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
     title: conversationTitleSchema.optional(),
+    noteDraft: chatNoteDraftInputSchema.optional(),
+    generation: draftGenerationSchema.optional(),
     /** Changes proposed for the turn's focus note, already checked against what the model read. */
     noteEdit: z
       .strictObject({
@@ -78,18 +84,23 @@ const finalizationSchema = z
         (value.status === "completed"
           ? value.claimCitations !== undefined ||
             value.citations.length > 0 ||
-            value.noteEdit !== undefined
+            value.noteEdit !== undefined ||
+            value.noteDraft !== undefined
           : value.citations.length === 0),
   )
   .refine((value) => value.noteEdit === undefined || value.status === "completed")
+  .refine((value) => !value.noteDraft || (value.status === "completed" && !value.noteEdit))
   .refine(validClaimCitations);
 type Finalization = z.input<typeof finalizationSchema>;
 
 // Older completed answers can replay with their original payload and no claim mapping.
-// A new completed publication always needs a mapping.
+// New factual claims require a mapping. A proposal can stand alone.
 const publicationSchema = finalizationSchema.refine(
-  ({ status, claimCitations, noteEdit }) =>
-    status !== "completed" || claimCitations !== undefined || noteEdit !== undefined,
+  ({ status, claimCitations, noteEdit, noteDraft }) =>
+    status !== "completed" ||
+    claimCitations !== undefined ||
+    noteEdit !== undefined ||
+    noteDraft !== undefined,
   { path: ["claimCitations"], message: "A completed answer must include claim citations." },
 );
 
@@ -103,6 +114,8 @@ export async function publishConversationAnswer(
   // Stop publishes without the newer defaulted fields while finalization parses them first.
   // Normalize here so equivalent terminal retries share one payload hash.
   const data = publicationSchema.parse(input);
+  const dependencies = mergeDependencies(turn.sourceDependencies, data.sourceDependencies);
+  const source = data.noteDraft ? await draftSource(tx, turn.id, dependencies) : null;
   const [message] = await tx
     .insert(conversationMessages)
     .values({
@@ -114,6 +127,16 @@ export async function publishConversationAnswer(
       turnId: turn.id,
       text: data.text,
       claimCitations: data.claimCitations,
+      noteDraft: data.noteDraft
+        ? {
+            status: "draft",
+            title: data.noteDraft.title,
+            ...(source?.sourceNoteId && { sourceNoteId: source.sourceNoteId }),
+            ...(data.generation && { generation: data.generation }),
+            content: data.noteDraft.markdown,
+            revision: 1,
+          }
+        : null,
     })
     .returning();
   if (data.citations.length)
@@ -143,19 +166,37 @@ export async function publishConversationAnswer(
       status: data.status,
       reason: data.reason ?? null,
       runningText: null,
-      sourceDependencies: mergeDependencies(turn.sourceDependencies, data.sourceDependencies),
+      sourceDependencies: dependencies,
       provenanceComplete: data.provenanceComplete,
       updatedAt: new Date().toISOString(),
     })
     .where(eq(conversationTurns.id, turn.id));
+  // The model is asked to name a conversation in its first answer and may leave the name
+  // out. The first question then names it. Kept out of the payload, so a retried
+  // publication hashes the same with or without the fallback.
+  let title = data.title;
+  if (title === undefined && parent.title === null) {
+    const [question] = await tx
+      .select({ text: conversationMessages.text })
+      .from(conversationMessages)
+      .where(
+        and(
+          eq(conversationMessages.conversationId, parent.id),
+          eq(conversationMessages.role, "user"),
+        ),
+      )
+      .orderBy(conversationMessages.sequence)
+      .limit(1);
+    title = normalizeConversationTitle(question?.text);
+  }
   await tx
     .update(conversations)
     .set({
       nextSequence: parent.nextSequence + 1,
       updatedAt: new Date().toISOString(),
-      // The first named answer wins; later turns never rename the conversation.
-      ...(data.title !== undefined && {
-        title: sql`coalesce(${conversations.title}, ${data.title})`,
+      // The first name wins; later turns never rename the conversation.
+      ...(title !== undefined && {
+        title: sql`coalesce(${conversations.title}, ${title})`,
       }),
     })
     .where(eq(conversations.id, parent.id));
