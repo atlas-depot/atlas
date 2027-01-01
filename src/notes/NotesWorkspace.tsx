@@ -1526,6 +1526,7 @@ export function NotesWorkspace({
     setActiveSourceTarget(null);
     setUnavailableSourceTarget(null);
     resetSelectionState();
+    setEditorKey((key) => key + 1);
     setDraft(copy);
     requestAnimationFrame(() => titleRef.current?.focus());
   }
@@ -2287,8 +2288,10 @@ export function NotesWorkspace({
                   }
                 />
               )}
+              {/* Pending Enhanced clicks belong to this editor, including through its first save. */}
               {!example && organizer && draft && (
                 <EnhancedNoteView
+                  key={editorKey}
                   model={enhanced}
                   hidden={noteMode !== "enhanced"}
                   startRequest={enhanceRequest}

@@ -3,7 +3,7 @@ import type { NoteContent } from "../shared/document.ts";
 import type { NoteEnhancement } from "../shared/enhancements.ts";
 import { noteContentSchema, type Note } from "../shared/notes.ts";
 import { organizeInputSchema } from "../shared/organize-input.ts";
-import { expectEditorContent, organizeWorkUrl, toListRow } from "./notes-editor.ts";
+import { expectEditorContent, organizeWorkUrl, serveNotes, toListRow } from "./notes-editor.ts";
 
 const noteId = "00000000-0000-4000-8000-000000000501";
 const date = "2026-12-12T09:00:00.000Z";
@@ -312,6 +312,53 @@ test("the quick action above the ask bar opens Enhanced and starts one generatio
   await expect(quick.getByRole("button", { name: "Enhance notes" })).toBeHidden();
   await expect(quick.getByRole("button", { name: "Write TL;DR" })).toBeVisible();
 });
+
+for (const trigger of ["mobile tab", "quick action"]) {
+  test(`switching notes drops a pending Enhanced request from the ${trigger}`, async ({ page }) => {
+    if (trigger === "mobile tab") await page.setViewportSize({ width: 390, height: 844 });
+    const state = await serveEnhanced(page);
+    const first = { ...state.note, id: crypto.randomUUID(), title: "First note" };
+    await serveNotes(page, [[first, '"first"'], [state.note]]);
+    let releaseRead!: () => void;
+    const read = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    await page.route(`**/api/notes/${first.id}/enhanced`, async (route) => {
+      await read;
+      await route.fulfill({ json: { current: null, versions: [] } });
+    });
+    await page.goto(`/notes/${first.id}`);
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      first.title,
+    );
+    const pending = page.waitForRequest(`**/api/notes/${first.id}/enhanced`);
+    if (trigger === "mobile tab") await enhancedButton(page).click();
+    else await page.getByRole("button", { name: "Enhance notes", exact: true }).click();
+    await pending;
+
+    if (trigger === "mobile tab")
+      await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Workspace" })
+      .getByRole("button", { name: "Notes", exact: true })
+      .click();
+    await page
+      .getByRole("region", { name: "Notes library" })
+      .getByRole("button", { name: state.note.title, exact: true })
+      .click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      state.note.title,
+    );
+    releaseRead();
+    await expect(enhancedRegion(page)).toContainText("Nothing here yet");
+    await myNotesButton(page).click();
+    expect(state.starts).toHaveLength(0);
+
+    await enhancedButton(page).click();
+    await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday/);
+    expect(state.starts).toHaveLength(1);
+  });
+}
 
 test("a later press on Enhanced writes again only after My notes changed, never over hand edits", async ({
   page,
