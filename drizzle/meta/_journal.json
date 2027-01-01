@@ -162,6 +162,20 @@
       "when": 1797545041365,
       "tag": "0022_conversation-lookup-indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798813859894,
+      "tag": "0023_note-history",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798813860514,
+      "tag": "0024_chat-note-drafts",
+      "breakpoints": true
     }
   ]
 }
