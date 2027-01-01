@@ -5,6 +5,7 @@ import {
   conversationTitleSchema,
   type ClaimCitations,
 } from "../shared/conversations.ts";
+import { chatNoteDraftInputSchema, type ChatNoteDraftInput } from "../shared/chat-drafts.ts";
 import { noteTextSchema } from "../shared/document.ts";
 import {
   answerEvidenceSourceSchema,
@@ -38,6 +39,7 @@ export type AnswerObservation =
   | {
       status: "result";
       result: unknown;
+      generation?: import("../shared/organize.ts").DraftGeneration;
       evidence: AnswerEvidence[];
       researchUnavailable?: true;
       openNote?: OpenNoteRead;
@@ -57,7 +59,12 @@ export type AnswerDelivery =
 /** The private runtime as the API sees it. Every call is short and safe to repeat. */
 export type AnswerRuntime = {
   allocate(operationId: string): Promise<string>;
-  submit(sessionId: string, operationId: string, message: string): Promise<AnswerDelivery>;
+  submit(
+    sessionId: string,
+    operationId: string,
+    message: string,
+    separateDraft?: boolean,
+  ): Promise<AnswerDelivery>;
   steer(sessionId: string, operationId: string, message: string): Promise<AnswerDelivery>;
   inspect(
     sessionId: string,
@@ -104,11 +111,16 @@ export const answerResultSchema = z
     title: z.unknown().optional(),
     // Checked against the turn's focus note in resolveAnswer. A bad proposal rejects the answer.
     noteEdit: z.unknown().optional(),
+    noteDraft: chatNoteDraftInputSchema.optional(),
   })
-  .refine(({ status, claims, missingEvidence, noteEdit }) =>
+  .refine(({ noteEdit, noteDraft }) => noteEdit === undefined || noteDraft === undefined)
+  .refine(({ status, claims, missingEvidence, noteEdit, noteDraft }) =>
     status === "completed"
-      ? claims.length > 0 || noteEdit !== undefined
-      : claims.length === 0 && missingEvidence.trim().length > 0 && noteEdit === undefined,
+      ? claims.length > 0 || noteEdit !== undefined || noteDraft !== undefined
+      : claims.length === 0 &&
+        missingEvidence.trim().length > 0 &&
+        noteEdit === undefined &&
+        noteDraft === undefined,
   )
   .refine(
     ({ claims }) => claims.reduce((count, claim) => count + claim.citations.length, 0) <= 100,
@@ -121,8 +133,20 @@ export function isGeneralKnowledgeOnly(result: unknown): boolean {
     parsed.success &&
     parsed.data.status === "completed" &&
     parsed.data.noteEdit === undefined &&
+    parsed.data.noteDraft === undefined &&
     !parsed.data.missingEvidence.trim() &&
     parsed.data.claims.every((claim) => claim.basis === "general-knowledge")
+  );
+}
+
+/** Drafting directly from the current request makes no factual answer claims. */
+export function isStandaloneDraft(result: unknown): boolean {
+  const parsed = answerResultSchema.safeParse(result);
+  return (
+    parsed.success &&
+    parsed.data.noteDraft !== undefined &&
+    parsed.data.claims.length === 0 &&
+    !parsed.data.missingEvidence.trim()
   );
 }
 
@@ -146,7 +170,7 @@ export const answerOutputSchema = {
       type: "array",
       maxItems: 100,
       description:
-        "Answer the requested details. Stable public facts can use general-knowledge. For personal or source-specific questions, if every requested detail is missing, emit []. Never cite background in place of an answer. In a decision summary, each agreed or deferred item is a requested detail; cite each one.",
+        "Answer the requested details. Stable public facts can use general-knowledge. For personal or source-specific questions, if every requested detail is missing, emit []. Never cite background in place of an answer. Cite documented deferrals in summaries and questions about what remains open. When asked which option was chosen, an unresolved decision supplies no choice. Report the gap in missingEvidence instead.",
       items: {
         type: "object",
         additionalProperties: false,
@@ -189,14 +213,25 @@ export const answerOutputSchema = {
       type: "string",
       enum: ["no-support", "completed"],
       description:
-        "After writing the claims array, use completed when it has claims or noteEdit proposes a change, otherwise no-support.",
+        "Use completed for a noteDraft, a noteEdit or one or more claims. Otherwise use no-support.",
+    },
+    noteDraft: {
+      type: "object",
+      additionalProperties: false,
+      required: ["title", "markdown"],
+      description:
+        "For a new note or whole-note organization into a structured draft. Omit for questions, targeted edits and explicit in-place changes. Atlas offers the draft for review in chat and saves it only on user confirmation.",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 256 },
+        markdown: { type: "string", minLength: 1, maxLength: 100_000 },
+      },
     },
     noteEdit: {
       type: "object",
       additionalProperties: false,
       required: ["summary", "operations"],
       description:
-        "Only when the user's current message asks to change the open note and read_open_note returned its blocks. Omit it otherwise. Atlas shows the operations in the note for the user to accept or reject one by one; nothing is saved by this reply.",
+        "Only for a targeted edit or explicit in-place change requested by the user after read_open_note returned the blocks. Use noteDraft for whole-note organization by default. Omit it otherwise. Atlas shows the operations in the note for the user to accept or reject one by one; nothing is saved by this reply.",
       properties: {
         summary: {
           type: "string",
@@ -217,12 +252,13 @@ export const answerOutputSchema = {
                 type: "string",
                 enum: ["replace", "insertAfter", "insertAtStart", "append", "delete"],
                 description:
-                  "replace and delete act on blockId. insertAfter adds new blocks after blockId. insertAtStart and append add new blocks at the start or end of the note and take no blockId.",
+                  "replace and delete act on blockId. insertAfter adds new blocks after blockId. insertAtStart and append add new blocks at the start or end of the note, take no blockId, and can each appear once.",
               },
               blockId: {
                 type: "string",
                 maxLength: 128,
-                description: "A source.blockId returned by read_open_note in this turn.",
+                description:
+                  "A source.blockId returned by read_open_note in this turn. Never a passage id.",
               },
               markdown: {
                 type: "string",
@@ -440,9 +476,10 @@ export type ResolvedAnswer =
       status: "completed";
       text: string;
       citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[];
-      /** Absent only when the answer is a proposed edit with no factual claim. */
+      /** Absent for an edit or new draft without factual answer claims. */
       claimCitations?: ClaimCitations;
       noteEdit?: ResolvedNoteEdit;
+      noteDraft?: ChatNoteDraftInput;
       title?: string;
     }
   | { status: "no-support"; text: string; citations: []; title?: string };
@@ -464,7 +501,7 @@ export function resolveAnswer(
 ): { ok: true; answer: ResolvedAnswer } | { ok: false; reason: AnswerRejection } {
   const parsed = answerResultSchema.safeParse(result);
   if (!parsed.success) return { ok: false, reason: "malformed_result" };
-  const { status, claims, missingEvidence } = parsed.data;
+  const { status, claims, missingEvidence, noteDraft } = parsed.data;
   const known = new Map(evidence.map((passage) => [passage.id, passage]));
   const citations: { source: AnswerEvidenceSource; excerpt: string; deleted: false }[] = [];
   const citationIndexes = new Map<string, number>();
@@ -495,6 +532,7 @@ export function resolveAnswer(
       ...(claim.basis === "general-knowledge" && { basis: claim.basis }),
     });
   }
+  if (noteDraft && !text) text = "Draft ready for review.";
   if (missingEvidence.trim()) text = text ? `${text}\n\n${missingEvidence}` : missingEvidence;
   if (researchUnavailable) text += "\n\nA web research request did not return usable evidence.";
   let edit: ResolvedNoteEdit | undefined;
@@ -519,6 +557,7 @@ export function resolveAnswer(
           citations,
           ...(claimCitations.length > 0 && { claimCitations }),
           ...(edit && { noteEdit: edit }),
+          ...(noteDraft && { noteDraft }),
           ...named,
         },
       };

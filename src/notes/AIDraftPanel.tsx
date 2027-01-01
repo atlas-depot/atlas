@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
-import { DotsThreeIcon, FloppyDiskIcon, InfoIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, FloppyDiskIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,8 +19,6 @@ import { noteContentSchema, type UpdateNote } from "../../shared/notes";
 import { classifyFailure, sameContent } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
-import { formatNoteTimestamp } from "./note-metadata";
-import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
 
 const Editor = lazy(() =>
@@ -60,12 +57,7 @@ export function AIDraftPanel({
   onCheckNotes: () => Promise<void>;
 }) {
   const [remote, setRemote] = useState(initial);
-  const [metadataState, setMetadataState] = useState<"loading" | "ready" | "error">(
-    initial.original !== undefined && initial.generation !== undefined ? "ready" : "loading",
-  );
-  const [metadataAttempt, setMetadataAttempt] = useState(0);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [originalOpen, setOriginalOpen] = useState(false);
   const [content, setContent] = useState<UpdateNote>({
     title: initial.title,
     content: initial.content,
@@ -85,16 +77,12 @@ export function AIDraftPanel({
   const enabledRef = useRef(enabled);
   const editorValidity = useRef(true);
   const alive = useRef(true);
-  const metadataFetched = useRef(
-    initial.original !== undefined && initial.generation !== undefined,
-  );
   const actionsRef = useRef<HTMLButtonElement>(null);
   const flight = useRef<Promise<NoteDraft | undefined> | null>(null);
   const actionLock = useRef(false);
   const pendingSave = useRef<{ id: string; input: UpdateNote; etag: string } | null>(null);
-  if (hidden && (actionsOpen || originalOpen || confirm !== null)) {
+  if (hidden && (actionsOpen || confirm !== null)) {
     setActionsOpen(false);
-    setOriginalOpen(false);
     setConfirm(null);
   }
   useEffect(() => {
@@ -120,49 +108,9 @@ export function AIDraftPanel({
   }, []);
 
   const accept = useCallback((value: NoteDraft) => {
-    // PUT and default GET responses omit original/generation; retain already-loaded provenance.
-    const merged: NoteDraft = {
-      ...value,
-      original: value.original ?? latest.current.original,
-      generation: value.generation ?? latest.current.generation,
-    };
-    latest.current = merged;
-    if (alive.current) setRemote(merged);
+    latest.current = value;
+    if (alive.current) setRemote(value);
   }, []);
-
-  useEffect(() => {
-    if (!enabled) return;
-    if (
-      metadataFetched.current ||
-      (latest.current.original !== undefined && latest.current.generation !== undefined)
-    ) {
-      metadataFetched.current = true;
-      setMetadataState("ready");
-      return;
-    }
-    let cancelled = false;
-    void client
-      .readDraft(initial.id, { includeOriginal: true })
-      .then((value) => {
-        if (cancelled || !alive.current) return;
-        const merged: NoteDraft = {
-          ...latest.current,
-          original: value.original ?? latest.current.original,
-          generation: value.generation ?? latest.current.generation,
-        };
-        latest.current = merged;
-        metadataFetched.current = true;
-        setRemote(merged);
-        setMetadataState("ready");
-      })
-      .catch(() => {
-        // Keep transient provenance retrieval failures distinct from confirmed legacy drafts.
-        if (!cancelled && alive.current) setMetadataState("error");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, enabled, initial.id, metadataAttempt]);
 
   const persist = useCallback((): Promise<NoteDraft | undefined> => {
     if (flight.current) return flight.current;
@@ -355,12 +303,7 @@ export function AIDraftPanel({
     setConfirm(null);
     actionLock.current = true;
     try {
-      let value: NoteDraft;
-      try {
-        value = await client.readDraft(remote.id, { includeOriginal: true });
-      } catch {
-        value = await client.readDraft(remote.id);
-      }
+      const value = await client.readDraft(remote.id);
       if (!alive.current) return;
       current.current = { title: value.title, content: value.content };
       setContent(current.current);
@@ -379,14 +322,6 @@ export function AIDraftPanel({
 
   const disabled = !enabled || action !== null;
   const editingDisabled = disabled || savePending;
-  const modelLabel = remote.generation?.runtimeModelId
-    ? remote.generation.runtimeModelId
-    : metadataState === "loading"
-      ? "Loading..."
-      : metadataState === "error"
-        ? "Could not load"
-        : "Model unavailable";
-
   return (
     <section
       className="ai-draft-panel space-y-2"
@@ -414,7 +349,7 @@ export function AIDraftPanel({
             <Menu.Positioner align="end" sideOffset={4} className="z-50">
               <Menu.Popup
                 className="note-actions-menu"
-                finalFocus={hidden || originalOpen || confirm ? false : undefined}
+                finalFocus={hidden || confirm ? false : undefined}
               >
                 <NoteHistoryMenuItems history={history} disabled={editingDisabled} />
                 <Menu.Item
@@ -423,10 +358,6 @@ export function AIDraftPanel({
                 >
                   <FloppyDiskIcon aria-hidden="true" />
                   Save as new note
-                </Menu.Item>
-                <Menu.Item onClick={() => setOriginalOpen(true)}>
-                  <InfoIcon aria-hidden="true" />
-                  Original and provenance
                 </Menu.Item>
                 {error === "save-conflict" ? (
                   <Menu.Item disabled={disabled} onClick={() => setConfirm("close")}>
@@ -489,7 +420,7 @@ export function AIDraftPanel({
               : error === "conflict"
                 ? "This draft changed elsewhere. Your edits are preserved."
                 : error === "missing"
-                  ? "This draft expired or was removed. Your text is still here; copy it before leaving."
+                  ? "This draft is unavailable. Your text is still here; copy it before leaving."
                   : savePending
                     ? "Could not confirm the new note was saved. Retry to recover the same note."
                     : "Could not save the draft. Your edits are preserved."}
@@ -529,118 +460,25 @@ export function AIDraftPanel({
         {!valid && <p role="alert">This content cannot be saved yet. Your text is preserved.</p>}
       </div>
 
-      <Dialog.Root open={originalOpen && !hidden} onOpenChange={setOriginalOpen}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="ai-draft-original-backdrop" />
-          <Dialog.Popup
-            className="ai-draft-original-dialog"
-            finalFocus={hidden ? false : actionsRef}
-          >
-            <div className="ai-draft-original-header">
-              <Dialog.Title>Submitted original</Dialog.Title>
-              <Dialog.Close render={<Button type="button" size="sm" variant="ghost" />}>
-                Close
-              </Dialog.Close>
-            </div>
-            <div className="space-y-3">
-              {remote.original?.kind === "request" ? (
-                <pre className="ai-draft-original-text">{remote.original.text}</pre>
-              ) : remote.original?.kind === "note" ? (
-                <div className="space-y-3">
-                  <p className="ai-draft-original-title">
-                    <span>{remote.original.title.trim() || "Untitled note"}</span>{" "}
-                    <span className="text-muted-foreground">
-                      (Revision {remote.original.revision})
-                    </span>
-                  </p>
-                  {remote.original.instruction && (
-                    <div className="ai-draft-original-instruction space-y-1">
-                      <span className="ai-draft-meta-label">Instruction</span>
-                      <pre className="ai-draft-original-text">{remote.original.instruction}</pre>
-                    </div>
-                  )}
-                  {typeof remote.original.content === "string" ? (
-                    <pre className="ai-draft-original-text">{remote.original.content}</pre>
-                  ) : (
-                    <NoteContentView content={remote.original.content} />
-                  )}
-                </div>
-              ) : metadataState === "loading" ? (
-                <p className="text-sm text-muted-foreground">Loading original input...</p>
-              ) : metadataState === "error" ? (
-                <div className="space-y-2">
-                  <p role="note" className="text-sm text-muted-foreground">
-                    Could not load the original input.
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={!enabled}
-                    onClick={() => {
-                      setMetadataState("loading");
-                      setMetadataAttempt((value) => value + 1);
-                    }}
-                  >
-                    Retry loading original
-                  </Button>
-                </div>
-              ) : (
-                <p role="note" className="text-sm text-muted-foreground">
-                  Original input is unavailable for this legacy draft.
-                </p>
-              )}
-            </div>
-            <dl aria-label="Draft provenance" className="ai-draft-provenance">
-              <div className="ai-draft-provenance-item">
-                <dt>Model</dt>
-                <dd>{modelLabel}</dd>
-              </div>
-              <div className="ai-draft-provenance-item">
-                <dt>Generated</dt>
-                <dd>
-                  {remote.generation?.generatedAt ? (
-                    <time dateTime={remote.generation.generatedAt}>
-                      {formatNoteTimestamp(remote.generation.generatedAt)}
-                    </time>
-                  ) : metadataState === "loading" ? (
-                    "Loading..."
-                  ) : metadataState === "error" ? (
-                    "Could not load"
-                  ) : (
-                    "Generation time unavailable"
-                  )}
-                </dd>
-              </div>
-              <div className="ai-draft-provenance-item">
-                <dt>Expires</dt>
-                <dd>
-                  <time dateTime={remote.expiresAt}>{formatNoteTimestamp(remote.expiresAt)}</time>
-                </dd>
-              </div>
-            </dl>
-            {remote.sources.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="font-medium">Sources</h3>
-                <ul className="space-y-2">
-                  {remote.sources.map((source) => (
-                    <li key={source.id}>
-                      <a
-                        className="break-all underline underline-offset-4"
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {source.title || source.url}
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      {remote.sources.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="font-medium">Sources</h3>
+          <ul className="space-y-2">
+            {remote.sources.map((source) => (
+              <li key={source.id}>
+                <a
+                  className="break-all underline underline-offset-4"
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {source.title || source.url}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <AlertDialog
         open={confirm !== null && !hidden}
         onOpenChange={(open) => {

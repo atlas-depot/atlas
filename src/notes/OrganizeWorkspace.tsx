@@ -1,48 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import type { NoteDraft } from "../../shared/drafts";
 import type { OrganizeRunResponse } from "../../shared/organize";
 import { type OrganizeClient, type RecoverableRequestSummary } from "./organize-store";
-import { NotesRequestError, type NoteSnapshot } from "./notes-store";
+import type { NoteSnapshot } from "./notes-store";
 import { classifyFailure } from "./editor-state";
-import { formatNoteTimestamp } from "./note-metadata";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
 import { visibleTimeout } from "../lib/visible-polling.ts";
 
-type Run = { runId: string; input?: RunInput; attempt?: number };
-type RunInput = { kind: "request"; text: string };
+type Run = { runId: string };
 
-const MAX_INPUT_LENGTH = 100_000;
-
-function focusWhenOpened(input: { current: HTMLElement | null }) {
-  const focused = document.activeElement;
-  requestAnimationFrame(() => {
-    if (document.activeElement === focused) input.current?.focus();
-  });
-}
-
-/**
- * Drafts from a request ("New draft from request") and AI drafts of a note made before
- * Enhanced became a layer of the note. A note's own generations belong to its Enhanced layer.
- */
+/** Resume work started before new-note requests moved into chat. */
 export function OrganizeWorkspace({
   source,
   mode = "enhanced",
   enabled,
-  requestToken = 0,
   onSaved,
   onCheckNotes,
   client,
@@ -51,56 +24,34 @@ export function OrganizeWorkspace({
   source: NoteSnapshot | null;
   mode?: "plain" | "enhanced";
   enabled: boolean;
-  /** Each increment opens the request composer and focuses it. */
-  requestToken?: number;
   onSaved: (note: NoteSnapshot) => void;
   onCheckNotes: () => Promise<void>;
 }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [drafts, setDrafts] = useState<NoteDraft[]>([]);
-  const [requestDraftScopes, setRequestDraftScopes] = useState<Record<string, string>>({});
   const [showOtherDraftsAt, setShowOtherDraftsAt] = useState<string | null | undefined>(undefined);
   const [recoverableRequests, setRecoverableRequests] = useState<RecoverableRequestSummary[]>([]);
   const [recoveryListFailed, setRecoveryListFailed] = useState(false);
-  const [replaceRequestId, setReplaceRequestId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [requestText, setRequestText] = useState("");
-  const [requestComposerOpen, setRequestComposerOpen] = useState(false);
+  const [recovered, setRecovered] = useState<{ runId: string; text: string } | null>(null);
   const [restoringRunId, setRestoringRunId] = useState<string | null>(null);
 
-  const startingRef = useRef(false);
   const finishedDrafts = useRef(new Set<string>());
   const finishedRuns = useRef(new Set<string>());
-  // Each failed run owns its replacement key, independent of the current composer.
-  const pendingStarts = useRef(new Map<string, { key: string; text: string; etag?: string }>());
   const recoveryListVersion = useRef(0);
-  const requestTextRef = useRef(requestText);
-  const requestInputRef = useRef<HTMLTextAreaElement>(null);
-  const focusAfterReplace = useRef(false);
   const alive = useRef(true);
   const enabledRef = useRef(enabled);
   useEffect(() => {
     enabledRef.current = enabled;
   }, [enabled]);
   useEffect(() => {
-    requestTextRef.current = requestText;
-  }, [requestText]);
-  useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
     };
   }, []);
-  const openedToken = useRef(requestToken);
-  useEffect(() => {
-    if (requestToken === openedToken.current) return;
-    openedToken.current = requestToken;
-    setRequestComposerOpen(true);
-    focusWhenOpened(requestInputRef);
-  }, [requestToken]);
 
   const refreshRecoverableRequests = useCallback(async () => {
     if (!enabledRef.current) return;
@@ -156,120 +107,23 @@ export function OrganizeWorkspace({
     if (enabled && !loaded) void Promise.resolve().then(recover);
   }, [enabled, loaded, recover]);
 
-  function startKey(scope: string, text: string, etag?: string) {
-    const pending = pendingStarts.current.get(scope);
-    if (pending?.text === text && pending.etag === etag) return pending.key;
-    const key = crypto.randomUUID();
-    pendingStarts.current.set(scope, { key, text, etag });
-    return key;
-  }
-
-  function acceptRun(runId: string, input: RunInput, retryOf?: Run) {
-    if (retryOf && retryOf.runId !== runId) finishedRuns.current.add(retryOf.runId);
-    finishedRuns.current.delete(runId);
-    setRuns((current) => [
-      ...current.filter((item) => item.runId !== runId && item.runId !== retryOf?.runId),
-      {
-        runId,
-        input,
-        attempt: retryOf?.runId === runId ? (retryOf.attempt ?? 0) + 1 : 0,
-      },
-    ]);
-  }
-
-  async function startRequest(submitted = requestText, retryOf?: Run) {
-    if (startingRef.current || !enabled || !loaded) return;
-    const scope = retryOf?.runId ?? "request";
-    if (submitted.trim().length === 0 || submitted.length > MAX_INPUT_LENGTH) {
-      setFailure("Enter a request or rough text up to 100,000 characters.");
+  async function showFailedRequest(runId: string) {
+    if (!enabled || restoringRunId !== null) return;
+    if (recovered?.runId === runId) {
+      setRecovered(null);
       return;
     }
-    startingRef.current = true;
-    setStarting(true);
-    setFailure(null);
-    setNotice(null);
-    const requestSourceId = retryOf ? requestDraftScopes[retryOf.runId] : source?.note.id;
-    try {
-      const input = { kind: "request" as const, text: submitted };
-      const result = await client.startRun(input, startKey(scope, submitted));
-      pendingStarts.current.delete(scope);
-      if (alive.current) {
-        if (requestSourceId) {
-          setRequestDraftScopes((current) => ({ ...current, [result.runId]: requestSourceId }));
-        }
-        acceptRun(result.runId, input, retryOf);
-        if (requestTextRef.current === submitted) {
-          setRequestText("");
-          setRequestComposerOpen(false);
-        }
-      }
-    } catch (cause) {
-      if (!alive.current) return;
-      const kind = classifyFailure(cause);
-      if (cause instanceof NotesRequestError && cause.status === 429) {
-        pendingStarts.current.delete(scope);
-        setFailure("Too many organize runs are in progress. Finish or cancel one, then try again.");
-      } else if (kind === "creation-conflict") {
-        pendingStarts.current.delete(scope);
-        await recover();
-        setFailure("Could not start a new draft with that request. Reconnect or try again.");
-      } else if (cause instanceof NotesRequestError && [400, 422].includes(cause.status)) {
-        pendingStarts.current.delete(scope);
-        setFailure("Enter a request or rough text up to 100,000 characters.");
-      } else {
-        await recover();
-        setFailure(
-          "Could not confirm draft creation started. Your text is preserved; reconnect or retry.",
-        );
-      }
-    } finally {
-      startingRef.current = false;
-      if (alive.current) setStarting(false);
-    }
-  }
-
-  async function restoreFailedRequest(runId: string, confirmedReplacement = false) {
-    if (!enabled || startingRef.current || restoringRunId !== null) return;
-    const textBeforeRestore = requestTextRef.current;
     setRestoringRunId(runId);
     setFailure(null);
-    setNotice(null);
     try {
-      const recovered = await client.recoverRequest(runId);
-      if (!alive.current) return;
-      if (requestTextRef.current !== textBeforeRestore) {
-        setNotice("Kept the request text you typed while restoring.");
-        return;
-      }
-      pendingStarts.current.delete("request");
-      setRequestText(recovered.text);
-      setRequestComposerOpen(true);
-      setRecoverableRequests((current) => current.filter((item) => item.runId !== runId));
-      setNotice("Previous request text restored. Edit or submit to try again.");
-      if (confirmedReplacement) focusAfterReplace.current = true;
-      else requestAnimationFrame(() => requestInputRef.current?.focus());
+      const { text } = await client.recoverRequest(runId);
+      if (alive.current) setRecovered({ runId, text });
     } catch {
-      if (alive.current) {
-        setFailure("Could not restore the previous request text. Try reconnecting.");
-      }
+      if (alive.current) setFailure("Could not load the previous request.");
     } finally {
-      if (alive.current) {
-        setRestoringRunId(null);
-        if (confirmedReplacement) setReplaceRequestId(null);
-      }
+      if (alive.current) setRestoringRunId(null);
     }
   }
-
-  const handleRunFailed = useCallback(
-    (savedInput?: RunInput) => {
-      if (savedInput) {
-        setRequestText((current) => (current.length === 0 ? savedInput.text : current));
-        setRequestComposerOpen(true);
-      }
-      void refreshRecoverableRequests();
-    },
-    [refreshRecoverableRequests],
-  );
 
   const receiveDraft = useCallback((runId: string, draft: NoteDraft) => {
     finishedRuns.current.add(runId);
@@ -279,13 +133,11 @@ export function OrganizeWorkspace({
       setDrafts((current) => [...current.filter((item) => item.id !== draft.id), draft]);
   }, []);
 
-  const requestTooLong = requestText.length > MAX_INPUT_LENGTH;
-  const requestSubmittable = requestText.trim().length > 0 && !requestTooLong;
   const currentNoteId = source?.note.id ?? null;
   const visibleDraftIds = new Set(
     drafts
       .filter((draft) => {
-        const draftNoteId = draft.source?.noteId ?? requestDraftScopes[draft.id] ?? null;
+        const draftNoteId = draft.source?.noteId ?? null;
         return draftNoteId === currentNoteId || (currentNoteId === null && draft.source?.deleted);
       })
       .map((draft) => draft.id),
@@ -300,89 +152,35 @@ export function OrganizeWorkspace({
       aria-label="Organize notes"
       hidden={mode === "plain"}
     >
-      <form
-        id="organize-request-composer"
-        className="organize-request-form space-y-2"
-        aria-label="Draft from request"
-        hidden={!requestComposerOpen || reviewingDraft}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void startRequest();
-        }}
-      >
-        <div className="space-y-1.5">
-          <Label htmlFor="organize-request-input">Request or rough text</Label>
-          <Textarea
-            ref={requestInputRef}
-            id="organize-request-input"
-            rows={2}
-            value={requestText}
-            disabled={!enabled || !loaded || starting || restoringRunId !== null}
-            placeholder="Describe a note or paste rough text..."
-            onChange={(event) => {
-              pendingStarts.current.delete("request");
-              setRequestText(event.target.value);
-            }}
-          />
-        </div>
-        {requestTooLong && (
-          <p role="alert" className="text-sm">
-            Use 100,000 characters or fewer for your request. Your text is preserved.
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            type="submit"
-            size="sm"
-            disabled={
-              !enabled || !loaded || starting || restoringRunId !== null || !requestSubmittable
-            }
-          >
-            {starting ? "Starting..." : "Create draft"}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => setRequestComposerOpen(false)}
-          >
-            Hide request
-          </Button>
-        </div>
-      </form>
-
       {!reviewingDraft && recoverableRequests.length > 0 && (
         <section
           aria-label="Recoverable failed requests"
           className="organize-recoverable-banner space-y-2"
         >
-          <p className="text-sm">
-            {recoverableRequests.length === 1
-              ? "A previous draft request failed. Restore its exact text to retry."
-              : `${recoverableRequests.length} previous draft requests failed. Restore one to retry.`}
-          </p>
+          <p className="text-sm">Copy a failed request to retry it in chat.</p>
           <ul className="organize-recoverable-list">
-            {recoverableRequests.map((item) => (
-              <li key={item.runId} className="flex flex-wrap items-center gap-3">
+            {recoverableRequests.map(({ runId }, index) => (
+              <li key={runId}>
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={!enabled || starting || restoringRunId !== null}
-                  onClick={() => {
-                    if (requestText.length > 0) {
-                      focusAfterReplace.current = false;
-                      setReplaceRequestId(item.runId);
-                    } else void restoreFailedRequest(item.runId);
-                  }}
+                  size="sm"
+                  aria-expanded={recovered?.runId === runId}
+                  disabled={!enabled || restoringRunId !== null}
+                  onClick={() => void showFailedRequest(runId)}
                 >
-                  {restoringRunId === item.runId
-                    ? "Restoring request..."
-                    : "Restore failed request"}
+                  {restoringRunId === runId
+                    ? "Loading..."
+                    : recovered?.runId === runId
+                      ? "Hide request"
+                      : "Show failed request"}
+                  {recoverableRequests.length > 1 && ` ${index + 1}`}
                 </Button>
-                <span className="text-sm text-muted-foreground">
-                  Available until{" "}
-                  <time dateTime={item.expiresAt}>{formatNoteTimestamp(item.expiresAt)}</time>
-                </span>
+                {recovered?.runId === runId && (
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap select-text">
+                    {recovered.text}
+                  </pre>
+                )}
               </li>
             ))}
           </ul>
@@ -401,65 +199,29 @@ export function OrganizeWorkspace({
           </Button>
         </div>
       )}
-      <AlertDialog
-        open={replaceRequestId !== null}
-        onOpenChange={(open) => {
-          if (!open && restoringRunId === null) setReplaceRequestId(null);
-        }}
-      >
-        <AlertDialogContent
-          className="notes-dialog"
-          finalFocus={() => (focusAfterReplace.current ? requestInputRef.current : undefined)}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>Replace current request?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Restoring this failed request replaces the text in the composer.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={restoringRunId !== null}>Keep current</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={restoringRunId !== null}
-              onClick={() => {
-                if (replaceRequestId) void restoreFailedRequest(replaceRequestId, true);
-              }}
-            >
-              {restoringRunId === null ? "Replace request" : "Restoring..."}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
       {failure && (
         <div className="space-y-2">
           <p role="alert">{failure}</p>
-          <Button variant="outline" disabled={!enabled || starting} onClick={() => void recover()}>
+          <Button variant="outline" disabled={!enabled} onClick={() => void recover()}>
             Reconnect
           </Button>
         </div>
       )}
       {notice && <p role="status">{notice}</p>}
-      {runs.map((run) => {
-        const input = run.input;
-        const retry = !starting && input ? () => void startRequest(input.text, run) : undefined;
-        return (
-          <RunPanel
-            key={`${run.runId}:${run.attempt ?? 0}`}
-            run={run}
-            client={client}
-            enabled={enabled}
-            onDraft={receiveDraft}
-            onFailed={handleRunFailed}
-            onRetry={retry}
-            onDismiss={() => {
-              finishedRuns.current.add(run.runId);
-              pendingStarts.current.delete(run.runId);
-              setRuns((current) => current.filter((item) => item.runId !== run.runId));
-            }}
-          />
-        );
-      })}
+      {runs.map((run) => (
+        <RunPanel
+          key={run.runId}
+          run={run}
+          client={client}
+          enabled={enabled}
+          onDraft={receiveDraft}
+          onFailed={refreshRecoverableRequests}
+          onDismiss={() => {
+            finishedRuns.current.add(run.runId);
+            setRuns((current) => current.filter((item) => item.runId !== run.runId));
+          }}
+        />
+      ))}
       {otherDraftCount > 0 && (
         <Button
           type="button"
@@ -522,7 +284,6 @@ function RunPanel({
   enabled,
   onDraft,
   onDismiss,
-  onRetry,
   onFailed,
 }: {
   run: Run;
@@ -530,8 +291,7 @@ function RunPanel({
   enabled: boolean;
   onDraft: (runId: string, draft: NoteDraft) => void;
   onDismiss: () => void;
-  onRetry?: () => void;
-  onFailed?: (input?: RunInput) => void;
+  onFailed: () => void;
 }) {
   const [state, setState] = useState<OrganizeRunResponse | null>(null);
   const [failedRead, setFailedRead] = useState(false);
@@ -545,21 +305,10 @@ function RunPanel({
     if (!enabled) return;
     let active = true;
     let cancelNext = () => {};
-    const enrichDraft = async (draft: NoteDraft): Promise<NoteDraft> => {
-      if (draft.original !== undefined && draft.generation !== undefined) return draft;
-      try {
-        return await client.readDraft(draft.id, { includeOriginal: true });
-      } catch {
-        return draft;
-      }
-    };
     const recoveredDraft = async () => {
       const work = await client.list({ includeRequests: true });
       const found = work.drafts.find((item) => item.id === run.runId);
-      if (active && found) {
-        const enriched = await enrichDraft(found);
-        if (active) onDraft(run.runId, enriched);
-      }
+      if (active && found) onDraft(run.runId, found);
       return found !== undefined;
     };
     const poll = async () => {
@@ -573,8 +322,7 @@ function RunPanel({
         setState(result);
         setFailedRead(false);
         if (result.status === "draft") {
-          const handedOff = await client.handoff(run.runId);
-          const draft = await enrichDraft(handedOff);
+          const draft = await client.handoff(run.runId);
           if (active) onDraft(run.runId, draft);
           return;
         }
@@ -588,7 +336,7 @@ function RunPanel({
         else {
           if (result.status === "failed" && !reportedFailure.current) {
             reportedFailure.current = true;
-            onFailed?.(run.input);
+            onFailed();
           }
           await recoveredDraft();
         }
@@ -615,7 +363,7 @@ function RunPanel({
       active = false;
       cancelNext();
     };
-  }, [attempt, client, enabled, onDraft, onFailed, run.runId, run.input]);
+  }, [attempt, client, enabled, onDraft, onFailed, run.runId]);
 
   async function cancel() {
     if (cancelLock.current || !enabled) return;
@@ -650,7 +398,7 @@ function RunPanel({
             : state.status === "cancelled"
               ? "Generation cancelled."
               : state.status === "expired"
-                ? "This generation expired or is no longer available."
+                ? "This draft is no longer available."
                 : cleanupPending
                   ? "Cleanup is pending. Your original is unchanged."
                   : "Generation failed. Your request text is preserved.";
@@ -681,16 +429,9 @@ function RunPanel({
           </Button>
         )}
         {terminal ? (
-          <>
-            <Button variant="ghost" size="sm" onClick={onDismiss}>
-              Dismiss generation
-            </Button>
-            {onRetry && (
-              <Button size="sm" disabled={!enabled} onClick={onRetry}>
-                Retry generation
-              </Button>
-            )}
-          </>
+          <Button variant="ghost" size="sm" onClick={onDismiss}>
+            Dismiss generation
+          </Button>
         ) : (
           <Button
             variant="ghost"

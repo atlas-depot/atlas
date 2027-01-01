@@ -12,6 +12,7 @@ import {
 } from "./conversation-answer.ts";
 import type { createConversationCleanupStore } from "./db/conversation-cleanup.ts";
 import type { createConversationTurns } from "./db/conversation-turns.ts";
+import { requestedDraft, wantsSeparateDraft } from "./requested-draft.ts";
 import { noteEditFocus } from "./note-edit-focus.ts";
 import { retryDelayMs } from "../shared/recovery.ts";
 import type { createConversationContextStore } from "./db/conversation-contexts.ts";
@@ -50,7 +51,7 @@ export function composeFocus(
   const selection = selectionBlockIds?.length
     ? ` Selected blocks: the user selected blocks ${JSON.stringify(selectionBlockIds)} of that note and asks for a change to them only.`
     : "";
-  return `Open note: the user is viewing note ${focusNoteId} while asking. Search it first with search_notes noteId "${focusNoteId}", then search all notes.${selection}\n\n${question}`;
+  return `Open note: the user is viewing note ${focusNoteId} while asking. Except for a new draft based solely on user input, search it first with search_notes noteId "${focusNoteId}", then search all notes.${selection}\n\n${question}`;
 }
 
 /** Several accepted inputs become one question so one answer can address them together. */
@@ -64,6 +65,7 @@ function finalization(
   observation: Exclude<AnswerObservation, { status: "running" }>,
   turn: Turn,
   focus: NoteEditFocus | null,
+  applyRequest: ReturnType<typeof requestedDraft>,
 ) {
   const incomplete = (reason: "failed" | "cancelled", text: string) => ({
     status: "incomplete" as const,
@@ -82,9 +84,20 @@ function finalization(
     { openNote: observation.openNote, focus },
   );
   // An invented source or a malformed result is a failed attempt, never a published answer.
+  // The reason is a fixed code: it names the check that refused, never any of the reply.
+  if (!resolved.ok)
+    console.error("Conversation answer rejected.", { turnId: turn.id, reason: resolved.reason });
   return resolved.ok
     ? {
         ...resolved.answer,
+        ...(resolved.answer.status === "completed" && resolved.answer.noteDraft && applyRequest
+          ? { noteDraft: applyRequest(resolved.answer.noteDraft) }
+          : {}),
+        ...(resolved.answer.status === "completed" &&
+        resolved.answer.noteDraft &&
+        observation.generation
+          ? { generation: observation.generation }
+          : {}),
         expectedVersion: turn.checkpointVersion,
         provenanceComplete: true,
         sourceDependencies: mergeDependencies(
@@ -281,7 +294,12 @@ export function createConversationAnswers({
         await contexts.recover(owner, conversationId, turn.id, "source_changed");
         return void (await fail(owner, conversationId, turn));
       }
-      const receipt = await runtime.submit(sessionId, turn.id, question);
+      const receipt = await runtime.submit(
+        sessionId,
+        turn.id,
+        question,
+        wantsSeparateDraft(openingInputs),
+      );
       if (receipt.status !== "delivered") {
         await contexts.recover(
           owner,
@@ -320,6 +338,7 @@ export function createConversationAnswers({
       },
       // The newest accepted input decides which note this attempt may propose changes to.
       focus: noteEditFocus(inputs),
+      applyRequest: requestedDraft(inputs),
       runtime,
       sessionId,
       deliveryId,
@@ -351,7 +370,12 @@ export function createConversationAnswers({
       }
       if (observation.status === "expired")
         await contexts.recover(owner, conversationId, turn.id, "runtime_expired");
-      await turns.finalize(owner, conversationId, turn.id, finalization(observation, turn, focus));
+      await turns.finalize(
+        owner,
+        conversationId,
+        turn.id,
+        finalization(observation, turn, focus, bound.applyRequest),
+      );
       // The model sometimes writes its preview text and stops without the reply. Nothing was
       // wrong with the inputs, so they are repeated once in a fresh session through the same
       // path as a user's Retry. A retry is never retried, and one that cannot start (paused

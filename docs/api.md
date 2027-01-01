@@ -55,7 +55,7 @@ ownership from authentication and uses the same Qwen query encoding profile as t
 Client-supplied owner, note, vector and model fields are rejected.
 
 `200` returns `{ candidates: [{ text, source, score }], coverage: { ready, pending, failed } }`.
-Array order is rank. `score` is cosine similarity for ranking, not confidence that a passage
+Array order is rank. Manual search breaks close semantic matches using distinct query terms within a semantic-only group. It preserves lexical boundaries and original similarity scores. Chat retrieval keeps the original ranking. `score` is cosine similarity for ranking, not confidence that a passage
 answers the query. `source` is the existing revision-bound block or Markdown passage reference.
 Only live owned passages whose revision, text and source still match are returned. A bounded
 overfetch can result in fewer than the requested limit. Empty candidates do not prove semantic
@@ -93,6 +93,8 @@ search is rejected.
 | `POST /api/conversations/:id/resume`, empty body | `200 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/retry`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/regenerate`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
+
+An explicit request to create a note can produce a [chat draft](../shared/chat-drafts.ts) on an assistant message. Send `PUT /api/conversations/:id/messages/:messageId/note-draft` with `{ title, content, revision, save }`. With `save: false`, the draft stays in the chat. With `save: true`, the server creates a separate note and replaces the draft with a receipt. Retrying the same save cannot duplicate the note. Conflicting edits return `409`. Chat drafts have no timer. Deleting the conversation removes the request and any unsaved draft. Saved notes survive. To discard an unsaved draft, submit `{ title, content, revision, save: false, discard: true }`.
 
 Pages default to 50 and allow at most 100 records. Use the returned cursor unchanged.
 Creation accepts no owner, ID or title. Identical owner/key replay returns the current

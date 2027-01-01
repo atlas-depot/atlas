@@ -85,9 +85,16 @@
   font-weight: 400;
   font-display: swap;
 }
+.bn-editor [data-content-type="codeBlock"],
+.code-language-popup {
+  --code-surface: light-dark(#f6f6f6, #1e1e2e);
+  --code-text: light-dark(#4c4f69, #cdd6f4);
+  --code-muted: light-dark(#5c5f77, #bac2de);
+  --code-hover: light-dark(#e6e9ef, #313244);
+  background: var(--code-surface);
+  color: var(--code-text);
+}
 .bn-editor [data-content-type="codeBlock"] {
-  background: #1e1e2e;
-  color: #cdd6f4;
   border-radius: 8px;
 }
 .bn-editor [data-content-type="codeBlock"] pre {
@@ -99,9 +106,8 @@
 .bn-editor [data-content-type="codeBlock"] code {
   font-family: "Efe Mono", ui-monospace, monospace;
 }
-.bn-editor [data-content-type="codeBlock"] select {
-  color: #a6adc8 !important;
-  opacity: 1 !important;
+.bn-editor [data-content-type="codeBlock"] .shiki {
+  color: var(--bn-suggestion-token-color, light-dark(var(--shiki-light), var(--shiki-dark)));
 }
 
 .bn-shadcn .bn-color-picker-dropdown {
@@ -154,6 +160,12 @@
 }
 
 @media (max-width: 600px) {
+  /* The mobile block menu sits above the block. Keep it clear of the note tabs. */
+  .bn-editor[contenteditable="true"]
+    > .bn-block-group
+    > .bn-block-outer:first-child:has(> .bn-block > .node-codeBlock) {
+    margin-block-start: 40px;
+  }
   .bn-editor [data-content-type="codeBlock"] pre {
     padding: 60px 14px 16px;
   }
@@ -206,6 +218,21 @@
 }
 .bn-editor .atlas-pending-proposal > :last-child {
   margin-bottom: 0;
+}
+.bn-editor .atlas-pending-proposal:has(table) {
+  overflow-x: auto;
+}
+.bn-editor .atlas-pending-proposal table {
+  width: max-content;
+  border-collapse: collapse;
+}
+.bn-editor .atlas-pending-proposal :is(td, th) {
+  min-width: 7.75rem;
+  max-width: 26rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent);
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 .bn-editor .atlas-pending-proposal ul,
 .bn-editor .atlas-pending-proposal ol {

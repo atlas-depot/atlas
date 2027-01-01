@@ -8,19 +8,24 @@
 #root:has(.atlas-notes-shell) {
   display: flow-root;
   min-height: 100dvh;
-  background: light-dark(#e7e7e8, #0a0a0b);
+  background: light-dark(#fff, #0a0a0a);
 }
 
 .workspace-shell.atlas-notes-shell {
-  --atlas-nav: light-dark(#fbfbfa, #121214);
-  --atlas-selected: light-dark(#ededed, #28282c);
+  --atlas-nav: light-dark(#f9f9f9, #111);
+  --atlas-selected: light-dark(#efefef, rgb(255 255 255 / 9%));
   --atlas-link: light-dark(#254ba7, #abbeff);
-  --atlas-paper: light-dark(#fff, #17171a);
-  --atlas-ink: light-dark(#1e1e20, #f1f1f2);
-  --atlas-muted: light-dark(#5d5d62, #ababb2);
-  --atlas-line: light-dark(#ececec, #2a2a2e);
-  --atlas-chat-bubble: light-dark(#eee, #28282c);
-  --atlas-chat-composer: light-dark(#f7f7f7, #1e1e21);
+  --atlas-paper: light-dark(#fff, #0a0a0a);
+  --atlas-ink: light-dark(#0d0d0d, #f2f2f2);
+  --atlas-muted: light-dark(#6b6b6b, #a6a6a6);
+  --atlas-line: light-dark(#ebebeb, rgb(255 255 255 / 8%));
+  --atlas-chat-bubble: light-dark(#f3f3f2, #1f1f1f);
+  --atlas-chat-composer: light-dark(#f7f7f7, #1c1c1c);
+  /* A surface that floats over the page: the Ask bar, the answer above it, the search window. */
+  --atlas-float: light-dark(#fff, #1c1c1c);
+  --atlas-float-shadow:
+    0 0 0 1px var(--atlas-line), 0 12px 40px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 60%)),
+    inset 0 1px 0 light-dark(transparent, rgb(255 255 255 / 5%));
   --background: var(--atlas-paper);
   --foreground: var(--atlas-ink);
   --muted-foreground: var(--atlas-muted);
@@ -29,20 +34,19 @@
   --card-foreground: var(--foreground);
   --accent: var(--atlas-selected);
   --accent-foreground: var(--foreground);
-  --atlas-nav-width: 252px;
-  --atlas-chat-width: 352px;
+  --atlas-nav-width: 272px;
+  --atlas-column: 724px;
+  /* Composer, quick actions, gap and breathing room below the scrollable note. */
+  --atlas-ask-space: calc(max(12px, env(safe-area-inset-bottom)) + 112px);
   position: relative;
   display: flex;
   flex-direction: column;
   width: auto;
   min-height: 0;
-  height: calc(100dvh - 48px);
-  margin: 24px;
+  height: 100dvh;
   overflow: clip;
-  border-radius: 22px;
   background: var(--background);
   color: var(--foreground);
-  box-shadow: 0 12px 40px #0000001a;
   font-family: Inter, system-ui, sans-serif;
 }
 
@@ -88,12 +92,14 @@
   align-items: stretch;
 }
 
-.workspace-shell.atlas-notes-shell[data-chat-view="sidebar"] .notes-body {
-  grid-template-columns: var(--atlas-nav-width) minmax(0, 1fr) var(--atlas-chat-width);
+/* Chat shares the content column: a card over the Ask bar, or the whole column when full. */
+.workspace-shell.atlas-notes-shell[data-chat-view="fullscreen"] .notes-body {
+  grid-template-columns: var(--atlas-nav-width) minmax(0, 1fr);
 }
 
-.workspace-shell.atlas-notes-shell[data-chat-view="fullscreen"] .notes-body {
-  grid-template-columns: minmax(0, 1fr);
+.atlas-notes-shell .chat-workspace,
+.atlas-notes-shell .atlas-library {
+  grid-area: 1 / 2;
 }
 
 .atlas-navigation {
@@ -126,8 +132,9 @@
 .atlas-brand {
   gap: 8px;
   padding-inline-start: 6px;
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
@@ -138,35 +145,78 @@
   outline-offset: -1px;
 }
 
-.atlas-brand small {
+.atlas-navigation .atlas-capture kbd {
+  margin-inline-start: auto;
   color: var(--muted-foreground);
+  font: inherit;
   font-size: 12px;
-  font-weight: 450;
 }
 
-.atlas-navigation .atlas-capture {
-  justify-content: flex-start;
-  gap: 10px;
-  height: 39px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-  box-shadow: none;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  font-weight: 450;
+.atlas-navigation .atlas-capture:not(:hover, :focus-visible) kbd {
+  opacity: 0;
 }
 
 .atlas-nav-content {
+  display: grid;
+  flex: none;
+  gap: 2px;
+}
+
+.atlas-nav-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Saved chats, listed by chat itself: the navigation only gives them their place. */
+.atlas-nav-threads {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
 }
 
-/* An open notes or search panel follows the items directly instead of the foot. */
-.atlas-navigation:has(> .atlas-navigator:not([hidden])) .atlas-nav-content {
-  flex: none;
+.atlas-nav-threads:empty,
+.atlas-navigation[data-collapsed="true"] .atlas-nav-threads {
+  display: none;
+}
+
+.atlas-nav-threads .chat-history-title {
+  margin: 8px 10px 6px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 450;
+}
+
+.atlas-nav-threads .chat-conversation-item {
+  border-radius: 10px;
+}
+
+.atlas-nav-threads .chat-conversation-item:is(:hover, :focus-within, :has([aria-current])) {
+  background: var(--atlas-selected);
+}
+
+.atlas-nav-threads .chat-conversation-item button {
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.atlas-nav-threads .chat-conversation-select {
+  padding-inline-start: 10px;
+}
+
+.atlas-nav-threads svg {
+  width: 16px;
+  height: 16px;
+}
+
+.atlas-nav-threads :is(.chat-list-empty, .chat-list-status) {
+  padding-inline: 10px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 18px;
 }
 
 /* Expanded, the account icon starts on the same line as the item icons. */
@@ -182,10 +232,10 @@
   justify-content: flex-start;
   gap: 11px;
   padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13.5px;
+  border-radius: 10px;
+  font-size: 14px;
   line-height: 18px;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -196,14 +246,13 @@
   flex: none;
 }
 
-.atlas-nav-item[data-current="true"],
-.atlas-nav-item[aria-expanded="true"]:not([title="Chat"]) {
+.atlas-nav-item[aria-expanded="true"] {
   background: var(--atlas-selected);
   color: var(--foreground);
 }
 
 /* Collapsed, the header shares the 44px column of the items so every icon centers on one axis. */
-.atlas-navigation[data-collapsed="true"] .atlas-nav-header {
+.atlas-navigation[data-collapsed="true"] :is(.atlas-nav-header, .atlas-nav-tools) {
   flex-direction: column;
   justify-content: flex-start;
   align-items: center;
@@ -215,7 +264,7 @@
 }
 
 .atlas-navigation[data-collapsed="true"]
-  :is(.atlas-brand span, .atlas-brand small, .atlas-nav-item > span, .atlas-capture > span) {
+  :is(.atlas-brand span, .atlas-nav-item > span, .atlas-capture > kbd) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -229,55 +278,21 @@
   padding-inline: 0;
 }
 
-.atlas-navigation .atlas-navigator {
-  position: absolute;
-  z-index: 1;
-  inset: 12px auto 12px calc(100% + 8px);
-  width: min(324px, calc(100vw - var(--atlas-nav-width) - 70px));
-  max-height: max-content;
-  overflow: auto;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow: 0 8px 24px #00000020;
-}
-
-.atlas-navigation .atlas-navigator[hidden],
-.atlas-notes-shell[data-chat-view="fullscreen"] .atlas-navigation {
-  display: none;
-}
-
 .atlas-notes-shell .workspace-content {
   grid-area: 1 / 2;
   align-content: start;
   min-height: 0;
   overflow: auto;
-  padding: 64px clamp(32px, 7vw, 96px) 24px;
-}
-
-.atlas-notes-shell[data-chat-view="sidebar"] .workspace-content {
-  padding-inline: max(32px, calc((100% - 640px) / 2));
+  /* The Ask bar keeps its own distance from the foot. */
+  padding: 64px clamp(32px, 7vw, 96px) 0;
 }
 
 /* One centered column, whether the navigation or chat is open or not. */
 .atlas-notes-shell .workspace-content > * {
   grid-row: auto;
   width: 100%;
-  max-width: 724px;
+  max-width: var(--atlas-column);
   margin-inline: auto;
-}
-
-.atlas-notes-shell[data-chat-view="sidebar"] .workspace-content > * {
-  max-width: 640px;
-}
-
-.atlas-notes-shell[data-nav-collapsed="true"][data-chat-view="sidebar"] .workspace-content {
-  padding-inline: max(32px, calc((100% - 708px) / 2));
-}
-
-.atlas-notes-shell[data-nav-collapsed="true"][data-chat-view="sidebar"] .workspace-content > * {
-  max-width: 708px;
 }
 
 .atlas-notes-shell .note-editor-plane .document-title {
@@ -330,10 +345,16 @@
 }
 
 .atlas-note-modes button {
+  gap: 5px;
   border-radius: inherit;
   color: var(--muted-foreground);
   font-size: 12px;
   padding-inline: 13px;
+}
+
+.atlas-note-modes button svg {
+  width: 13px;
+  height: 13px;
 }
 
 .atlas-note-modes [aria-pressed="true"] {
@@ -389,13 +410,6 @@
   line-height: 18px;
 }
 
-.enhanced-note-empty {
-  display: grid;
-  justify-items: start;
-  gap: 12px;
-  padding-block: 8px;
-}
-
 /* Text still being written: muted and marked at the edge so it never reads as saved text. */
 .enhanced-note-preview {
   min-width: 0;
@@ -435,7 +449,12 @@
 .atlas-notes-shell .note-actions-anchor > button {
   position: absolute;
   inset: 0 0 auto auto;
-  color: var(--muted-foreground);
+  color: var(--foreground);
+}
+
+.atlas-notes-shell .note-actions-anchor > button svg {
+  width: 20px;
+  height: 20px;
 }
 
 .atlas-notes-shell .note-actions-anchor > button:focus-visible {
@@ -454,6 +473,12 @@
   font-family: inherit;
   font-size: 15px;
   line-height: 25px;
+}
+
+/* Keep the correction next to the rows, above the mobile Ask dock. */
+.atlas-notes-shell .note-editor-plane .rich-note-editor:has(> .typed-table-action) .bn-editor {
+  min-height: 0;
+  padding-block-end: 12px;
 }
 
 .atlas-notes-shell[data-example="false"] .note-editor-plane .rich-note-editor .bn-editor {
@@ -524,42 +549,185 @@
   --background: var(--atlas-paper);
 }
 
-.atlas-notes-shell .chat-workspace-header {
-  min-height: 66px;
-  padding-inline: 17px;
+.atlas-notes-shell .chat-workspace {
+  z-index: 4;
 }
 
-.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-transcript-body {
+.atlas-notes-shell .chat-workspace-header {
+  min-height: 56px;
+  padding-inline: 17px;
+  border-bottom: 0;
+}
+
+/* A dock shares the note column. */
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] {
+  z-index: 6;
+  align-self: end;
+  justify-self: center;
+  width: min(var(--atlas-column), 100% - 64px);
+  overflow: hidden;
+  border-radius: 20px;
+  --chat-bg: var(--atlas-float);
+  background: var(--atlas-float);
+  box-shadow: var(--atlas-float-shadow);
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-workspace-header {
+  min-height: 44px;
+  padding-inline: 14px 8px;
+}
+
+/* The heading takes focus only so a reader starts at the top of the chat; it is not a control. */
+.atlas-notes-shell .chat-workspace-header h2 {
+  outline: none;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-workspace-header h2 {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 450;
+}
+
+/* The Ask bar below is the dock's composer. Its own returns to hold a message that failed, and
+   during a review, when the review bar takes the Ask bar's place. */
+.atlas-notes-shell:not([data-reviewing])
+  .chat-workspace[data-chat-presentation="dock"]:not([data-unsent])
+  .chat-composer-form,
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-ai-notice {
+  display: none;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-thread-column {
+  --chat-gutter: 20px;
+}
+
+/* The library: every note as a row, in place of the open note. */
+.atlas-notes-shell .atlas-library {
+  z-index: 46;
+  min-height: 0;
+  overflow: auto;
+  padding: 56px clamp(32px, 7vw, 96px) 24px;
+  background: var(--background);
+}
+
+.atlas-library .workspace-note-list {
+  max-width: var(--atlas-column);
+  margin-inline: auto;
+  gap: 16px;
+}
+
+.atlas-library .workspace-note-list h2 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.atlas-library .workspace-note-list ul {
+  gap: 0;
+  margin-inline: -12px;
+}
+
+.atlas-library .note-list-item {
+  position: relative;
+  gap: 2px;
+  padding: 12px 12px;
+  border-radius: 12px;
+}
+
+.atlas-library .note-list-item + .note-list-item::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  border-top: 1px solid var(--border);
+}
+
+.atlas-library .note-list-item:is(:hover, :focus-within) {
+  background: var(--atlas-nav);
+}
+
+.atlas-library .note-list-item:is(:hover, :focus-within)::before,
+.atlas-library .note-list-item:is(:hover, :focus-within) + .note-list-item::before {
+  display: none;
+}
+
+/* The whole row opens the note. */
+.atlas-notes-shell .atlas-library .note-list-button {
+  position: static;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.atlas-library .note-list-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.atlas-library .note-list-meta {
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* Search opens over the workspace, from the magnifier in the navigation. */
+.atlas-search-backdrop {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  background: light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 45%));
+}
+
+.atlas-search-dialog {
+  position: fixed;
+  z-index: 61;
+  inset: 12dvh auto auto 50%;
+  width: min(640px, 100vw - 32px);
+  max-height: 72dvh;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 20px;
+  background: var(--atlas-float);
+  box-shadow: var(--atlas-float-shadow);
+  color: var(--foreground);
+  transform: translateX(-50%);
+}
+
+.atlas-search-dialog .note-search-form {
+  border: 0;
+}
+
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-transcript-body {
   gap: 18px;
   padding-block: 20px;
   font-size: 13px;
   line-height: 20px;
 }
 
-.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-message-list {
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-message-list {
   gap: 18px;
 }
 
-.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-message-item.is-user {
-  max-width: min(260px, 92%);
-  padding: 10px 12px;
-  border-radius: 10px 10px 3px 10px;
-}
-
-.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form {
-  padding: 4px;
-  border-radius: 9px;
+/* Radii nest: the composer is a pill, so every control inside it is a circle or a pill. */
+.atlas-notes-shell .chat-workspace .chat-composer-form {
   background: var(--atlas-chat-composer);
 }
 
-.atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-input {
-  font-size: 13px;
+.atlas-notes-shell .chat-workspace :is(.chat-send, .chat-steer) {
+  border-radius: 999px;
 }
 
 .atlas-notes-shell .chat-workspace .chat-send {
-  border-radius: 7px;
   background: var(--chat-button);
   color: var(--chat-on-button);
+}
+
+/* The dock's own composer appears only to hold a failed message, inside the card's padding. */
+.atlas-notes-shell .chat-workspace[data-chat-presentation="dock"] .chat-composer-form {
+  margin: 0 12px 12px;
 }
 
 .atlas-notes-shell .chat-workspace .chat-citation-marker {
@@ -584,40 +752,6 @@
   /* The note's actions button sits at the title's end; long titles stop before it. */
   .atlas-notes-shell .atlas-original-heading .note-title-row {
     padding-inline-end: 52px;
-  }
-
-  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form {
-    --chat-action-size: 39px;
-    margin-bottom: 17px;
-  }
-
-  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-composer-form button {
-    min-height: var(--chat-action-size);
-    min-width: var(--chat-action-size);
-  }
-
-  .atlas-notes-shell
-    .chat-workspace[data-chat-presentation="sidebar"]
-    .chat-send:not(:has(.chat-send-label)) {
-    position: relative;
-    background: transparent;
-  }
-
-  .atlas-notes-shell
-    .chat-workspace[data-chat-presentation="sidebar"]
-    .chat-send:not(:has(.chat-send-label))::before {
-    content: "";
-    position: absolute;
-    inset: 50% auto auto 50%;
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
-    background: var(--chat-button);
-    transform: translate(-50%, -50%);
-  }
-
-  .atlas-notes-shell .chat-workspace[data-chat-presentation="sidebar"] .chat-send > svg {
-    position: relative;
   }
 }
 
@@ -673,12 +807,33 @@
     background: #00000066;
   }
 
-  .atlas-notes-shell .atlas-navigation[data-collapsed="false"] .atlas-navigator:not([hidden]) {
-    position: static;
+  .atlas-notes-shell[data-chat-view="fullscreen"] .atlas-navigation {
+    display: none;
+  }
+
+  /* The closed drawer is its menu button alone; search sits beside the Ask bar. */
+  .atlas-navigation[data-collapsed="true"] .atlas-nav-search {
+    display: none;
+  }
+
+  .atlas-notes-shell :is(.chat-workspace, .atlas-library) {
+    grid-area: 2 / 1;
+  }
+
+  .atlas-notes-shell[data-chat-view="fullscreen"] .chat-workspace {
+    grid-area: 1 / 1;
+  }
+
+  .atlas-notes-shell .atlas-library {
+    padding: 24px 20px;
+  }
+
+  .atlas-notes-shell .atlas-search-dialog {
+    inset: 0;
     width: auto;
     max-height: none;
-    flex: 1 1 auto;
-    box-shadow: none;
+    border-radius: 0;
+    transform: none;
   }
 
   /* The note's actions sit in the top bar, opposite the menu button. */
@@ -706,17 +861,6 @@
   }
 }
 
-@media (min-width: 1024px) {
-  .atlas-notes-shell .atlas-navigation[data-collapsed="false"] .atlas-navigator:not([hidden]) {
-    position: static;
-    width: auto;
-    min-height: 110px;
-    max-height: 47%;
-    flex: 0 1 auto;
-    box-shadow: none;
-  }
-}
-
 @media (max-width: 340px) {
   .atlas-edited span {
     display: none;
@@ -734,21 +878,6 @@
   }
 }
 
-.atlas-capture kbd {
-  margin-inline-start: auto;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: var(--atlas-selected);
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: 11px;
-  line-height: 14px;
-}
-
-.atlas-navigation[data-collapsed="true"] .atlas-capture kbd {
-  display: none;
-}
-
 @media (max-width: 1023px) {
   .atlas-notes-shell .atlas-capture kbd {
     display: none;
@@ -760,36 +889,107 @@
 }
 
 /* The note's bottom bar: one Ask pill floating over the end of the page. */
+/* The note fills the column so the Ask bar rests at its foot, under the chat dock, however
+   short the note is. */
+.atlas-notes-shell .workspace-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.atlas-notes-shell .workspace-content > * {
+  flex: none;
+}
+
+.atlas-notes-shell .workspace-content > .note-detail {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.atlas-notes-shell .workspace-content > .note-detail > * {
+  flex: none;
+}
+
+/* Keep long notes clear of the controls even with the conversation closed. */
+.atlas-notes-shell:not([data-chat-view])
+  .workspace-content:has(.note-ask):not(:has(.note-comparison)) {
+  margin-block-end: var(--atlas-ask-space);
+}
+
 .note-ask {
-  position: sticky;
+  position: absolute;
+  inset-inline: calc(var(--atlas-nav-width) + 20px) 20px;
+  margin-inline: auto;
+  max-width: var(--atlas-column);
   z-index: 5;
   inset-block-end: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-ask-row {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin-block-start: 24px;
+  width: 100%;
+}
+
+.note-ask-quick {
+  display: flex;
+  gap: 6px;
+  width: min(100%, var(--atlas-column));
+  /* One row at any width: it scrolls sideways, with room for each action's outline. */
+  padding: 1px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.note-ask-quick button {
+  flex: none;
+}
+
+.note-ask-quick button {
+  gap: 5px;
+  height: 28px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  background: var(--atlas-float);
+  box-shadow: 0 0 0 1px var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.note-ask-quick button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.note-ask-quick button svg {
+  width: 13px;
+  height: 13px;
 }
 
 .note-ask-bar {
   display: flex;
-  flex: 0 1 640px;
+  flex: 0 1 var(--atlas-column);
   align-items: center;
   gap: 6px;
   min-width: 0;
   height: 48px;
-  padding-inline: 18px 7px;
+  padding-inline: 20px 7px;
   border-radius: 999px;
-  background: var(--atlas-nav);
-  box-shadow:
-    0 0 0 1px var(--border),
-    0 8px 24px #0000001f;
+  background: var(--atlas-float);
+  box-shadow: var(--atlas-float-shadow);
 }
 
 .note-ask-bar:focus-within {
   box-shadow:
     0 0 0 1px var(--muted-foreground),
-    0 8px 24px #0000001f;
+    0 12px 40px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 60%));
 }
 
 .note-ask-bar input {
@@ -834,4 +1034,163 @@
   font-size: 0.75rem;
   line-height: 1.5rem;
   white-space: nowrap;
+}
+
+/* One card per note. Each passage opens at its own location. */
+.atlas-search-dialog .note-search-candidate-list {
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.atlas-search-dialog .note-search-card + .note-search-card {
+  border-top: 1px solid var(--border);
+}
+.atlas-search-dialog .note-search-passage {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.atlas-search-dialog .note-search-passage:disabled {
+  cursor: default;
+}
+.atlas-search-dialog .note-search-passage:is(:enabled:hover, :focus-visible, [aria-current]) {
+  background: var(--atlas-selected);
+}
+.atlas-search-dialog .note-search-passage:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.note-search-heading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.note-search-heading strong {
+  font-size: 15px;
+  font-weight: 500;
+}
+.note-search-heading time {
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.note-search-heading svg {
+  font-size: 15px;
+  color: var(--muted-foreground);
+}
+.atlas-search-dialog .note-search-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 19px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Feedback is one quiet line. A notice about how the results were found is not shown beside
+   them: it stays available to assistive technology. */
+.atlas-search-dialog .note-search-feedback {
+  gap: 8px;
+  padding: 4px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.atlas-search-dialog .note-search-feedback button {
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--foreground);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.atlas-search-dialog .note-search-feedback:has(.note-search-notice) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.atlas-search-dialog .note-search-query-summary {
+  padding-inline: 12px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+/* In the library a note's own text needs no label: only AI-generated notes are marked. */
+.atlas-library .note-list-meta [data-authorship="user"],
+.atlas-library .note-list-meta [data-authorship="user"] + span {
+  display: none;
+}
+
+/* The open note's menu belongs to the note, which the library covers. */
+.atlas-notes-shell:has(.atlas-library) .note-actions-anchor {
+  visibility: hidden;
+}
+
+/* Reserve the dock's actual height outside the note's scrollport. This keeps both
+   scrollIntoView and the editor's caret tracking clear of chat as messages arrive. */
+.atlas-notes-shell[data-chat-view="dock"] .notes-body {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+
+.atlas-notes-shell[data-chat-view="dock"] :is(.atlas-navigation, .atlas-library) {
+  grid-row: 1 / -1;
+}
+
+.atlas-notes-shell[data-chat-view="dock"] .chat-workspace {
+  grid-row: 2;
+  max-height: min(42dvh, 400px);
+  margin-block: 12px var(--atlas-ask-space);
+}
+
+.atlas-notes-shell[data-chat-view="dock"][data-reviewing] .chat-workspace {
+  margin-block-end: 12px;
+}
+
+.atlas-notes-shell[data-chat-view="dock"] .atlas-review {
+  grid-row: 3;
+}
+
+.atlas-notes-shell[data-chat-view="dock"] .workspace-content {
+  scroll-padding-block: 8px;
+}
+
+.atlas-notes-shell[data-chat-view="dock"] .atlas-pending-current {
+  scroll-margin-block: 8px;
+}
+
+/* During conflict review the empty typing area must not push the saved copy below the fold. */
+.atlas-notes-shell .note-detail:has(> .note-comparison) .rich-note-editor .bn-editor {
+  min-height: 0;
+}
+.atlas-notes-shell .note-comparison ~ .note-ask {
+  position: static;
+  width: 100%;
+  margin-block-start: 24px;
+}
+
+/* While another note loads, the one being left is hidden rather than shown under the new address. */
+.workspace-shell.atlas-notes-shell
+  .note-detail[data-opening]
+  :is(.atlas-original-heading, .atlas-original-editor, .enhanced-note, .atlas-edited) {
+  visibility: hidden;
 }

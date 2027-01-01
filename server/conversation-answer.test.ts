@@ -72,6 +72,25 @@ it("publishes explicit general knowledge without inventing a source", () => {
   });
 });
 
+it("keeps the editable draft out of the answer text and distinct from an edit or a fact", () => {
+  const noteDraft = { title: "Review checklist", markdown: "- Check the source links." };
+  const result = { status: "completed", claims: [], missingEvidence: "", noteDraft };
+  expect(isGeneralKnowledgeOnly(result)).toBe(false);
+  expect(resolveAnswer(result, [])).toEqual({
+    ok: true,
+    answer: { status: "completed", text: "Draft ready for review.", citations: [], noteDraft },
+  });
+  for (const invalid of [
+    { ...result, noteEdit: { summary: "Replace.", operations: [{ op: "append", markdown: "x" }] } },
+    { ...result, status: "no-support", missingEvidence: "Unknown." },
+    { ...result, noteDraft: { ...noteDraft, markdown: " " } },
+    { ...result, noteDraft: { ...noteDraft, title: "a".repeat(257) } },
+    { ...result, noteDraft: { ...noteDraft, noteId: source.noteId } },
+  ]) {
+    expect(resolveAnswer(invalid, [])).toEqual({ ok: false, reason: "malformed_result" });
+  }
+});
+
 it("validates public citations separately and returns the provider's web source record", () => {
   const webSource = {
     kind: "web" as const,

@@ -414,7 +414,7 @@ await test("an unhandled steering delivery cannot be credited with the opening t
   assert.equal(observeAnswer(events, deliveries).status, "result");
 });
 
-await test("only a fully general-knowledge reply can skip retrieval", () => {
+await test("only a fully general-knowledge reply or a standalone creative draft can skip retrieval", () => {
   const publicFact = {
     basis: "general-knowledge",
     text: "A triangle has three sides.",
@@ -448,6 +448,18 @@ await test("only a fully general-knowledge reply can skip retrieval", () => {
     data: { callId: "notes-1", outcome: "failed" },
   });
   assert.deepEqual(read(general, [notes[0]!, failedLookup]), { status: "failed", text: "" });
+
+  const draft = {
+    status: "completed",
+    claims: [],
+    missingEvidence: "",
+    noteDraft: { title: "Review checklist", markdown: "Check the source links." },
+  };
+  assert.deepEqual(read(draft), { status: "result", result: draft, evidence: [] });
+  assert.equal(read({ ...draft, claims: answer.claims }).status, "failed");
+  assert.equal(read({ ...draft, missingEvidence: "Unknown." }).status, "failed");
+  const failedRead = search("turn-1", "read-1", "read_open_note", { status: "unavailable" });
+  assert.equal(read(draft, failedRead).status, "failed");
 });
 
 await test("no-support requires a completed note search, including a successful empty search", () => {
@@ -577,6 +589,19 @@ await test("inputs go to the fixed session as the chat principal with a retry ke
   assert.equal(submit?.body.idempotencyKey, "turn-key");
   assert.equal(submit?.body.turnPolicy, undefined);
   assert.equal(typeof submit?.body.outputSchema, "object");
+  await adapter.submit("session-1", "draft-key", "Organize this note into sections", true);
+  const schema = requests[2]?.body.outputSchema as {
+    properties: Record<string, unknown>;
+    anyOf: unknown[];
+  };
+  assert.ok(schema.properties.noteDraft);
+  assert.ok(!("noteEdit" in schema.properties));
+  assert.deepEqual(schema.anyOf, [
+    { required: ["noteDraft"] },
+    { properties: { status: { enum: ["no-support"] } } },
+  ]);
+  assert.deepEqual(steer?.body.outputSchema, submit?.body.outputSchema);
+  assert.notDeepEqual(schema, submit?.body.outputSchema);
   assert.deepEqual(
     { key: steer?.body.idempotencyKey, policy: steer?.body.turnPolicy, text: steer?.body.message },
     { key: "message-key", policy: "steer", text: "Only Monday" },
@@ -880,4 +905,43 @@ await test("each job sees only its own tools: research never joins a chat sessio
     assert.equal(isChatSession(value), chat);
     assert.equal(isOrganizeSession(value), organize);
   }
+});
+
+await test("chat draft generation uses the final reply model and elapsed runtime including tools", () => {
+  const value = {
+    status: "completed",
+    claims: [],
+    missingEvidence: "",
+    noteDraft: { title: "Plan", markdown: "Review." },
+  };
+  const invocation = event({
+    type: "model.started",
+    scope: { turnId: "turn-1" },
+    data: { runId: "first", modelId: "prior" },
+  });
+  const observation = observeAnswer(
+    [
+      consumed("delivery-1", "turn-1"),
+      { ...invocation, meta: { ...invocation.meta, at: "2026-11-10T23:59:58.500Z" } },
+      event({
+        type: "model.started",
+        scope: { turnId: "turn-1" },
+        data: { runId: "last", modelId: "selected" },
+      }),
+      event({
+        type: "content.completed",
+        scope: { turnId: "turn-1" },
+        data: { kind: "result", partId: "draft", runId: "last", value },
+      }),
+      turnSettled("turn-1"),
+      settled("delivery-1", "turn-1"),
+    ],
+    deliveries,
+  );
+  assert.equal(observation.status, "result");
+  assert.deepEqual(observation.generation, {
+    generatedAt: "2026-11-11T00:00:00.000Z",
+    runtimeModelId: "selected",
+    durationMs: 1500,
+  });
 });

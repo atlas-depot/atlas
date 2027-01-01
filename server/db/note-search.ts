@@ -329,3 +329,50 @@ export function createNoteSearchStore(db: Database) {
     },
   };
 }
+
+// Keep prepositions and question words from winning paraphrase ties.
+const fillerWords = new Set(
+  (
+    "the and are for from with who what how where when which why whether this that will can could would should did does our their you your have has was were " +
+    "bir için ile nasıl hangi nedir neden kim nerede ne zaman olan"
+  ).split(" "),
+);
+
+/** Only rerank manual search results, leaving AI evidence retrieval and the raw cosine scores intact. */
+export function rankManualSearch<T extends Pick<SearchCandidate, "text" | "match" | "score">>(
+  query: string,
+  candidates: readonly T[],
+): T[] {
+  const terms = new Set(
+    words(query)
+      .map(foldCase)
+      .filter((word) => word.length > 2 && !fillerWords.has(word)),
+  );
+  const ranked = [...candidates];
+  if (!terms.size) return ranked;
+
+  // One shared word is weak evidence. Three distinct terms can bridge at most 0.05 cosine.
+  function relevance(item: T) {
+    const present = new Set(words(item.text).map(foldCase));
+    let hits = 0;
+    for (const term of terms) if (present.has(term)) hits++;
+    return (item.score ?? -1) + (0.05 * hits) / Math.max(3, terms.size);
+  }
+
+  // A lexical or hybrid match is a boundary: never promote a passage past it.
+  for (let start = 0; start < ranked.length;) {
+    if (ranked[start].match !== "semantic") {
+      start++;
+      continue;
+    }
+    let end = start + 1;
+    while (end < ranked.length && ranked[end].match === "semantic") end++;
+    if (end > start + 1) {
+      const window = ranked.slice(start, end).map((item) => ({ item, weight: relevance(item) }));
+      window.sort((a, b) => b.weight - a.weight);
+      ranked.splice(start, window.length, ...window.map(({ item }) => item));
+    }
+    start = end;
+  }
+  return ranked;
+}

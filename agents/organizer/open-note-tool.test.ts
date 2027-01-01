@@ -3,7 +3,12 @@ import { test } from "node:test";
 import { readOpenNoteEvidence, resolveAnswer } from "../../server/conversation-answer.ts";
 import { projectNotePassages } from "../../server/passages.ts";
 import type { BlockNoteDocument } from "../../shared/document.ts";
-import { OPEN_NOTE_BYTES, openNoteInputSchema, readOpenNote } from "./open-note-tool.ts";
+import {
+  OPEN_NOTE_BYTES,
+  openNoteInputSchema,
+  readOpenNote,
+  UNANCHORED_EDITING,
+} from "./open-note-tool.ts";
 
 const noteId = "389e1044-164c-4931-b054-0384d66b9523";
 const version = `"${noteId}:4"`;
@@ -117,6 +122,39 @@ await test("selected blocks past the projector's passage limit are read whole", 
   assert.deepEqual(ids.slice(0, parts + 1), [...Array<string>(parts).fill("big"), "tail"]);
 });
 
+await test("the model knows which pipe rows are tables without altering the cited passage", async () => {
+  const text = "Task | Status\nCheck sources | Open";
+  const document: BlockNoteDocument = {
+    format: "blocknote",
+    schemaVersion: 1,
+    blocks: [
+      paragraph("prose", "One | Two"),
+      {
+        id: "task-table",
+        type: "table",
+        props: { textColor: "default" },
+        children: [],
+        content: {
+          type: "tableContent",
+          columnWidths: [100, 100],
+          rows: [
+            ["Task", "Status"],
+            ["Check sources", "Open"],
+          ].map((row) => ({
+            cells: row.map((value) => [{ type: "text" as const, text: value, styles: {} }]),
+          })),
+        },
+      },
+    ],
+  };
+  const result = await fixture({ noteId, blockIds: null }, document).run();
+  assert.equal(result.status, "read");
+  if (result.status !== "read") return;
+  assert.equal(result.passages[0].editing, undefined);
+  assert.match(result.passages[1].editing ?? "", /separator row/);
+  assert.equal(readOpenNoteEvidence(result)?.evidence[1].text, text);
+});
+
 await test("without an open note nothing is read or recorded", async () => {
   const none = fixture(null);
   assert.deepEqual(await none.run(), { status: "unavailable", reason: "no_open_note" });
@@ -146,6 +184,8 @@ await test("a legacy Markdown note is readable but offers no block to anchor to"
   const read = readOpenNoteEvidence(output);
   assert.deepEqual(read?.read, { noteId, version, blockIds: [] });
   assert.ok((read?.evidence.length ?? 0) > 0);
+  assert.equal(output.status, "read");
+  if (output.status === "read") assert.equal(output.editing, UNANCHORED_EDITING);
 });
 
 await test("a result naming one note cannot carry blocks of another note or revision", () => {

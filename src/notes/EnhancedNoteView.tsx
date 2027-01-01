@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,14 +13,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { formatNoteTimestamp } from "./note-metadata";
 import { MAX_INSTRUCTION_LENGTH, type EnhancedNote } from "./use-enhanced-note";
 
 const Editor = lazy(() =>
   import("./BlockNoteEditor").then((module) => ({ default: module.BlockNoteEditor })),
 );
-
-const ignore = () => {};
 
 function progress(model: EnhancedNote) {
   const run = model.generating;
@@ -43,10 +40,22 @@ function progress(model: EnhancedNote) {
 export function EnhancedNoteView({
   model,
   hidden,
+  startRequest,
+  sourceDirty,
+  sourceSaving,
   returnFocus,
 }: {
   model: EnhancedNote;
   hidden: boolean;
+  /**
+   * Counts presses of the Enhanced tab. A press starts a generation when the note has no
+   * Enhanced text, or when My notes changed since the text was generated.
+   */
+  startRequest: number;
+  /** My notes holds changes that are not saved yet. */
+  sourceDirty: boolean;
+  /** A save of My notes is in flight. */
+  sourceSaving: boolean;
   /** Where focus goes after the regenerate dialog closes. */
   returnFocus: React.RefObject<HTMLElement | null>;
 }) {
@@ -55,7 +64,7 @@ export function EnhancedNoteView({
   const instructionRef = useRef<HTMLInputElement>(null);
   // The stale line's button opens the dialog in place; the menu's item is gone once it closes.
   const openerRef = useRef<HTMLElement | null>(null);
-  const { current, viewing, generating } = model;
+  const { current, generating } = model;
   const tooLong = instruction.length > MAX_INSTRUCTION_LENGTH;
   const regenerate = () => {
     if (tooLong) return;
@@ -65,19 +74,39 @@ export function EnhancedNoteView({
     });
   };
   const status = progress(model);
+  // Choosing Enhanced is the request to write it, once: a later press writes again only when
+  // My notes changed since. The press waits here for the layer to load and for a save of
+  // My notes to settle, and is dropped once the view is left.
+  const handledRequest = useRef(startRequest);
+  const sectionRef = useRef<HTMLElement>(null);
+  // A failed run is idle. Only a new press can retry it; rerenders consume no requests.
+  const idle = !generating && !model.starting;
+  const empty = !current && idle;
+  // Hand edits to Enhanced are the user's text: those wait for the Regenerate button.
+  const replaceable = current !== null && idle && !model.edited && !model.saveError;
+  const outdated = replaceable && (sourceDirty || current.stale);
+  useEffect(() => {
+    if (handledRequest.current === startRequest) return;
+    // A press made while a draft review covers this view asks for nothing here.
+    const shown = sectionRef.current?.checkVisibility() ?? false;
+    if (hidden || !shown || model.status === "failed" || !(empty || replaceable)) {
+      handledRequest.current = startRequest;
+      return;
+    }
+    if (model.status === "loading") return;
+    // A save of My notes in flight decides whether this version is out of date.
+    if (replaceable && !sourceDirty && (sourceSaving || !model.stalenessKnown)) return;
+    if (!empty && !outdated) {
+      handledRequest.current = startRequest;
+      return;
+    }
+    if (!model.canGenerate) return;
+    handledRequest.current = startRequest;
+    void model.generate();
+  }, [empty, hidden, model, outdated, replaceable, sourceDirty, sourceSaving, startRequest]);
 
   let body: React.ReactNode = null;
-  if (viewing) {
-    body = (
-      <Editor
-        key={`version:${viewing.noteId}:${viewing.version}`}
-        initialContent={viewing.content}
-        disabled
-        onChange={ignore}
-        onValidityChange={ignore}
-      />
-    );
-  } else if (model.preview) {
+  if (model.preview) {
     // Pending text: read only, set apart from saved text, replaced by the published version.
     body = (
       <section className="enhanced-note-preview" aria-label="Enhanced notes being written">
@@ -113,19 +142,16 @@ export function EnhancedNoteView({
     );
   } else if (!generating && !model.starting && !model.generationError) {
     body = (
-      <div className="enhanced-note-empty">
-        <p className="enhanced-note-quiet">
-          Atlas writes a fuller version from your notes. Your notes stay as you wrote them.
-        </p>
-        <Button disabled={!model.canGenerate} onClick={() => void model.generate()}>
-          Enhance notes
-        </Button>
-      </div>
+      <p className="enhanced-note-quiet">
+        Nothing here yet. Select Enhanced again and Atlas writes a fuller version from your notes.
+        Your notes stay as you wrote them.
+      </p>
     );
   }
 
   return (
     <section
+      ref={sectionRef}
       className="enhanced-note"
       aria-label="Enhanced notes"
       aria-busy={
@@ -176,20 +202,7 @@ export function EnhancedNoteView({
           </Button>
         </div>
       )}
-      {model.versionError && <p role="alert">Could not open that version. Try again.</p>}
-      {viewing && (
-        <div className="enhanced-note-line">
-          <p className="enhanced-note-quiet">
-            {`Version ${viewing.version} · `}
-            <time dateTime={viewing.createdAt}>{formatNoteTimestamp(viewing.createdAt)}</time>
-            {" · Read only"}
-          </p>
-          <Button variant="outline" size="sm" onClick={model.showCurrent}>
-            Back to current
-          </Button>
-        </div>
-      )}
-      {!viewing && model.saveError && (
+      {model.saveError && (
         <div className="enhanced-note-line">
           <p role="alert">
             {model.saveError === "conflict"
@@ -209,7 +222,7 @@ export function EnhancedNoteView({
           ) : null}
         </div>
       )}
-      {!viewing && !generating && current?.stale && !model.saveError && (
+      {!generating && current?.stale && !model.saveError && (
         <div className="enhanced-note-line">
           <p className="enhanced-note-quiet">Your notes changed since this was generated.</p>
           <Button
@@ -226,9 +239,7 @@ export function EnhancedNoteView({
         </div>
       )}
       <Suspense fallback={<p className="enhanced-note-quiet">Opening Enhanced notes...</p>}>
-        <div className="enhanced-note-body" data-read-only={viewing ? "" : undefined}>
-          {body}
-        </div>
+        <div className="enhanced-note-body">{body}</div>
       </Suspense>
 
       <AlertDialog
@@ -257,8 +268,8 @@ export function EnhancedNoteView({
               <AlertDialogTitle>Regenerate Enhanced notes?</AlertDialogTitle>
               <AlertDialogDescription>
                 {model.edited
-                  ? "You edited this version. Atlas writes a new version from your notes; your edited version stays in Previous versions."
-                  : "Atlas writes a new version from your notes. This version stays in Previous versions."}
+                  ? "You edited this version. Atlas writes a new version from your notes; your edits stay in Version history."
+                  : "Atlas writes a new version from your notes. This version stays in Version history."}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <div className="enhanced-instruction">

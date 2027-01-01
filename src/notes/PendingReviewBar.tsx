@@ -87,20 +87,24 @@ export function PendingReviewBar({ edits }: { edits: PendingNoteEdits }) {
     return () => document.removeEventListener("keydown", listener, true);
   }, []);
 
-  // The note column keeps its caret and its last lines clear of the bar, whatever its height.
+  // A dock gives the review bar its own row. Otherwise the bar overlays the editor.
+  // Measure their actual overlap, including when switching back from fullscreen chat.
   useEffect(() => {
     const element = bar.current;
     const column = element?.parentElement;
     if (!element || !column) return;
+    const note = column.querySelector(".workspace-content");
+    if (!note) return;
     const measure = () => {
-      const gap = Number.parseFloat(getComputedStyle(element).marginBlockEnd) || 0;
-      const inset = element.offsetHeight + gap + 12;
+      const overlap = note.getBoundingClientRect().bottom - element.getBoundingClientRect().top;
+      const inset = overlap > 0 ? overlap + 12 : 0;
       setBottomInset(inset);
       column.style.setProperty("--atlas-review-inset", `${inset}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    observer.observe(note);
     return () => {
       observer.disconnect();
       setBottomInset(0);

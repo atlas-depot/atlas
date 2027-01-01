@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chatNoteDraftSchema } from "./chat-drafts.ts";
 import { noteTextSchema } from "./document.ts";
 import { answerEvidenceSourceSchema } from "./evidence.ts";
 import { noteEditProposalSchema, noteSelectionSchema } from "./note-edits.ts";
@@ -140,9 +141,13 @@ export const conversationMessageSchema = z.discriminatedUnion("role", [
       claimCitations: claimCitationsSchema.optional(),
       /** Changes proposed for a note, reviewed block by block in that note. Never applied here. */
       noteEdit: noteEditProposalSchema.optional(),
+      noteDraft: chatNoteDraftSchema.optional(),
     })
     .refine((message) => (message.status === "incomplete") === (message.reason !== null))
     .refine((message) => message.noteEdit === undefined || message.status === "completed")
+    .refine(
+      (message) => !message.noteDraft || (message.status === "completed" && !message.noteEdit),
+    )
     .refine(validClaimCitations),
 ]);
 export const activeConversationTurnSchema = z.strictObject({

@@ -1,3 +1,12 @@
+import { noteEnhancementSchema, type NoteEnhancement } from "../../shared/enhancements";
+import {
+  historyLayerSchema,
+  historyListSchema,
+  historySnapshotSchema,
+  type HistoryLayer,
+  type HistorySnapshot,
+  type HistoryVersion,
+} from "../../shared/history";
 import { apiErrorSchema, ifMatchSchema, readRevision } from "../../shared/http";
 import {
   createNoteSchema,
@@ -24,7 +33,20 @@ export interface NotesStore {
   list(): Promise<NoteSummary[]>;
   read(id: string, options?: { includeOriginal?: boolean }): Promise<NoteSnapshot>;
   create(input: CreateNote, key: string): Promise<NoteSnapshot>;
-  update(id: string, input: UpdateNote, etag: string): Promise<NoteSnapshot>;
+  update(
+    id: string,
+    input: UpdateNote,
+    etag: string,
+    options?: { ai: boolean },
+  ): Promise<NoteSnapshot>;
+  history(id: string, layer: HistoryLayer): Promise<HistoryVersion[]>;
+  readHistory(id: string, layer: HistoryLayer, versionId: string): Promise<HistorySnapshot>;
+  restoreHistory(
+    id: string,
+    layer: HistoryLayer,
+    versionId: string,
+    etag: string,
+  ): Promise<NoteSnapshot | NoteEnhancement>;
   delete(id: string, etag: string): Promise<void>;
 }
 
@@ -69,6 +91,9 @@ export function createNotesClient(
     if (result.status !== expectedStatus) throw new Error("Unexpected notes response.");
     return result;
   }
+  function historyPath(id: string, layer: HistoryLayer) {
+    return `/${noteIdSchema.parse(id)}/history/${historyLayerSchema.parse(layer)}`;
+  }
   async function snapshot(result: Response, expectedId?: string): Promise<NoteSnapshot> {
     const note = noteSchema.parse(await result.json());
     const etag = readRevision(result.headers);
@@ -100,15 +125,45 @@ export function createNotesClient(
         ),
       );
     },
-    async update(id, input, etag) {
+    async update(id, input, etag, options) {
       return snapshot(
         await response(`/${noteIdSchema.parse(id)}`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json", "If-Match": ifMatchSchema.parse(etag) },
+          headers: {
+            "Content-Type": "application/json",
+            "If-Match": ifMatchSchema.parse(etag),
+            ...(options?.ai ? { "X-Atlas-Edit": "ai" } : {}),
+          },
           body: JSON.stringify(updateNoteSchema.parse(input)),
         }),
         id,
       );
+    },
+    async history(id, layer) {
+      const result = await response(historyPath(id, layer));
+      return historyListSchema.parse(await result.json()).versions;
+    },
+    async readHistory(id, layer, versionId) {
+      const result = await response(
+        `${historyPath(id, layer)}/${historySnapshotSchema.shape.id.parse(versionId)}`,
+      );
+      const version = historySnapshotSchema.parse(await result.json());
+      if (version.id !== versionId) throw new Error("Unexpected history version.");
+      return version;
+    },
+    async restoreHistory(id, layer, versionId, etag) {
+      const result = await response(
+        `${historyPath(id, layer)}/${historySnapshotSchema.shape.id.parse(versionId)}/restore`,
+        {
+          method: "POST",
+          headers: { "If-Match": ifMatchSchema.parse(etag) },
+        },
+      );
+      if (layer === "plain") return snapshot(result, id);
+      const enhancement = noteEnhancementSchema.parse(await result.json());
+      if (enhancement.noteId !== id || enhancement.etag !== readRevision(result.headers))
+        throw new Error("Unexpected Enhanced revision.");
+      return enhancement;
     },
     async delete(id, etag) {
       await response(

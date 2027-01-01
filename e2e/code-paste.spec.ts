@@ -66,6 +66,44 @@ test.beforeEach(async ({ context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 });
 
+test("code and its language menu follow live theme changes without editing the note", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 450 });
+  await page.emulateMedia({ colorScheme: "light" });
+  const state = await openDocument(page, [
+    {
+      id: "snippet",
+      type: "codeBlock",
+      props: { language: "python" },
+      content: text(python),
+      children: [],
+    },
+  ]);
+  const block = page.locator('[data-content-type="codeBlock"]');
+  const code = block.locator("code.bn-inline-content");
+  const keyword = code.getByText("def", { exact: true });
+  const literal = code.getByText('"Hello "', { exact: true });
+  const trigger = page.getByRole("combobox", { name: "Code language", exact: true });
+  const popup = page.locator(".code-language-popup");
+  await trigger.press("Enter");
+  for (const scheme of ["light", "dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const light = scheme === "light";
+    const surface = light ? "rgb(246, 246, 246)" : "rgb(30, 30, 46)";
+    await expect(block).toHaveCSS("background-color", surface);
+    await expect(code).toHaveCSS("font-family", /Efe Mono/);
+    await expect(keyword).toHaveCSS("color", light ? "rgb(136, 57, 239)" : "rgb(203, 166, 247)");
+    await expect(literal).toHaveCSS("color", light ? "rgb(51, 128, 34)" : "rgb(166, 227, 161)");
+    await expect(trigger).toHaveCSS("color", light ? "rgb(92, 95, 119)" : "rgb(186, 194, 222)");
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    await expect(popup).toHaveCSS("background-color", surface);
+    await expect(popup).toHaveCSS("color", light ? "rgb(76, 79, 105)" : "rgb(205, 214, 244)");
+  }
+  await expect(code).toHaveText(python);
+  expect(state.writes()).toBe(0);
+});
+
 test("unlabelled code guesses once, undoes once and respects explicit Plain text on mobile", async ({
   page,
 }) => {
@@ -314,3 +352,60 @@ test("rich HTML clipboard keeps its formatting when its plain-text fallback cont
   );
   await expect(page.locator("code.bn-inline-content")).toHaveText(python);
 });
+
+for (const width of [375, 1280]) {
+  test(`Figure 7 checks the delimiter before pasting Markdown at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    const state = await openDocument(page);
+    const source =
+      "- Verify sources\n- [Reference](https://example.com)\n\n```js\nconst count = 20\n```\n\n| Task | Status |\n| --- |\n| Check sources | Open |";
+    await paste(page, source);
+    const dialog = page.getByRole("dialog", { name: "Paste Markdown table" });
+    await expect(dialog).toContainText("The second one is missing.");
+    const input = dialog.getByLabel("Markdown source");
+    await expect(input).toHaveValue(source);
+    expect(state.writes()).toBe(0);
+    if (width === 1280) await input.fill(source.replace("| --- |", "| --- | --- |"));
+    await dialog
+      .getByRole("button", { name: width === 1280 ? "Insert" : "Fix and insert" })
+      .click();
+    await expect(page.getByRole("cell", { name: "Open" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Reference" })).toBeVisible();
+    await expect(page.getByText("Verify sources")).toBeVisible();
+    await expect(page.locator("code.bn-inline-content")).toHaveText("const count = 20");
+    await save(page, state);
+  });
+}
+
+for (const width of [375, 1280]) {
+  test(`Figure 7 typed rows at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    const state = await openDocument(page);
+    for (const line of [
+      "Keep this paragraph",
+      "| Task | Status |",
+      "| --- |",
+      "| Check sources | Open |",
+    ]) {
+      await page.keyboard.insertText(line);
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.insertText("Keep this too");
+    await expect(page.getByText(/The second one is missing/)).toBeVisible();
+    if (width === 1280) {
+      await page.getByText("| --- |", { exact: true }).click();
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await page.keyboard.insertText(" --- |");
+      await page.getByRole("button", { name: "Convert to table" }).click();
+    } else await page.getByRole("button", { name: "Fix and convert" }).click();
+    await page.getByRole("cell", { name: "Open" }).click();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Backspace");
+    await page.keyboard.insertText("Done");
+    await save(page, state);
+    await page.reload();
+    await expect(page.getByRole("cell", { name: "Done" })).toBeVisible();
+    await expect(page.getByText("Keep this paragraph")).toBeVisible();
+    await expect(page.getByText("Keep this too")).toBeVisible();
+  });
+}

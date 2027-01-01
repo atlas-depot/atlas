@@ -58,7 +58,12 @@ export function createApp(authenticateRequest: AuthenticateRequest, options: App
   api.use("*", requireAuth(authenticateRequest));
   api.route(
     "/conversations",
-    createConversationRoutes(options.conversations, options.answers, options.onRecoveryNeeded),
+    createConversationRoutes(
+      options.conversations,
+      options.answers,
+      options.onNoteSaved,
+      options.onRecoveryNeeded,
+    ),
   );
   api.route(
     "/notes",

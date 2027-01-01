@@ -1,3 +1,9 @@
+import {
+  chatNoteDraftSchema,
+  chatNoteDraftUpdateSchema,
+  type ChatNoteDraft,
+  type ChatNoteDraftUpdate,
+} from "../../shared/chat-drafts";
 import { apiErrorSchema } from "../../shared/http";
 import {
   conversationHistorySchema,
@@ -69,6 +75,11 @@ export interface ConversationClient {
     messageId: string,
     review: NoteEditReview,
   ): Promise<AssistantConversationMessage>;
+  updateNoteDraft?(
+    id: string,
+    messageId: string,
+    update: ChatNoteDraftUpdate,
+  ): Promise<ChatNoteDraft | null>;
   regenerate(id: string, turnId: string, key: string): Promise<ConversationRead>;
   stop(id: string): Promise<ConversationRead>;
   resume(id: string): Promise<ConversationRead>;
@@ -224,6 +235,20 @@ export function createConversationClient(
       return parsed;
     },
 
+    async updateNoteDraft(id, messageId, update) {
+      const conversation = conversationIdSchema.parse(id);
+      const message = conversationIdSchema.parse(messageId);
+      const response = await sendRequest(`/${conversation}/messages/${message}/note-draft`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(chatNoteDraftUpdateSchema.parse(update)),
+      });
+      if (update.discard && response.status === 204) return null;
+      const draft = chatNoteDraftSchema.parse(await response.json());
+      if (update.save !== (draft.status === "saved")) throw new Error("Unexpected draft response.");
+      return draft;
+    },
+
     async regenerate(id, turnId, key) {
       const conversation = conversationIdSchema.parse(id);
       const turn = conversationIdSchema.parse(turnId);
@@ -281,8 +306,9 @@ export function describeAssistantMessageState(
   if (message.status === "completed") {
     return {
       // A reply that only proposes changes to a note makes no claim to support.
-      badge:
-        message.noteEdit && !message.claimCitations?.length
+      badge: message.noteDraft
+        ? "Note draft"
+        : message.noteEdit && !message.claimCitations?.length
           ? "Suggested changes"
           : message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
             ? "Answer"
@@ -294,10 +320,12 @@ export function describeAssistantMessageState(
   }
   if (message.status === "no-support") {
     return {
-      badge: "No note support",
-      warning: "No supporting passage was found in your indexed notes for this turn.",
+      badge: "Insufficient evidence",
+      warning: null,
       emptyFallback:
-        message.text.trim().length === 0 ? "No supporting passage was found in your notes." : null,
+        message.text.trim().length === 0
+          ? "Your notes don't contain enough information to answer this question."
+          : null,
       isComplete: false,
     };
   }

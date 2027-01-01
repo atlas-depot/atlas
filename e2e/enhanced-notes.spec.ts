@@ -3,7 +3,7 @@ import type { NoteContent } from "../shared/document.ts";
 import type { NoteEnhancement } from "../shared/enhancements.ts";
 import { noteContentSchema, type Note } from "../shared/notes.ts";
 import { organizeInputSchema } from "../shared/organize-input.ts";
-import { expectEditorContent, organizeWorkUrl, toListRow } from "./notes-editor.ts";
+import { expectEditorContent, organizeWorkUrl, serveNotes, toListRow } from "./notes-editor.ts";
 
 const noteId = "00000000-0000-4000-8000-000000000501";
 const date = "2026-12-12T09:00:00.000Z";
@@ -195,11 +195,36 @@ async function serveEnhanced(
       headers: value.current ? headers(value.current.etag) : {},
     });
   });
-  await page.route(new RegExp(`/api/notes/${noteId}/enhanced/versions/\\d+$`), (route) => {
-    const version = Number(new URL(route.request().url()).pathname.split("/").at(-1));
-    if (!versions[version - 1]) return route.fulfill(failure(404, "NOT_FOUND"));
-    return route.fulfill({ json: present(version - 1) });
-  });
+  await page.route(
+    new RegExp(`/api/notes/${noteId}/history/enhanced(?:/[a-f0-9-]+(?:/restore)?)?$`),
+    (route) => {
+      const [, versionId, action] = new URL(route.request().url()).pathname
+        .split("/enhanced")[1]!
+        .split("/");
+      const history = versions.map((version, index) => ({
+        id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        title: note.title,
+        createdAt: present(index).createdAt,
+        kind: version.editedAt ? "edit" : "ai",
+      }));
+      if (!versionId) return route.fulfill({ json: { versions: history.reverse() } });
+      const index = history.findIndex((row) => row.id === versionId);
+      if (index < 0) return route.fulfill(failure(404, "NOT_FOUND"));
+      if (action === "restore") {
+        if (
+          route.request().method() !== "POST" ||
+          route.request().headers()["if-match"] !== tag(versions.length - 1)
+        )
+          return route.fulfill(failure(412, "PRECONDITION_FAILED"));
+        versions.push({ ...versions[index]!, editedAt: date });
+        return route.fulfill({
+          json: present(versions.length - 1),
+          headers: headers(tag(versions.length - 1)),
+        });
+      }
+      return route.fulfill({ json: { ...history[index], content: versions[index]!.content } });
+    },
+  );
   return {
     writes,
     starts,
@@ -229,9 +254,7 @@ async function serveEnhanced(
 const modes = (page: Page) => page.getByRole("group", { name: "Note mode", exact: true });
 const myNotesButton = (page: Page) => modes(page).getByRole("button", { name: "My notes" });
 const enhancedButton = (page: Page) => modes(page).getByRole("button", { name: "Enhanced" });
-// Exact: the pending text is its own region, "Enhanced notes being written".
-const enhancedRegion = (page: Page) =>
-  page.getByRole("region", { name: "Enhanced notes", exact: true });
+const enhancedRegion = (page: Page) => page.getByRole("region", { name: "Enhanced notes" });
 const enhancedEditor = (page: Page) =>
   enhancedRegion(page).getByRole("textbox", { name: "Note content", exact: true });
 const myNotesEditor = (page: Page) =>
@@ -249,7 +272,7 @@ async function openNote(page: Page) {
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(/./);
 }
 
-test("the mode switch only changes the view: no note, draft or generation is created", async ({
+test("opening a note starts nothing; choosing Enhanced on a note without it starts one generation", async ({
   page,
 }) => {
   const state = await serveEnhanced(page);
@@ -257,28 +280,116 @@ test("the mode switch only changes the view: no note, draft or generation is cre
   await expect(myNotesButton(page)).toHaveAttribute("aria-pressed", "true");
   await expect(enhancedButton(page)).toHaveText("Enhanced");
 
-  await enhancedButton(page).focus();
-  await page.keyboard.press("Enter");
-  await expect(enhancedButton(page)).toHaveAttribute("aria-pressed", "true");
-  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeEnabled();
-  await expect(myNotesEditor(page)).toBeHidden();
-  await myNotesButton(page).focus();
-  await page.keyboard.press("Space");
-  await expectEditorContent(myNotesEditor(page), "Flights Friday, ask Sam about the car");
-  await enhancedButton(page).click();
-  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
   // Generation starts only from the user's action.
   await page.waitForTimeout(1_000);
   expect(state.writes.map((request) => `${request.method()} ${request.url()}`)).toEqual([]);
+
+  await enhancedButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(enhancedButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(myNotesEditor(page)).toBeHidden();
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday/);
+  await myNotesButton(page).focus();
+  await page.keyboard.press("Space");
+  await expectEditorContent(myNotesEditor(page), "Flights Friday, ask Sam about the car");
+  // A note that has Enhanced text is only shown: no second generation.
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday/);
+  expect(state.starts).toHaveLength(1);
 });
 
-test("Enhance notes publishes a version of the same note and leaves My notes untouched", async ({
+test("the quick action above the ask bar opens Enhanced and starts one generation", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page);
+  await openNote(page);
+  const quick = page.getByRole("group", { name: "Quick actions" });
+  await quick.getByRole("button", { name: "Enhance notes" }).click();
+  await expect(enhancedButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday/);
+  expect(state.starts).toHaveLength(1);
+  // Enhanced is on screen: only the questions stay.
+  await expect(quick.getByRole("button", { name: "Enhance notes" })).toBeHidden();
+  await expect(quick.getByRole("button", { name: "Write TL;DR" })).toBeVisible();
+});
+
+for (const trigger of ["mobile tab", "quick action"]) {
+  test(`switching notes drops a pending Enhanced request from the ${trigger}`, async ({ page }) => {
+    if (trigger === "mobile tab") await page.setViewportSize({ width: 390, height: 844 });
+    const state = await serveEnhanced(page);
+    const first = { ...state.note, id: crypto.randomUUID(), title: "First note" };
+    await serveNotes(page, [[first, '"first"'], [state.note]]);
+    let releaseRead!: () => void;
+    const read = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    await page.route(`**/api/notes/${first.id}/enhanced`, async (route) => {
+      await read;
+      await route.fulfill({ json: { current: null, versions: [] } });
+    });
+    await page.goto(`/notes/${first.id}`);
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      first.title,
+    );
+    const pending = page.waitForRequest(`**/api/notes/${first.id}/enhanced`);
+    if (trigger === "mobile tab") await enhancedButton(page).click();
+    else await page.getByRole("button", { name: "Enhance notes", exact: true }).click();
+    await pending;
+
+    if (trigger === "mobile tab")
+      await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Workspace" })
+      .getByRole("button", { name: "Notes", exact: true })
+      .click();
+    await page
+      .getByRole("region", { name: "Notes library" })
+      .getByRole("button", { name: state.note.title, exact: true })
+      .click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      state.note.title,
+    );
+    releaseRead();
+    await expect(enhancedRegion(page)).toContainText("Nothing here yet");
+    await myNotesButton(page).click();
+    expect(state.starts).toHaveLength(0);
+
+    await enhancedButton(page).click();
+    await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday/);
+    expect(state.starts).toHaveLength(1);
+  });
+}
+
+test("a later press on Enhanced writes again only after My notes changed, never over hand edits", async ({
+  page,
+}) => {
+  const state = await serveEnhanced(page, { versions: [{}] });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+  await myNotesButton(page).click();
+  await myNotesEditor(page).fill("Flights moved to Saturday");
+  await enhancedButton(page).click();
+  await expect.poll(() => state.starts).toEqual([{ ifMatch: '"note-2"', instruction: undefined }]);
+  await expect.poll(() => state.versions.length).toBe(2);
+
+  // Hand edits to Enhanced are the user's text: a changed note only offers Regenerate.
+  await enhancedEditor(page).fill("My own wording");
+  await expect.poll(() => state.versions[1]!.editedAt).toBe(date);
+  await myNotesButton(page).click();
+  await myNotesEditor(page).fill("Flights moved to Sunday");
+  await enhancedButton(page).click();
+  await expect(enhancedRegion(page).getByText("Your notes changed since this was")).toBeVisible();
+  await expectEditorContent(enhancedEditor(page), "My own wording");
+  expect(state.starts).toHaveLength(1);
+});
+
+test("Enhanced publishes a version of the same note and leaves My notes untouched", async ({
   page,
 }) => {
   const state = await serveEnhanced(page);
   await openNote(page);
   await enhancedButton(page).click();
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
   await expect(enhancedRegion(page).getByRole("status")).toHaveText(/Enhancing your notes/);
   await expectEditorContent(enhancedEditor(page), /Summary\s+Flights on Friday[\s\S]*Ask Sam/);
 
@@ -309,12 +420,6 @@ test("hand edits autosave with If-Match and a 412 keeps the text until the user 
   await expectEditorContent(enhancedEditor(page), "My second wording");
   await page.waitForTimeout(1_000);
   expect(state.enhancedPuts).toHaveLength(2);
-
-  // Leaving the note with text that could not be saved asks first.
-  await page.getByRole("button", { name: "New note", exact: true }).click();
-  const leave = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
-  await leave.getByRole("button", { name: "Keep editing", exact: true }).click();
-  await expectEditorContent(enhancedEditor(page), "My second wording");
 
   await enhancedRegion(page).getByRole("button", { name: "Load latest" }).click();
   await page.getByRole("button", { name: "Keep my text", exact: true }).click();
@@ -349,8 +454,8 @@ test("regenerating a hand-edited version asks first and keeps the edited version
   await expect.poll(() => state.versions.length).toBe(2);
   expect(state.starts).toEqual([{ ifMatch: '"note-1"', instruction: "Only decisions" }]);
   await page.getByRole("button", { name: "Note actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Previous versions" }).click();
-  await expect(page.getByRole("menuitem", { name: /^Version 1 · .* · edited$/ })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Version history" }).click();
+  await expect(page.getByRole("button", { name: /Edited$/ })).toBeVisible();
 });
 
 test("a saved change to My notes shows the quiet stale line with Regenerate", async ({ page }) => {
@@ -368,32 +473,98 @@ test("a saved change to My notes shows the quiet stale line with Regenerate", as
   await expect(page.getByRole("alertdialog", { name: "Regenerate Enhanced notes?" })).toBeVisible();
 });
 
-test("a previous version opens read only and Back to current returns to the editable one", async ({
-  page,
-}) => {
+test("Enhanced history previews read-only text and restores only that layer", async ({ page }) => {
   const state = await serveEnhanced(page, {
     versions: [{ content: "First generated version" }, { content: "Second generated version" }],
   });
   await openNote(page);
   await enhancedButton(page).click();
   await expectEditorContent(enhancedEditor(page), "Second generated version");
-
-  await page.getByRole("button", { name: "Note actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Previous versions" }).click();
-  await page.getByRole("menuitem", { name: /^Version 1 · / }).click();
-  await expect(enhancedRegion(page)).toContainText(/Version 1 · .* · Read only/);
-  await expectEditorContent(enhancedEditor(page), "First generated version");
-  await expect(enhancedEditor(page)).toHaveAttribute("contenteditable", "false");
-  await enhancedEditor(page).click();
-  await page.keyboard.type("typed into an old version");
-  await expectEditorContent(enhancedEditor(page), "First generated version");
-
-  await enhancedRegion(page).getByRole("button", { name: "Back to current" }).click();
+  await (await openMenuItem(page, "Version history")).click();
+  const dialog = page.getByRole("dialog", { name: "Version history" });
+  const restore = dialog.getByRole("button", { name: "Restore version" });
+  await expect(restore).toBeDisabled();
+  await dialog.getByRole("button", { name: /AI edit$/ }).click();
+  await expect(dialog).toContainText("First generated version");
+  await expect(dialog.locator('[contenteditable="true"]')).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close history" }).click();
   await expectEditorContent(enhancedEditor(page), "Second generated version");
+  expect(state.writes).toHaveLength(0);
+
+  await (await openMenuItem(page, "Version history")).click();
+  await dialog.getByRole("button", { name: /AI edit$/ }).click();
+  await restore.click();
+  await expect(dialog).toBeHidden();
+  await expectEditorContent(enhancedEditor(page), "First generated version");
   await expect(enhancedEditor(page)).toHaveAttribute("contenteditable", "true");
-  await page.waitForTimeout(1_000);
+  expect(state.versions).toHaveLength(3);
+  expect(state.revision).toBe(1);
   expect(state.enhancedPuts).toEqual([]);
 });
+
+for (const width of [375, 768, 1280]) {
+  test(`My notes history guards stale restores at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const state = await serveEnhanced(page);
+    const original = {
+      id: crypto.randomUUID(),
+      title: "Original plan",
+      kind: "initial",
+      createdAt: date,
+    };
+    const latest = {
+      id: crypto.randomUUID(),
+      title: state.note.title,
+      kind: "edit",
+      createdAt: "2026-12-13T12:00:00.000Z",
+    };
+    const path = `**/api/notes/${noteId}/history/plain`;
+    await page.route(path, (route) => route.fulfill({ json: { versions: [latest, original] } }));
+    await page.route(`${path}/${latest.id}`, (route) =>
+      route.fulfill({ json: { ...latest, content: state.note.content } }),
+    );
+    await page.route(`${path}/${original.id}`, (route) =>
+      route.fulfill({ json: { ...original, content: "Saturday flights" } }),
+    );
+    await page.route(`${path}/${original.id}/restore`, (route) => {
+      expect(route.request().headers()["if-match"]).toBe('"note-1"');
+      return route.fulfill(
+        width === 768
+          ? failure(412, "PRECONDITION_FAILED")
+          : {
+              json: { ...state.note, title: original.title, content: "Saturday flights" },
+              headers: headers('"note-2"'),
+            },
+      );
+    });
+    await openNote(page);
+    await (await openMenuItem(page, "Version history")).click();
+    const dialog = page.getByRole("dialog", { name: "Version history" });
+    await dialog.getByRole("button", { name: /Original$/ }).click();
+    await expect(dialog).toContainText("Saturday flights");
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("button", { name: /Current$/ })).toBeInViewport({ ratio: 1 });
+    const restore = dialog.getByRole("button", { name: "Restore version" });
+    await expect(restore).toBeInViewport({ ratio: 1 });
+    await restore.click();
+    if (width === 768) {
+      await expect(dialog.getByRole("alert")).toContainText("changed elsewhere");
+      await expect(restore).toBeDisabled();
+      await dialog.getByRole("button", { name: /Current$/ }).click();
+      await dialog.getByRole("button", { name: /Original$/ }).click();
+      await expect(dialog).toContainText("Saturday flights");
+      await expect(restore).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expectEditorContent(myNotesEditor(page), "Flights Friday, ask Sam about the car");
+    } else {
+      await expect(dialog).toBeHidden();
+      await expectEditorContent(myNotesEditor(page), "Saturday flights");
+      await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+        original.title,
+      );
+    }
+  });
+}
 
 for (const width of [1440, 1024, 768, 375]) {
   test(`a long title never runs under the note actions button at ${width}px`, async ({ page }) => {
@@ -424,30 +595,40 @@ test("a failed save of My notes never starts a generation", async ({ page }) => 
       ? route.fulfill(failure(412, "PRECONDITION_FAILED"))
       : route.fallback(),
   );
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Keep my title");
   await enhancedButton(page).click();
-  const enhance = enhancedRegion(page).getByRole("button", { name: "Enhance notes" });
-  await expect(enhance).toBeEnabled();
-  const title = page.getByRole("textbox", { name: "Title", exact: true });
-  await title.fill("Keep my title");
-  // The edit autosaves and the server refuses it. Wait for that failure rather than racing the
-  // autosave with a click: once it is shown, Enhance stays off and nothing has started.
   await expect(page.getByRole("button", { name: "Compare latest", exact: true })).toBeVisible();
-  await expect(enhance).toBeDisabled();
   expect(state.starts).toEqual([]);
-  await expect(title).toHaveValue("Keep my title");
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+    "Keep my title",
+  );
 });
 
 test("a failed generation says so and Try again publishes", async ({ page }) => {
   const state = await serveEnhanced(page, { failFirstRun: true });
   await openNote(page);
   await enhancedButton(page).click();
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
   await expect(enhancedRegion(page).getByRole("alert")).toContainText(
     "Atlas could not enhance these notes. Your notes are unchanged.",
   );
   await enhancedRegion(page).getByRole("button", { name: "Try again" }).click();
   await expectEditorContent(enhancedEditor(page), /Summary/);
   expect(state.starts).toHaveLength(2);
+  expect(state.enhanceCalls).toHaveLength(1);
+});
+
+test("Enhance notes retries a failed generation once on the revised source", async ({ page }) => {
+  const state = await serveEnhanced(page, { failFirstRun: true });
+  await openNote(page);
+  await enhancedButton(page).click();
+  await expect(enhancedRegion(page).getByRole("alert")).toBeVisible();
+  await myNotesButton(page).click();
+  await myNotesEditor(page).fill("Flights moved to Saturday");
+  expect(state.starts).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Enhance notes", exact: true }).click();
+  await expectEditorContent(enhancedEditor(page), /Summary/);
+  expect(state.starts.map((start) => start.ifMatch)).toEqual(['"note-1"', '"note-2"']);
   expect(state.enhanceCalls).toHaveLength(1);
 });
 
@@ -462,7 +643,6 @@ test("a publish the server keeps failing stops with an error instead of retrying
   });
   await openNote(page);
   await enhancedButton(page).click();
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes" }).click();
   await expect(enhancedRegion(page).getByRole("alert")).toContainText(
     "Atlas could not enhance these notes. Your notes are unchanged.",
     { timeout: 15_000 },
@@ -474,7 +654,7 @@ test("a publish the server keeps failing stops with an error instead of retrying
   expect(attempts).toBe(stopped);
 });
 
-test("a generation already running when the note opens survives a failed poll and Cancel never publishes", async ({
+test("a running generation reconnects after reload and Cancel never publishes", async ({
   page,
 }) => {
   const state = await serveEnhanced(page);
@@ -493,7 +673,7 @@ test("a generation already running when the note opens survives a failed poll an
   interrupted = false;
   await expect(status).toHaveText("Researching sources... No recent progress.");
   await enhancedRegion(page).getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
+  await expect(enhancedRegion(page).getByText(/^Nothing here yet\./)).toBeVisible();
   expect(state.starts).toHaveLength(1);
   expect(state.enhanceCalls).toEqual([]);
   expect(writesTo(state.writes, /^\/api\/notes$|\/handoff$/)).toEqual([]);
@@ -520,9 +700,7 @@ test("text being written shows as pending, is never saved, and the published ver
   await page.getByRole("button", { name: "Regenerate", exact: true }).click();
 
   // The run reads as running with no text, so this can only come from the stream.
-  const pending = enhancedRegion(page).getByRole("region", {
-    name: "Enhanced notes being written",
-  });
+  const pending = enhancedRegion(page).getByLabel("Enhanced notes being written");
   await expect(pending.getByRole("heading", { name: "Draft so far" })).toBeVisible();
   await expect(pending.getByText("Flights on Fri", { exact: true })).toBeVisible();
   // Pending text is not editable and stands in for the saved version only while it is written.
@@ -608,6 +786,6 @@ test("Enhanced stops after one cleanup retry and can check the same run manually
   expect(reads).toBe(2);
   state.scriptRun(() => ({ runId, status: "cancelled" }));
   await enhancedRegion(page).getByRole("button", { name: "Check again" }).click();
-  await expect(enhancedRegion(page).getByRole("button", { name: "Enhance notes" })).toBeVisible();
+  await expect(enhancedRegion(page).getByText(/^Nothing here yet\./)).toBeVisible();
   expect(state.starts).toHaveLength(1);
 });

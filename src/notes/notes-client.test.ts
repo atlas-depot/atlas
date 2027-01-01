@@ -57,6 +57,39 @@ describe("notes REST client", () => {
     expect(request.mock.calls[0][0]).toBe(`/api/notes/${id}?include=original`);
   });
 
+  it("marks only accepted AI proposals for a protected checkpoint", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(result('"v2"'))
+      .mockResolvedValueOnce(result('"v3"'));
+    const client = createNotesClient(request);
+    const change = { title: note.title, content: note.content };
+    await client.update(id, change, '"v1"');
+    await client.update(id, change, '"v2"', { ai: true });
+    expect(
+      request.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Atlas-Edit")),
+    ).toEqual([null, "ai"]);
+  });
+
+  it("rejects an unsafe history restore or a mismatched preview", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        id,
+        title: note.title,
+        content: note.content,
+        createdAt: note.createdAt,
+        kind: "edit",
+      }),
+    );
+    const client = createNotesClient(request);
+    await expect(client.restoreHistory(id, "enhanced", "../", '"v1"')).rejects.toThrow();
+    await expect(client.restoreHistory(id, "plain", createKey, 'W/"weak"')).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    await expect(client.readHistory(id, "plain", createKey)).rejects.toThrow(
+      "Unexpected history version.",
+    );
+  });
+
   it("deletes with If-Match and accepts an empty 204 response", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
     const client = createNotesClient(request);
