@@ -287,6 +287,29 @@ it("overfetches and skips invalid top passages while retaining a later safe cand
   expect(result.coverage).toEqual({ ready: 2, pending: 0, failed: 0 });
 });
 
+it("allows either cascade order on note deletion without allowing orphaned passages", async () => {
+  const { note } = await published(randomUUID(), "Indexed before deletion.");
+  const embedding = eq(noteEmbeddings.noteId, note.id);
+  await expect(
+    database.db.transaction(async (tx) => {
+      await tx.delete(noteEmbeddings).where(embedding);
+    }),
+  ).rejects.toMatchObject({ cause: { code: "23503" } });
+
+  // Reproduce the cascade order where embeddings disappear before the note's index.
+  await database.db.transaction(async (tx) => {
+    const removed = await tx
+      .delete(noteEmbeddings)
+      .where(embedding)
+      .returning({ id: noteEmbeddings.noteId });
+    expect(removed).toHaveLength(1);
+    await tx.delete(notes).where(eq(notes.id, note.id));
+  });
+  expect(
+    await database.db.select().from(notePassages).where(eq(notePassages.noteId, note.id)),
+  ).toEqual([]);
+});
+
 it.each(["edit", "delete"])(
   "suppresses a candidate when a source %s commits while search waits on its lock",
   async (change) => {
@@ -310,7 +333,7 @@ it.each(["edit", "delete"])(
       entered();
       await writerGate;
     });
-    await writerEntered;
+    await Promise.race([writerEntered, writer]);
     const search = createNoteSearchStore(database.db).candidates(owner, {
       query: "",
       vector: vector(),

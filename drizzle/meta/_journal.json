@@ -176,6 +176,13 @@
       "when": 1798813860514,
       "tag": "0024_chat-note-drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798814544299,
+      "tag": "0025_defer-passage-embedding-fk",
+      "breakpoints": true
     }
   ]
 }
