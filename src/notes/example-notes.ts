@@ -1,6 +1,7 @@
 import { apiError, ifMatchSchema } from "../../shared/http";
 import {
   createNoteKeySchema,
+  noteCreationIssue,
   createNoteSchema,
   updateNoteSchema,
   type Note,
@@ -115,7 +116,7 @@ export function createPreviewStore(scenario: string | null) {
       const key = createNoteKeySchema.safeParse(new Headers(init?.headers).get("Idempotency-Key"));
       if (!key.success) return fail(400, "VALIDATION_ERROR");
       const parsed = createNoteSchema.safeParse(body);
-      if (!parsed.success) return fail(400, "VALIDATION_ERROR");
+      if (!parsed.success || noteCreationIssue(parsed.data)) return fail(400, "VALIDATION_ERROR");
       const fingerprint = JSON.stringify(parsed.data);
       const creation = creations.get(key.data);
       if (creation) {

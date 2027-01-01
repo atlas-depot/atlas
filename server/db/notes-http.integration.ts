@@ -467,11 +467,17 @@ it("sanitizes an actual failed PostgreSQL pool without leaking connection detail
   const failedHttp = await f.listen(failedConnection);
   await failedConnection.close();
   extraConnections.delete(failedConnection);
-  for (const init of [{}, json("POST", source, { "Idempotency-Key": randomUUID() })]) {
+  for (const [init, message] of [
+    [{}, "Note storage is temporarily unavailable."],
+    [
+      json("POST", source, { "Idempotency-Key": randomUUID() }),
+      "Could not confirm note creation. The note may already exist. Retry with the same input and Idempotency-Key.",
+    ],
+  ] as const) {
     const response = await failedHttp.request("/notes", init);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: { code: "SERVICE_UNAVAILABLE", message: "Note storage is temporarily unavailable." },
+      error: { code: "SERVICE_UNAVAILABLE", message },
     });
   }
   // Real Drizzle errors carry SQL parameters in their message; the log line must not.

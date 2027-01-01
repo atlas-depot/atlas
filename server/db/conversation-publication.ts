@@ -11,7 +11,7 @@ import {
 } from "../../shared/conversations.ts";
 import { draftSource } from "./chat-draft-source.ts";
 import { draftGenerationSchema } from "../../shared/organize.ts";
-import { chatNoteDraftInputSchema } from "../../shared/chat-drafts.ts";
+import { editableChatDraftSchema, noteClarification } from "../../shared/chat-drafts.ts";
 import { noteEditOperationsSchema } from "../../shared/note-edits.ts";
 import { noteIdSchema } from "../../shared/notes.ts";
 import { notePassageVersionSchema } from "../../shared/passages.ts";
@@ -27,7 +27,7 @@ import {
   conversationTurns,
 } from "./conversation-schema.ts";
 import { notes } from "./schema.ts";
-import { normalizeConversationTitle } from "../conversation-answer.ts";
+import { normalizeConversationTitle, unverifiedAnswer } from "../conversation-answer.ts";
 import { sourceDependenciesSchema, mergeDependencies } from "../conversation-context.ts";
 import { conversationContexts } from "./conversation-schema.ts";
 
@@ -65,7 +65,7 @@ const finalizationSchema = z
     sourceDependencies: sourceDependenciesSchema.default([]),
     provenanceComplete: z.boolean().default(false),
     title: conversationTitleSchema.optional(),
-    noteDraft: chatNoteDraftInputSchema.optional(),
+    noteDraft: editableChatDraftSchema.optional(),
     generation: draftGenerationSchema.optional(),
     /** Changes proposed for the turn's focus note, already checked against what the model read. */
     noteEdit: z
@@ -82,7 +82,8 @@ const finalizationSchema = z
       : value.reason === undefined &&
         value.text.trim().length > 0 &&
         (value.status === "completed"
-          ? value.claimCitations !== undefined ||
+          ? value.text === noteClarification ||
+            value.claimCitations !== undefined ||
             value.citations.length > 0 ||
             value.noteEdit !== undefined ||
             value.noteDraft !== undefined
@@ -96,8 +97,9 @@ type Finalization = z.input<typeof finalizationSchema>;
 // Older completed answers can replay with their original payload and no claim mapping.
 // New factual claims require a mapping. A proposal can stand alone.
 const publicationSchema = finalizationSchema.refine(
-  ({ status, claimCitations, noteEdit, noteDraft }) =>
+  ({ status, text, claimCitations, noteEdit, noteDraft }) =>
     status !== "completed" ||
+    text === noteClarification ||
     claimCitations !== undefined ||
     noteEdit !== undefined ||
     noteDraft !== undefined,
@@ -302,13 +304,22 @@ export function finalizeConversationTurn(db: ReturnType<typeof openDatabase>["db
           .update(conversations)
           .set({ queuePaused: true })
           .where(eq(conversations.id, parent.id));
-        await publishConversationAnswer(tx, parent, turn, {
-          status: "incomplete",
-          reason: "failed",
-          text: "",
-          citations: [],
-          expectedVersion: turn.checkpointVersion,
-        });
+        // Losing a source invalidates the whole cited answer. Interrupted operations
+        // and invalidated proposals still need the existing recovery flow.
+        await publishConversationAnswer(
+          tx,
+          parent,
+          turn,
+          input.citations.length && !input.noteDraft && !input.noteEdit
+            ? unverifiedAnswer(turn.checkpointVersion)
+            : {
+                status: "incomplete",
+                reason: "failed",
+                text: "",
+                citations: [],
+                expectedVersion: turn.checkpointVersion,
+              },
+        );
         await enqueueTurnCleanup(tx, owner, turn);
         return { status: "source_unavailable" as const };
       }

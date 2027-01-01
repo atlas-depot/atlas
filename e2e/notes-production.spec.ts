@@ -176,6 +176,91 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+for (const width of [390, 1280]) {
+  test(`the library shows authorship, source status and edit time at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const generated = {
+      ...serverNote,
+      id: secondId,
+      title: "Plan",
+      origin: { sourceNoteId: firstId, sourceRevision: 1, sources: [] },
+    };
+    await serveNotes(page, [
+      [serverNote, '"v1"'],
+      [generated],
+      [
+        {
+          ...generated,
+          id: crypto.randomUUID(),
+          title: "Standalone",
+          origin: { sourceNoteId: null, sourceRevision: null, sources: [] },
+        },
+      ],
+      [
+        {
+          ...generated,
+          id: crypto.randomUUID(),
+          title: "Orphan",
+          origin: { ...generated.origin, sourceNoteId: crypto.randomUUID() },
+        },
+      ],
+    ]);
+    await page.goto("/");
+    const list = await openNotesList(page);
+    const byTitle = (name: string) =>
+      list.getByRole("listitem").filter({ has: page.getByRole("button", { name, exact: true }) });
+    const row = byTitle("A");
+    await expect(row.getByText("No source", { exact: true })).toBeVisible();
+    await expect(byTitle("Plan")).toContainText("AI-generated");
+    await expect(byTitle("Plan")).toContainText("Source linked");
+    await expect(byTitle("Standalone")).toContainText("AI-generated");
+    await expect(byTitle("Standalone")).toContainText("No source");
+    await expect(byTitle("Orphan")).toContainText("Source unavailable");
+    await expect(list).not.toContainText("Original text");
+    await expect(row.getByRole("button", { name: "A", exact: true })).toBeVisible();
+    await expect(row.getByText("User-authored", { exact: true })).toBeVisible();
+    await expect(row.locator("time")).toBeVisible();
+    await expect(row.locator("time")).toHaveAttribute("datetime", serverNote.updatedAt);
+  });
+
+  test(`incomplete notes stay local until both fields are present at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const writes: CreateNote[] = [];
+    await page.route("**/api/notes", (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: { notes: [] } });
+      const data = createNoteSchema.parse(route.request().postDataJSON());
+      writes.push(data);
+      return route.fulfill({
+        status: 201,
+        json: { ...serverNote, ...data },
+        headers: { ETag: '"v1"' },
+      });
+    });
+    await page.goto("/");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    const source = page.getByRole("textbox", { name: "Note content", exact: true });
+    await source.fill("draft");
+    await expect(page.getByText("Add a title before saving.")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+s");
+    await page.reload();
+    await expectEditorContent(source, "draft");
+    await source.fill("");
+    await title.fill("Review");
+    await expect(page.getByText("Add content before saving.")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect(title).toHaveValue("Review");
+    expect(writes).toHaveLength(0);
+    await source.fill("draft");
+    await expect(page).toHaveURL(new RegExp(`/notes/${firstId}$`));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ title: "Review", content: paragraphDocument("draft") });
+  });
+}
+
 test.describe("loading and selection", () => {
   test("the touch drawer keeps keyboard focus inside and Escape hands it back", async ({
     page,
@@ -732,6 +817,7 @@ test.describe("saving and conflicts", () => {
     await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
     await setDeviceOffline(page, true);
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
     await source.fill("Previous device draft");
     await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
     const unsupported = "Keep this\u0000draft";
@@ -1070,6 +1156,7 @@ test.describe("autosave and device recovery", () => {
     await page.goto("/");
     const title = page.getByRole("textbox", { name: "Title", exact: true });
     await title.fill("One offline capture");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Offline text");
     await expect(page.getByText("Offline · Draft on this device", { exact: true })).toBeVisible();
 
     const other = await context.newPage();
@@ -1194,9 +1281,11 @@ test.describe("autosave and device recovery", () => {
     await expect(title).toHaveValue("");
     await setDeviceOffline(page, true);
     await title.fill("First offline draft");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Offline text");
     await capture.click();
     await expect(title).toHaveValue("");
     await title.fill("Second offline draft");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Offline text");
     listUnavailable = true;
     await page.reload();
     await expect(title).toHaveValue("Second offline draft");
@@ -1493,6 +1582,7 @@ test.describe("create and delete", () => {
     await page.getByRole("button", { name: "New note", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
     await title.fill("A");
+    await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Original text");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("alert")).toContainText("note may already exist");
     await page.getByRole("button", { name: "Refresh notes", exact: true }).click();
@@ -1784,6 +1874,7 @@ test.describe("create and delete", () => {
       await page.goto("/");
       await page.getByRole("button", { name: "New note", exact: true }).click();
       const source = page.getByRole("textbox", { name: "Note content", exact: true });
+      await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
       await source.fill("Original submitted text");
       await page.keyboard.press("ControlOrMeta+s");
       await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -1832,6 +1923,7 @@ test.describe("create and delete", () => {
     await revealNavigation(page);
     await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
     await source.fill("Preserve this draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -2162,6 +2254,7 @@ test.describe("recovery and auth", () => {
     await revealNavigation(page);
     await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
     await source.fill("Alice private draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -2181,6 +2274,7 @@ test.describe("recovery and auth", () => {
     await expectEditorContent(source, /^\s*$/);
     await expect(page.getByRole("button", { name: "New note", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "New note", exact: true }).click();
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
     await source.fill("Bob separate draft");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("status")).toHaveText("Saved");
@@ -2217,6 +2311,7 @@ test.describe("recovery and auth", () => {
     await revealNavigation(page);
     await page.getByRole("button", { name: "New note", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Note content", exact: true });
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Draft");
     await source.fill("Keep my draft while offline");
     sessionFails = true;
     await page.evaluate("window.dispatchEvent(new Event('focus'))");

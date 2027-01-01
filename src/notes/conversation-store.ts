@@ -1,4 +1,5 @@
 import {
+  noteClarification,
   chatNoteDraftSchema,
   chatNoteDraftUpdateSchema,
   type ChatNoteDraft,
@@ -306,13 +307,16 @@ export function describeAssistantMessageState(
   if (message.status === "completed") {
     return {
       // A reply that only proposes changes to a note makes no claim to support.
-      badge: message.noteDraft
-        ? "Note draft"
-        : message.noteEdit && !message.claimCitations?.length
-          ? "Suggested changes"
-          : message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
-            ? "Answer"
-            : "Supported answer",
+      badge:
+        message.text === noteClarification
+          ? "Clarification"
+          : message.noteDraft
+            ? "Note draft"
+            : message.noteEdit && !message.claimCitations?.length
+              ? "Suggested changes"
+              : message.claimCitations?.some((claim) => claim.basis === "general-knowledge")
+                ? "Answer"
+                : "Supported answer",
       warning: null,
       emptyFallback: null,
       isComplete: true,

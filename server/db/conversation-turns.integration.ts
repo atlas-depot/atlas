@@ -357,9 +357,9 @@ it("source access lost before finalization erases the partial checkpoint and fen
   await f.first.stop(f.owner, f.id);
   const history = await createConversationStore(database.db).messages(f.owner, f.id, { limit: 50 });
   expect(history?.messages.at(-1)).toMatchObject({
-    status: "incomplete",
-    reason: "failed",
-    text: "",
+    status: "no-support",
+    reason: null,
+    text: "There is not enough verified evidence to answer this question.",
     citations: [],
   });
   const [row] = await database.db

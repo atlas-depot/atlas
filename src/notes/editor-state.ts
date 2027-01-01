@@ -52,7 +52,7 @@ export function sameContent(left: EditableContent, right: EditableContent) {
   );
 }
 
-/** An untouched blank draft is disposable, although explicit Save may create an empty note. */
+/** An untouched blank draft is disposable. Preserve partial drafts locally until complete. */
 export function hasUnsavedChanges(draft: EditableContent | null, saved: EditableContent | null) {
   if (!draft) return false;
   if (saved) return !sameContent(draft, saved);

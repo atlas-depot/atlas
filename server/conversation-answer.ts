@@ -483,6 +483,17 @@ export type ResolvedAnswer =
       title?: string;
     }
   | { status: "no-support"; text: string; citations: []; title?: string };
+
+/** Never reuse model text, titles or links when a citation fails verification. */
+export function unverifiedAnswer(expectedVersion: number) {
+  return {
+    status: "no-support" as const,
+    text: "There is not enough verified evidence to answer this question.",
+    citations: [],
+    expectedVersion,
+  };
+}
+
 export type AnswerRejection =
   | "malformed_result"
   | "unknown_source"

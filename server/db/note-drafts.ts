@@ -3,7 +3,11 @@ import { and, eq, getTableColumns, gt, lte, sql } from "drizzle-orm";
 import { canonicalJson } from "../../shared/document.ts";
 import { noteDraftSchema, type NoteDraft } from "../../shared/drafts.ts";
 import { noteContentSchema, noteIdSchema } from "../../shared/notes.ts";
-import { generatedDraftSchema, noteOriginSchema } from "../../shared/organize.ts";
+import {
+  editableDraftSchema,
+  generatedDraftSchema,
+  noteOriginSchema,
+} from "../../shared/organize.ts";
 import type { openDatabase } from "./connection.ts";
 import { storedNote, type StoredNote } from "./notes.ts";
 import { saveNoteVersion } from "./note-versions.ts";
@@ -124,7 +128,9 @@ export function createNoteDraftStore(db: Database) {
         if (!run.active || run.cleanupTarget || run.state.status !== "draft")
           return { status: "not_ready" };
         if (run.expiresAt && Date.parse(run.expiresAt) <= now) return { status: "not_found" };
-        const result = generatedDraftSchema.parse(run.state.draft);
+        const result = (run.noteId === null ? editableDraftSchema : generatedDraftSchema).parse(
+          run.state.draft,
+        );
         const at = new Date(now).toISOString();
         let title = result.title;
         if (run.noteId !== null) {

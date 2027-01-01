@@ -1081,3 +1081,40 @@ test("a draft for another note stays reviewable without blocking Enhance", async
   await openListedNote(page, state.source.title);
   await expectEditorContent(draftEditor(page), "Generated note");
 });
+
+for (const width of [390, 1280]) {
+  test(`UT-09 draft check timeout explains storage and retries the same run at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { starts } = await fixture(page);
+    await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
+    await page.route(organizeWorkUrl, (route) =>
+      route.fulfill({ json: { runs: [{ runId, noteId: null }], drafts: [] } }),
+    );
+    const polls: string[] = [];
+    await page.route("**/api/organize-runs", (route) => {
+      starts.push(route.request().url());
+      return route.fulfill({ status: 405 });
+    });
+    await page.route(`**/api/organize-runs/${runId}`, (route) => {
+      polls.push(route.request().method());
+      return polls.length === 1
+        ? route.fulfill({
+            status: 504,
+            json: { error: { code: "SERVICE_UNAVAILABLE", message: "private timeout details" } },
+          })
+        : route.fulfill({ json: { runId, status: "running", phase: "writing" } });
+    });
+    await page.goto("/");
+    await openEnhanced(page);
+    const progress = page.getByRole("region", { name: "Organize progress" });
+    await expect(progress.getByRole("alert")).toHaveText(
+      "Checking draft generation timed out. This check did not change saved notes. Reconnect to the same run.",
+    );
+    await progress.getByRole("button", { name: "Reconnect generation" }).click();
+    await expect(progress.getByRole("status")).toHaveText("Writing your draft...");
+    expect(polls.slice(0, 2)).toEqual(["GET", "GET"]);
+    expect(starts).toEqual([]);
+  });
+}

@@ -198,6 +198,7 @@ test("a lost committed POST replays one creation then saves newer local edits", 
   await page.goto("/");
   await startNote(page);
   const source = page.getByRole("textbox", { name: "Note content", exact: true });
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill("Retry draft");
   await source.fill("Original submitted draft");
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByRole("alert")).toContainText("Could not confirm creation");
@@ -1104,4 +1105,16 @@ test("a requested edit is reviewed in the note: accepted blocks are saved, rejec
     ["applied", 2, 1],
     ["stale", 0, 0],
   ]);
+});
+test("UT-01 invalid creation does not reserve a key", async ({ page }) => {
+  const headers = { Origin: origin, "Idempotency-Key": randomUUID() };
+  const data = { title: "", content: "draft", createdAt: new Date().toISOString() };
+  const post = (title: string) =>
+    page.request.post("/api/notes", { headers, data: { ...data, title } });
+  const rejected = await post("");
+  expect(rejected.status()).toBe(400);
+  expect((await rejected.json()).error.message).toBe("Add a title before saving.");
+  expect(await listNotes(page)).toHaveLength(0);
+  expect((await post("Review")).status()).toBe(201);
+  expect(await listNotes(page)).toHaveLength(1);
 });

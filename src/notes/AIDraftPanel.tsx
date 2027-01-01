@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import type { NoteDraft } from "../../shared/drafts";
-import { noteContentSchema, type UpdateNote } from "../../shared/notes";
+import { noteCreationIssue, noteContentSchema, type UpdateNote } from "../../shared/notes";
 import { classifyFailure, sameContent } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import type { OrganizeClient } from "./organize-store";
@@ -243,6 +243,7 @@ export function AIDraftPanel({
           if (
             !value ||
             !submittable(editorValidity.current, current.current) ||
+            noteCreationIssue(current.current) ||
             !alive.current ||
             !enabledRef.current
           )
@@ -322,6 +323,7 @@ export function AIDraftPanel({
 
   const disabled = !enabled || action !== null;
   const editingDisabled = disabled || savePending;
+  const missing = noteCreationIssue(content);
   return (
     <section
       className="ai-draft-panel space-y-2"
@@ -353,7 +355,7 @@ export function AIDraftPanel({
               >
                 <NoteHistoryMenuItems history={history} disabled={editingDisabled} />
                 <Menu.Item
-                  disabled={disabled || !valid || error !== null}
+                  disabled={disabled || !valid || !!missing || error !== null}
                   onClick={() => void finish("save")}
                 >
                   <FloppyDiskIcon aria-hidden="true" />
@@ -393,6 +395,7 @@ export function AIDraftPanel({
         />
       </div>
 
+      {missing && <p role="status">{missing}</p>}
       <span role="status" className={action === "save" ? "ai-draft-save-status" : "sr-only"}>
         {action === "save"
           ? "Saving as a new note..."

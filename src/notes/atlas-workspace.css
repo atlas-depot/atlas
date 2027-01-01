@@ -1135,12 +1135,6 @@
   font-size: 12.5px;
 }
 
-/* In the library a note's own text needs no label: only AI-generated notes are marked. */
-.atlas-library .note-list-meta [data-authorship="user"],
-.atlas-library .note-list-meta [data-authorship="user"] + span {
-  display: none;
-}
-
 /* The open note's menu belongs to the note, which the library covers. */
 .atlas-notes-shell:has(.atlas-library) .note-actions-anchor {
   visibility: hidden;

@@ -87,9 +87,9 @@ it("deletion winning the source row lock suppresses pending publication", async 
   expect(await publication).toEqual({ status: "source_unavailable" });
   const history = await createConversationStore(database.db).messages(f.owner, f.id, { limit: 50 });
   expect(history?.messages.at(-1)).toMatchObject({
-    text: "",
-    status: "incomplete",
-    reason: "failed",
+    status: "no-support",
+    reason: null,
+    text: "There is not enough verified evidence to answer this question.",
     citations: [],
   });
 });

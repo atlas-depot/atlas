@@ -198,6 +198,15 @@ export function createOrganizeRoutes(service?: OrganizeService, onSaved?: NoteSa
           (response.status === "failed" && response.reason === "cleanup_failed");
         return c.json(response, action !== "read" && pending ? 202 : 200);
       } catch (error) {
+        if (action === "read" && error instanceof Error && error.name === "TimeoutError") {
+          return c.json(
+            apiError(
+              "SERVICE_UNAVAILABLE",
+              "Checking draft generation timed out. This check did not change saved notes. Retry the same run.",
+            ),
+            504,
+          );
+        }
         reportStorageFailure(c, error);
         return c.json(unavailable(), 503);
       }

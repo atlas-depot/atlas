@@ -205,17 +205,49 @@ describe("notes HTTP contract with a stubbed persistence boundary", () => {
     expect(store.createIdempotent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { title: "", content: "draft", missing: "title" },
+    { title: "  ", content: "draft", missing: "title" },
+    { title: "Notes", content: "  \n", missing: "content" },
+    { title: "", content: "", missing: "title and content" },
+    {
+      title: "Notes",
+      content: {
+        format: "blocknote",
+        schemaVersion: 1,
+        blocks: [{ id: "p", type: "paragraph", props: {}, content: [], children: [] }],
+      },
+      missing: "content",
+    },
+  ])("rejects a blank $missing before writing or indexing", async ({ title, content, missing }) => {
+    const store = service();
+    const wake = vi.fn();
+    const response = await app(store, owner, wake).request(
+      "/notes",
+      request("POST", { ...input, title, content }, { "Idempotency-Key": key }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "VALIDATION_ERROR",
+        message: `Add ${missing.startsWith("title") ? "a " : ""}${missing} before saving.`,
+      },
+    });
+    expect(store.createIdempotent).not.toHaveBeenCalled();
+    expect(wake).not.toHaveBeenCalled();
+  });
+
   it("accepts maximum-size content even with JSON escaped code units", async () => {
     const store = service();
     const response = await app(store).request("/notes", {
       method: "POST",
       headers: { "Idempotency-Key": key },
-      body: `{"title":"","createdAt":"${input.createdAt}","content":"${"\\u0061".repeat(100_000)}"}`,
+      body: `{"title":"Review","createdAt":"${input.createdAt}","content":"${"\\u0061".repeat(100_000)}"}`,
     });
     expect(response.status).toBe(201);
     expect(store.createIdempotent).toHaveBeenCalledWith(owner, key, {
       ...input,
-      title: "",
+      title: "Review",
       content: "a".repeat(100_000),
     });
   });
@@ -414,7 +446,13 @@ describe("notes HTTP contract with a stubbed persistence boundary", () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({
-        error: { code: "SERVICE_UNAVAILABLE", message: "Note storage is temporarily unavailable." },
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message:
+            operation === "createIdempotent"
+              ? "Could not confirm note creation. The note may already exist. Retry with the same input and Idempotency-Key."
+              : "Note storage is temporarily unavailable.",
+        },
       });
       expect(log).toHaveBeenCalledOnce();
       const line = String(log.mock.calls[0]?.[0]);
@@ -429,6 +467,37 @@ describe("notes HTTP contract with a stubbed persistence boundary", () => {
       }
     },
   );
+
+  it("distinguishes a creation rejected before storage from an uncertain write", async () => {
+    const failure = await app().request(
+      "/notes",
+      request("POST", input, { "Idempotency-Key": key }),
+    );
+    expect(failure.status).toBe(503);
+    expect(await failure.text()).toContain("No note was created by this request.");
+  });
+
+  it("UT-21 retries an uncertain note creation with the same key and input", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    const store = service();
+    store.createIdempotent.mockRejectedValueOnce(new DOMException("private", "TimeoutError"));
+    const api = app(store);
+    const create = () => api.request("/notes", request("POST", input, { "Idempotency-Key": key }));
+    const failure = await create();
+    expect(failure.status).toBe(503);
+    const body = await failure.text();
+    expect(body).toContain("The note may already exist.");
+    expect(body).toContain("Retry with the same input and Idempotency-Key.");
+    expect(body).not.toContain("private");
+    const retry = await create();
+    expect(retry.status).toBe(201);
+    expect(await retry.json()).toEqual(note);
+    expect(store.createIdempotent.mock.calls).toEqual([
+      [owner, key, input],
+      [owner, key, input],
+    ]);
+  });
 
   it("logs the driver error, never Drizzle's parameter-bearing message", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
