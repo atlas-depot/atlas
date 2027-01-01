@@ -5,6 +5,7 @@ import { closeHistory, isHistoryTransaction, undoDepth } from "@tiptap/pm/histor
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { parseTableEdit } from "./table-edit";
 import { reviewShortcuts, type ReviewAction, type ReviewShortcuts } from "./review-shortcuts";
 
 export type { ReviewAction, ReviewShortcuts };
@@ -505,7 +506,13 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
       let unreadable = false;
       if (op.op !== "delete") {
         try {
-          blocks = editor.tryParseMarkdownToBlocks(op.markdown) as Block[];
+          const parse = (value: string) => editor.tryParseMarkdownToBlocks(value) as Block[];
+          const original =
+            op.op === "replace" ? (editor.getBlock(op.blockId) as Block | undefined) : undefined;
+          blocks =
+            original?.type === "table"
+              ? parseTableEdit(original, op.markdown, parse)
+              : parse(op.markdown);
           // Text that could not be saved as note content is never offered for acceptance.
           if (
             !blockNoteDocumentSchema.safeParse({ format: "blocknote", schemaVersion: 1, blocks })
@@ -731,6 +738,8 @@ export const PendingEditsExtension = createExtension(({ editor }) => {
   /** Keep the caret this many pixels above the bottom of the scroll area; 0 restores the default. */
   function setBottomInset(pixels: number) {
     bottomInset = Math.max(0, Math.ceil(pixels));
+    // A proposal can arrive below the fold or while a full chat hides the editor.
+    if (editor.prosemirrorView?.dom.checkVisibility()) reveal();
   }
 
   function run(action: ReviewAction) {

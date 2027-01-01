@@ -1,3 +1,4 @@
+import { findMarkdownTableDelimiterWarnings } from "./markdown-table-diagnostics";
 import type { HLJSApi } from "highlight.js";
 import { blockToNode } from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
@@ -109,7 +110,10 @@ export function inferUnlabelledCodeFences(markdown: string): string | undefined 
 }
 
 /** Paste and language metadata share one native undo transaction. */
-export function createCodePasteHandler(initialDocument: readonly InitialBlock[]) {
+export function createCodePasteHandler(
+  initialDocument: readonly InitialBlock[],
+  onMalformedTable: (markdown: string) => void,
+) {
   void loadCodeDetection();
   const savedCodeIds = new Set<string>();
   const visit = (blocks: readonly InitialBlock[]) => {
@@ -176,6 +180,10 @@ export function createCodePasteHandler(initialDocument: readonly InitialBlock[])
     if (clipboard.types.includes("text/html"))
       return defaultPasteHandler({ prioritizeMarkdownOverHTML: false });
     const markdown = clipboard.getData("text/markdown") || source;
+    if (markdown.includes("\n") && findMarkdownTableDelimiterWarnings(markdown).length) {
+      onMalformedTable(markdown);
+      return true;
+    }
     const inferred = inferUnlabelledCodeFences(markdown);
     if (!inferred) return defaultPasteHandler();
     editor.transact((tr) => closeHistory(tr));

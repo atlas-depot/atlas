@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { canonicalNoteContent, type NoteContent } from "../../shared/document";
-import type { NoteEnhancement, NoteEnhancements } from "../../shared/enhancements";
+import type { NoteEnhancement } from "../../shared/enhancements";
 import type { NoteEditorHistory } from "./BlockNoteEditor";
 import { classifyFailure } from "./editor-state";
 import { NotesRequestError, type NoteSnapshot } from "./notes-store";
@@ -12,8 +12,6 @@ const SAVE_DELAY_MS = 650;
 /** Server failures in a row after which publishing a finished run stops and reports. */
 const PUBLISH_ATTEMPTS = 4;
 export const MAX_INSTRUCTION_LENGTH = 100_000;
-
-type Version = NoteEnhancements["versions"][number];
 
 /** One generation of a note's Enhanced layer, from its start until its version is published. */
 type Generation = {
@@ -33,7 +31,6 @@ type Layer = {
   noteId: string;
   status: "loading" | "ready" | "failed";
   current: NoteEnhancement | null;
-  versions: Version[];
 };
 
 /** Local text of the current version; `content` differs from the saved version once edited. */
@@ -75,6 +72,8 @@ export function useEnhancedNote({
   const noteEtag = note?.etag ?? null;
   const [layer, setLayer] = useState<Layer | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // The saved note the layer was last read against: staleness is known only for that one.
+  const [readFor, setReadFor] = useState<{ noteId: string; etag: string | null } | null>(null);
   const [runs, setRuns] = useState<Generation[]>([]);
   const [starting, setStarting] = useState(false);
   const [generationError, setGenerationError] = useState<{
@@ -87,8 +86,6 @@ export function useEnhancedNote({
   const [editorKey, setEditorKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<EnhancedSaveError | null>(null);
-  const [viewing, setViewing] = useState<NoteEnhancement | null>(null);
-  const [versionError, setVersionError] = useState(false);
   const [history, setHistory] = useState<NoteEditorHistory | null>(null);
   const [regenerateOpen, setRegenerateOpen] = useState(false);
   const [livePreview, setLivePreview] = useState<{ runId: string; text: string } | null>(null);
@@ -106,7 +103,6 @@ export function useEnhancedNote({
   const flight = useRef<Promise<boolean> | null>(null);
   // Counts accepted saves and publishes, so a read that began before one cannot replace it.
   const accepted = useRef(0);
-  const versionRequest = useRef(0);
   const startingRef = useRef(false);
   const recovered = useRef(false);
   // A keyed start keeps its key until the outcome is known, so a retry cannot start twice.
@@ -135,17 +131,12 @@ export function useEnhancedNote({
       !same(local.content, current.content));
 
   /** Accept a server version as the saved state of the layer it belongs to. */
-  const acceptCurrent = useCallback((value: NoteEnhancement, versions?: Version[]) => {
+  const acceptCurrent = useCallback((value: NoteEnhancement) => {
     // The ref moves now: the save loop compares against it before React renders again.
-    const previous = layerRef.current;
-    const known = previous?.noteId === value.noteId ? previous.versions : [];
-    const entry = { version: value.version, editedAt: value.editedAt, createdAt: value.createdAt };
-    const merged = versions ?? [entry, ...known.filter((item) => item.version !== value.version)];
     const next: Layer = {
       noteId: value.noteId,
       status: "ready",
       current: value,
-      versions: merged.toSorted((left, right) => right.version - left.version),
     };
     layerRef.current = next;
     accepted.current += 1;
@@ -171,6 +162,7 @@ export function useEnhancedNote({
     client.readEnhanced(noteId).then(
       (value) => {
         if (!active || !alive.current || noteIdRef.current !== noteId) return;
+        setReadFor({ noteId, etag: noteEtag });
         const known = layerRef.current?.noteId === noteId ? layerRef.current.current : null;
         // A save or publish accepted since this read began is newer than what it saw.
         if (known && accepted.current !== began) return;
@@ -180,32 +172,30 @@ export function useEnhancedNote({
           localRef.current.version === known.version &&
           !same(localRef.current.content, known.content);
         if (value.current && known && value.current.etag === known.etag) {
-          acceptCurrent(value.current, value.versions);
+          acceptCurrent(value.current);
         } else if (edited || (flight.current && layerRef.current?.noteId === noteId)) {
           // Keep unsaved hand edits on their base revision; the next save reports a conflict.
           // A save still in flight for the note just left does not hold this note's read back.
           setLayer((previous) =>
-            previous && previous.noteId === noteId
-              ? { ...previous, status: "ready", versions: value.versions }
-              : previous,
+            previous && previous.noteId === noteId ? { ...previous, status: "ready" } : previous,
           );
         } else {
-          setLayer({ noteId, status: "ready", current: value.current, versions: value.versions });
+          setLayer({ noteId, status: "ready", current: value.current });
           layerRef.current = {
             noteId,
             status: "ready",
             current: value.current,
-            versions: value.versions,
           };
           resetLocal(value.current);
         }
       },
       () => {
         if (!active || !alive.current || noteIdRef.current !== noteId) return;
+        setReadFor({ noteId, etag: noteEtag });
         setLayer((previous) =>
           previous?.noteId === noteId && previous.status === "ready"
             ? previous
-            : { noteId, status: "failed", current: null, versions: [] },
+            : { noteId, status: "failed", current: null },
         );
       },
     );
@@ -214,7 +204,7 @@ export function useEnhancedNote({
     };
   }, [acceptCurrent, client, enabled, loadAttempt, noteEtag, noteId, resetLocal, visible]);
 
-  // Another note: leave its old version view and keep pending hand edits on their way.
+  // Another note: keep pending hand edits on their way.
   const previousNote = useRef(noteId);
   useEffect(() => {
     if (previousNote.current === noteId) return;
@@ -234,9 +224,6 @@ export function useEnhancedNote({
       void client.updateEnhanced(left.noteId, left.content, leftLayer.current.etag).catch(() => {});
     }
     previousNote.current = noteId;
-    versionRequest.current += 1;
-    setViewing(null);
-    setVersionError(false);
     setRegenerateOpen(false);
     setSaveError(null);
     setHistory(null);
@@ -302,10 +289,10 @@ export function useEnhancedNote({
   }, [acceptCurrent, client]);
 
   useEffect(() => {
-    if (!dirty || !enabled || !editorValid || saveError || viewing) return;
+    if (!dirty || !enabled || !editorValid || saveError) return;
     const timer = setTimeout(() => void persist(), SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [dirty, editorValid, enabled, local, persist, saveError, viewing]);
+  }, [dirty, editorValid, enabled, local, persist, saveError]);
 
   useEffect(() => {
     if (!dirty && !saving) return;
@@ -373,7 +360,6 @@ export function useEnhancedNote({
           if (noteIdRef.current === published.noteId) {
             acceptCurrent(published);
             resetLocal(published);
-            setViewing(null);
           }
         } else if (
           state.status === "cancelled" ||
@@ -389,7 +375,7 @@ export function useEnhancedNote({
           if (latest?.current && latest.current.version > run.baseVersion) {
             finishRun(run.runId);
             if (noteIdRef.current === run.noteId) {
-              acceptCurrent(latest.current, latest.versions);
+              acceptCurrent(latest.current);
               resetLocal(latest.current);
             }
           } else failRun(run, "This generation expired before it finished. Try again.");
@@ -533,7 +519,7 @@ export function useEnhancedNote({
     setRegenerateOpen(false);
     let boundNote = noteId;
     try {
-      // Hand edits reach the current version first, so they stay in Previous versions.
+      // Hand edits reach the current version first, so they stay in Version history.
       if (dirty && !(await persist())) return false;
       const snapshot = await prepareSource();
       if (!snapshot || !alive.current) return false;
@@ -604,37 +590,17 @@ export function useEnhancedNote({
     }
   }
 
-  async function openVersion(version: number) {
-    if (!client || noteId === null) return;
-    setVersionError(false);
-    if (version === current?.version) {
-      versionRequest.current += 1;
-      setViewing(null);
-      return;
-    }
-    // Only the latest choice is shown; an earlier, slower response is dropped.
-    const request = ++versionRequest.current;
-    try {
-      const value = await client.readEnhancedVersion(noteId, version);
-      if (alive.current && request === versionRequest.current && noteIdRef.current === value.noteId)
-        setViewing(value);
-    } catch {
-      if (alive.current && request === versionRequest.current) setVersionError(true);
-    }
-  }
-
   /** After a conflict: replace local text with the saved version, only once confirmed. */
   async function reloadLatest() {
     if (!client || noteId === null) return;
     try {
       const value = await client.readEnhanced(noteId);
       if (!alive.current || noteIdRef.current !== noteId) return;
-      setLayer({ noteId, status: "ready", current: value.current, versions: value.versions });
+      setLayer({ noteId, status: "ready", current: value.current });
       layerRef.current = {
         noteId,
         status: "ready",
         current: value.current,
-        versions: value.versions,
       };
       resetLocal(value.current);
     } catch {
@@ -648,11 +614,9 @@ export function useEnhancedNote({
       : layer?.noteId !== noteId || layer.status === "loading"
         ? "loading"
         : layer.status;
-  const versions = layer?.noteId === noteId ? layer.versions : [];
   return {
     status,
     current,
-    versions,
     generating,
     recheckCleanup: () => {
       if (enabled && generating?.cleanupRetryAt === "paused") void pollOnce(generating);
@@ -666,6 +630,8 @@ export function useEnhancedNote({
     generationError: generationError?.noteId === noteId ? generationError : null,
     // Text the editor rejects cannot reach history, so it is fixed before a new version.
     canGenerate: Boolean(client) && enabled && canStart && !starting && !generating && editorValid,
+    /** `current.stale` was read against the note as it is saved now. */
+    stalenessKnown: readFor?.noteId === noteId && readFor.etag === noteEtag,
     /** The current version carries hand edits, saved or not yet saved. */
     edited: Boolean(current?.editedAt) || dirty,
     dirty,
@@ -680,18 +646,16 @@ export function useEnhancedNote({
           : (current?.content ?? ""),
       disabled: !enabled || saveError === "missing",
     },
-    viewing,
-    versionError,
     history,
     regenerateOpen,
     setRegenerateOpen,
     generate,
     cancel,
-    openVersion,
-    showCurrent: () => {
-      versionRequest.current += 1;
-      setViewing(null);
-      setVersionError(false);
+    applyRestored: (value: NoteEnhancement) => {
+      if (!alive.current || noteIdRef.current !== value.noteId) return;
+      acceptCurrent(value);
+      resetLocal(value);
+      setGenerationError(null);
     },
     retryLoad: () => {
       setLayer(null);

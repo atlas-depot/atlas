@@ -1,12 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { noteContentSchema, type Note } from "../shared/notes.ts";
 import { noteDraftSchema } from "../shared/drafts.ts";
-import {
-  serveReviewScenario,
-  demoModel,
-  planningNote,
-  prepareReviewSession,
-} from "./organizer-review-fixture.ts";
 import { blockNoteDocumentSchema } from "../shared/document.ts";
 import { expectEditorContent, organizeWorkUrl, toListRow } from "./notes-editor.ts";
 
@@ -15,6 +9,13 @@ const runId = "00000000-0000-4000-8000-000000000002";
 const draftId = runId; // Handoff uses the run ID for the draft.
 const savedId = "00000000-0000-4000-8000-000000000004";
 const date = "2026-11-05T12:00:00.000Z";
+const planningNote: Note = {
+  id: "00000000-0000-4000-8000-000000000201",
+  title: "Planning notes",
+  content: "Rough study notes.",
+  createdAt: date,
+  updatedAt: date,
+};
 // Reproduce the hosted edge weakening ETags while compressing JSON responses.
 const compressedHeaders = (tag: string) => ({ ETag: `W/${tag}`, "Atlas-Revision": tag });
 
@@ -230,11 +231,6 @@ async function openEnhanced(page: Page) {
   await page.getByRole("button", { name: "Enhanced", exact: true }).click();
 }
 
-async function openRequestComposer(page: Page) {
-  await page.getByRole("button", { name: "Note actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "New draft from request", exact: true }).click();
-}
-
 async function closeChat(page: Page) {
   const close = page.getByRole("button", { name: "Close chat", exact: true });
   if (await close.isVisible()) await close.click();
@@ -248,24 +244,35 @@ async function revealNavigation(page: Page) {
   if (await menu.isVisible()) await menu.click();
 }
 
+const notesList = (page: Page) => page.getByRole("navigation", { name: "Notes", exact: true });
+const notesToggle = (page: Page) =>
+  page
+    .getByRole("navigation", { name: "Workspace", exact: true })
+    .getByRole("button", { name: "Notes", exact: true });
+
+/** The notes library covers the note and closes after each choice; open it from the navigation. */
 async function showNotesList(page: Page) {
-  if (!(await page.getByRole("navigation", { name: "Notes", exact: true }).isVisible())) {
-    await revealNavigation(page);
-    await page
-      .getByRole("navigation", { name: "Workspace", exact: true })
-      .getByRole("button", { name: "Notes", exact: true })
-      .click();
-  }
+  if (await notesList(page).isVisible()) return;
+  await revealNavigation(page);
+  await notesToggle(page).click();
+  await expect(notesList(page)).toBeVisible();
+}
+
+/** The note behind an open library is inert, so close the library before using the note. */
+async function closeNotesList(page: Page) {
+  await notesToggle(page).click();
+  await expect(notesList(page)).toBeHidden();
+}
+
+/** Choosing a note in the library opens it and closes the library. */
+async function openListedNote(page: Page, title: string) {
+  await showNotesList(page);
+  await notesList(page).getByRole("button", { name: title, exact: true }).click();
 }
 
 async function draftAction(draft: Locator, name: string) {
   await draft.getByRole("button", { name: "Draft actions", exact: true }).click();
   return draft.page().getByRole("menuitem", { name, exact: true });
-}
-
-async function inspectDraftOriginal(draft: Locator) {
-  await (await draftAction(draft, "Original and provenance")).click();
-  return draft.page().getByRole("dialog", { name: "Submitted original", exact: true });
 }
 
 const panel = (page: Page) => page.getByRole("region", { name: "AI draft", exact: true });
@@ -306,12 +313,10 @@ test("an AI draft made before Enhanced layers stays reviewable in Enhanced and i
   await page.reload();
   await openEnhanced(page);
   await expectEditorContent(draftEditor(page), "My revised generated note");
-  const submitted = await inspectDraftOriginal(panel(page));
-  await expect(submitted.getByRole("link", { name: "Reference" })).toHaveAttribute(
+  await expect(panel(page).getByRole("link", { name: "Reference" })).toHaveAttribute(
     "href",
     "https://example.com/reference",
   );
-  await submitted.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.locator(".workspace-save-status").getByRole("status")).toHaveClass(
     /\bsr-only\b/,
   );
@@ -714,10 +719,9 @@ for (const changed of ["edited", "deleted"] as const) {
     if (changed === "edited") {
       await showNotesList(page);
       await expect(
-        page
-          .getByRole("navigation", { name: "Notes", exact: true })
-          .getByRole("button", { name: "Changed elsewhere", exact: true }),
+        notesList(page).getByRole("button", { name: "Changed elsewhere", exact: true }),
       ).toBeVisible();
+      await closeNotesList(page);
     }
     await (await draftAction(panel(page), "Close panel")).click();
     await page.getByRole("button", { name: "Keep panel open", exact: true }).click();
@@ -812,145 +816,28 @@ test("an uncertain save of a Markdown draft leaves its text selectable and copya
   expect(state.saves).toBe(1);
 });
 
-test("standalone request creates a draft with no saved note selected, shows original with provenance on demand, saves and inspects original request", async ({
-  page,
-}, testInfo) => {
-  const requestText = "Create a note titled Review checklist: check the source links.";
-  const { starts } = await serveReviewScenario(page);
-
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto("/");
-  await openEnhanced(page);
-  await expect(
-    page
-      .getByRole("region", { name: "Enhanced notes" })
-      .getByRole("button", { name: "Enhance notes" }),
-  ).toBeDisabled();
-
-  await openRequestComposer(page);
-  const requestInput = page.getByRole("textbox", { name: "Request or rough text", exact: true });
-  await expect(requestInput).toBeVisible();
-  await requestInput.fill(requestText);
-  await page.getByRole("button", { name: "Create draft", exact: true }).click();
-
-  await expect(panel(page)).toBeVisible();
-  expect(starts).toHaveLength(1);
-  expect(starts[0].body).toEqual({ kind: "request", text: requestText });
-  expect(starts[0].idempotencyKey).toMatch(/^[0-9a-f-]{36}$/i);
-  expect(starts[0].ifMatch).toBeNull();
-
-  await closeChat(page);
-  await expect(panel(page).getByRole("textbox", { name: "Draft title", exact: true })).toHaveValue(
-    "Review checklist",
-  );
-  await expectEditorContent(draftEditor(page), /Check every source link before publishing\./);
-  const submittedOriginal = await inspectDraftOriginal(panel(page));
-  await expect(submittedOriginal).toContainText(requestText);
-  const provenance = submittedOriginal.getByLabel("Draft provenance");
-  await expect(provenance).toContainText(demoModel);
-  await expect(provenance.locator('time[datetime="2026-11-30T09:00:00.000Z"]')).toBeVisible();
-  await submittedOriginal.getByRole("button", { name: "Close", exact: true }).click();
-  expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
-  await page.screenshot({
-    path: testInfo.outputPath("issue-115-standalone-desktop.png"),
-    fullPage: true,
-  });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await inspectDraftOriginal(panel(page));
-  await expect(submittedOriginal).toContainText(requestText);
-  expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
-  await submittedOriginal.getByRole("button", { name: "Close", exact: true }).click();
-  await expectEditorContent(draftEditor(page), /Check every source link before publishing\./);
-  await page.screenshot({ path: testInfo.outputPath("issue-115-standalone-mobile.png") });
-
-  await (await draftAction(panel(page), "Save as new note")).click();
-  await expect(panel(page)).toHaveCount(0);
-
-  await showNotesList(page);
-  const noteItems = page.getByRole("navigation", { name: "Notes", exact: true }).locator("li");
-  await expect(noteItems).toHaveCount(1);
-  await page
-    .getByRole("navigation", { name: "Notes", exact: true })
-    .getByRole("button", { name: "Review checklist", exact: true })
-    .click();
-
-  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
-    "Review checklist",
-  );
-  await page.getByRole("button", { name: "Note actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Note info", exact: true }).click();
-  const details = page.getByRole("region", { name: "Note info", exact: true });
-  await expect(details).toContainText("AI-generated");
-  await expect(details).toContainText("Request");
-  await details.getByRole("button", { name: "Inspect original", exact: true }).click();
-
-  const originalPanel = page.getByRole("region", { name: "Original input", exact: true });
-  await expect(originalPanel).toBeVisible();
-  await expect(originalPanel).toContainText(requestText);
-  await expect(originalPanel).toContainText(demoModel);
-  await expect(originalPanel.locator(`time[datetime="2026-11-30T09:00:00.000Z"]`)).toBeVisible();
-});
-
-test("legacy draft distinguishes unavailable metadata from a retryable read failure", async ({
+test("the note editor offers chat without a separate request form or provenance dialog", async ({
   page,
 }) => {
-  const legacyDraftId = "00000000-0000-4000-8000-000000000302";
-  const legacyDraft = {
-    id: legacyDraftId,
-    title: "Legacy organized draft",
-    content: "Draft created before provenance capture.",
-    etag: '"legacy-1"',
-    source: null,
-    sources: [],
-    expiresAt: "2099-11-06T12:00:00.000Z",
-    updatedAt: date,
-  };
-
-  await prepareReviewSession(page);
-  await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
-  await page.route(organizeWorkUrl, (route) =>
-    route.fulfill({ json: { runs: [], drafts: [legacyDraft] } }),
-  );
-  let failFirstMetadataFetch = true;
-  await page.route(
-    (url) =>
-      url.pathname === `/api/note-drafts/${legacyDraftId}` &&
-      (!url.search || url.search === "?include=original"),
-    (route) => {
-      if (
-        failFirstMetadataFetch &&
-        new URL(route.request().url()).searchParams.get("include") === "original"
-      ) {
-        failFirstMetadataFetch = false;
-        return route.fulfill({
-          status: 503,
-          json: { error: { code: "SERVICE_UNAVAILABLE", message: "Temporary failure" } },
-        });
-      }
-      return route.fulfill({ json: legacyDraft, headers: compressedHeaders(legacyDraft.etag) });
-    },
-  );
+  const state = await fixture(page);
+  state.resumeDraft();
+  const originalReads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).searchParams.get("include") === "original")
+      originalReads.push(request.url());
+  });
   await page.goto("/");
+  await expect(page.getByPlaceholder("Ask anything", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Note actions", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Version history" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "New draft from request" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await openEnhanced(page);
   await expect(panel(page)).toBeVisible();
-  const original = await inspectDraftOriginal(panel(page));
-  const provenance = original.getByLabel("Draft provenance");
-  // A transient metadata fetch failure is retryable and never mislabeled as a legacy draft.
-  await expect(provenance).toContainText("Could not load");
-  await expect(original).toContainText("Could not load the original input.");
-  await original.getByRole("button", { name: "Retry loading original", exact: true }).click();
-  // Once a 200 OK omits original and generation, the legacy unavailable state displays truthfully.
-  await expect(provenance).toContainText("Model unavailable");
-  await expect(provenance).toContainText("Generation time unavailable");
-  await expect(original).toContainText("Original input is unavailable for this legacy draft.");
-  await original.getByRole("button", { name: "Close", exact: true }).click();
-
-  await expect(original).toBeHidden();
-  const actions = panel(page).getByRole("button", { name: "Draft actions", exact: true });
-  await expect(actions).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Save as new note", exact: true })).toBeEnabled();
+  await expect(page.getByRole("textbox", { name: "Request or rough text" })).toHaveCount(0);
+  await expect(await draftAction(panel(page), "Save as new note")).toBeEnabled();
+  await expect(page.getByRole("menuitem", { name: "Original and provenance" })).toHaveCount(0);
+  expect(originalReads).toEqual([]);
 });
 
 async function tabTo(page: Page, target: Locator) {
@@ -965,10 +852,13 @@ async function tabTo(page: Page, target: Locator) {
   throw new Error("Control was not reachable by Tab");
 }
 
-test("restoring a failed request only replaces existing composer text after confirmation", async ({
-  page,
-}) => {
-  await serveReviewScenario(page);
+test("a previous failed request is readable without starting a generation", async ({ page }) => {
+  const { starts } = await fixture(page);
+  await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
+  await page.route("**/api/organize-runs", (route) => {
+    starts.push(route.request().url());
+    return route.fulfill({ status: 405 });
+  });
   const failedReqId = "00000000-0000-4000-8000-000000000301";
   const recoveredText = "  Keep exact indentation\n- Bullet one\n- Bullet two";
   await page.route("**/api/organize-requests", (route) =>
@@ -989,26 +879,30 @@ test("restoring a failed request only replaces existing composer text after conf
   await page.goto("/");
 
   await openEnhanced(page);
-  await openRequestComposer(page);
-  const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
-  await input.fill("Unsubmitted work");
-  const restoreButton = page.getByRole("button", { name: "Restore failed request", exact: true });
-  await tabTo(page, restoreButton);
+  const recovery = page.getByRole("region", { name: "Recoverable failed requests" });
+  const show = recovery.getByRole("button", { name: "Show failed request", exact: true });
+  await expect(show).toBeVisible();
+  await tabTo(page, show);
   await page.keyboard.press("Enter");
-  const confirm = page.getByRole("alertdialog", { name: "Replace current request?" });
-  await confirm.getByRole("button", { name: "Keep current" }).click();
-  await expect(input).toHaveValue("Unsubmitted work");
-  await restoreButton.click();
-  await confirm.getByRole("button", { name: "Replace request" }).click();
-  await expect(input).toHaveValue(recoveredText);
-  await expect(input).toBeFocused();
+  await expect(recovery.locator("pre")).toBeVisible();
+  expect(await recovery.locator("pre").textContent()).toBe(recoveredText);
+  await expect(recovery.getByRole("textbox")).toHaveCount(0);
+  await recovery.getByRole("button", { name: "Hide request" }).click();
+  await expect(recovery.locator("pre")).toHaveCount(0);
+  expect(starts).toEqual([]);
 });
 
 test("a persistent cleanup failure stops automatic reads and allows reconnecting the same run", async ({
   page,
 }) => {
   await page.clock.install();
-  await fixture(page);
+  const { starts } = await fixture(page);
+  // A selected note would start its own Enhanced run. Only the recovered request belongs here.
+  await page.route("**/api/notes", (route) => route.fulfill({ json: { notes: [] } }));
+  await page.route("**/api/organize-runs", (route) => {
+    starts.push(route.request().url());
+    return route.fulfill({ status: 405 });
+  });
   await page.route("**/api/organize-work?include=requests", (route) =>
     route.fulfill({ json: { runs: [{ runId, noteId: null }], drafts: [] } }),
   );
@@ -1026,7 +920,8 @@ test("a persistent cleanup failure stops automatic reads and allows reconnecting
   await openEnhanced(page);
   const progress = page.getByRole("region", { name: "Organize progress" });
   await expect(progress).toContainText("Cleanup is pending.");
-  // Advancing the clock while the retry is in flight also fires its 30s HTTP timeout.
+  expect(reads).toBe(1);
+  // Wait for the response before advancing past the client's 30-second request timeout.
   const retry = page.waitForEvent("requestfinished", (request) =>
     request.url().endsWith(`/api/organize-runs/${runId}`),
   );
@@ -1039,82 +934,10 @@ test("a persistent cleanup failure stops automatic reads and allows reconnecting
   await progress.getByRole("button", { name: "Reconnect generation" }).click();
   await expect(progress).toContainText("Generation cancelled.");
   expect(reads).toBe(3);
+  expect(starts).toEqual([]);
 });
 
-test("retrying a failed standalone run uses its original input and preserves the current composer", async ({
-  page,
-}) => {
-  const { starts } = await serveReviewScenario(page, { failFirst: true });
-  await page.goto("/");
-  await openEnhanced(page);
-  await openRequestComposer(page);
-  const input = page.getByRole("textbox", { name: "Request or rough text", exact: true });
-  await input.fill("The first request");
-  await page.getByRole("button", { name: "Create draft", exact: true }).click();
-  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
-  await expect(progress).toContainText("Generation failed.");
-  const unrelated = "A different unsent request.";
-  await input.fill(unrelated);
-  await progress.getByRole("button", { name: "Retry generation", exact: true }).click();
-  await expect(panel(page)).toBeVisible();
-  expect(starts.map(({ body }) => body)).toEqual([
-    { kind: "request", text: "The first request" },
-    { kind: "request", text: "The first request" },
-  ]);
-  await (await draftAction(panel(page), "Discard draft")).click();
-  await page
-    .getByRole("alertdialog")
-    .getByRole("button", { name: "Discard permanently", exact: true })
-    .click();
-  await expect(input).toHaveValue(unrelated);
-});
-
-test("a retried request keeps its original note scope after switching notes", async ({ page }) => {
-  const { starts } = await serveReviewScenario(page, { source: planningNote, failFirst: true });
-  const otherNote: Note = { ...planningNote, id: sourceId, title: "Other notes" };
-  await page.route("**/api/notes", (route) =>
-    route.fulfill({ json: { notes: [planningNote, otherNote].map(toListRow) } }),
-  );
-  await page.route(`**/api/notes/${otherNote.id}`, (route) =>
-    route.fulfill({ json: otherNote, headers: compressedHeaders('"other-1"') }),
-  );
-
-  await page.goto("/");
-  const title = page.getByRole("textbox", { name: "Title", exact: true });
-  await expect(title).toHaveValue(planningNote.title);
-  await openEnhanced(page);
-  await openRequestComposer(page);
-  const text = "Create a release checklist.";
-  await page.getByRole("textbox", { name: "Request or rough text", exact: true }).fill(text);
-  await page.getByRole("button", { name: "Create draft", exact: true }).click();
-  const progress = page.getByRole("region", { name: "Organize progress", exact: true });
-  await expect(progress).toContainText("Generation failed.");
-
-  await showNotesList(page);
-  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
-  await notes.getByRole("button", { name: otherNote.title, exact: true }).click();
-  await expect(title).toHaveValue(otherNote.title);
-  await progress.getByRole("button", { name: "Retry generation", exact: true }).click();
-  const reviewOther = page.getByRole("button", { name: "Review other drafts (1)", exact: true });
-  await expect(reviewOther).toBeVisible();
-  await expect(panel(page)).toBeHidden();
-  expect(starts.map(({ body }) => body)).toEqual([
-    { kind: "request", text },
-    { kind: "request", text },
-  ]);
-
-  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
-  await expect(draftEditor(page)).toBeVisible();
-  await expect(reviewOther).toBeHidden();
-
-  await page.reload();
-  await openEnhanced(page);
-  await expect(reviewOther).toBeVisible();
-  await reviewOther.click();
-  await expect(draftEditor(page)).toBeVisible();
-});
-
-for (const overlay of ["actions", "original", "confirmation"] as const) {
+for (const overlay of ["actions", "confirmation"] as const) {
   test(`switching notes closes the draft ${overlay} without losing edits`, async ({ page }) => {
     const state = await fixture(page);
     state.resumeDraft();
@@ -1138,14 +961,10 @@ for (const overlay of ["actions", "original", "confirmation"] as const) {
     await draftEditor(page).fill("Keep these unsynced draft edits.");
     await expect(panel(page).getByRole("alert")).toContainText("This draft changed elsewhere.");
 
-    await showNotesList(page);
-    const notes = page.getByRole("navigation", { name: "Notes", exact: true });
-    await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+    await openListedNote(page, planningNote.title);
     let popup: Locator;
     if (overlay === "actions") {
-      popup = await draftAction(panel(page), "Original and provenance");
-    } else if (overlay === "original") {
-      popup = await inspectDraftOriginal(panel(page));
+      popup = await draftAction(panel(page), "Discard draft");
     } else {
       await (await draftAction(panel(page), "Discard draft")).click();
       popup = page.getByRole("alertdialog", { name: "Discard AI draft?", exact: true });
@@ -1159,7 +978,7 @@ for (const overlay of ["actions", "original", "confirmation"] as const) {
     await expect(panel(page)).toBeHidden();
     await expect(popup).toBeHidden();
 
-    await notes.getByRole("button", { name: state.source.title, exact: true }).click();
+    await openListedNote(page, state.source.title);
     await expectEditorContent(draftEditor(page), "Keep these unsynced draft edits.");
     await expect(popup).toBeHidden();
   });
@@ -1215,10 +1034,10 @@ test("multiple visible drafts each have a reachable action menu on mobile", asyn
   expect(Math.abs(secondPosition!.y - firstPosition!.y)).toBeGreaterThan(firstPosition!.height);
 
   for (const index of [0, 1]) {
-    const viewOriginal = await draftAction(panel(page).nth(index), "Original and provenance");
-    await expect(viewOriginal).toBeVisible();
+    const save = await draftAction(panel(page).nth(index), "Save as new note");
+    await expect(save).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(viewOriginal).toBeHidden();
+    await expect(save).toBeHidden();
   }
 });
 
@@ -1245,27 +1064,20 @@ test("a draft for another note stays reviewable without blocking Enhance", async
   const enhancedNotes = page.getByRole("region", { name: "Enhanced notes" });
   await expect(enhancedNotes).toBeHidden();
 
-  await showNotesList(page);
-  const notes = page.getByRole("navigation", { name: "Notes", exact: true });
-  await notes.getByRole("button", { name: planningNote.title, exact: true }).click();
+  await openListedNote(page, planningNote.title);
   await expect(panel(page)).toBeHidden();
-  await openRequestComposer(page);
-  const request = page.getByRole("textbox", { name: "Request or rough text", exact: true });
-  await request.fill("An unsent request for later.");
 
   await page.getByRole("button", { name: "Review other drafts (1)", exact: true }).click();
   await expectEditorContent(draftEditor(page), "Generated note");
-  await expect(request).toBeHidden();
   await page.getByRole("button", { name: "Hide other drafts", exact: true }).click();
-  await expect(request).toHaveValue("An unsent request for later.");
+  await expect(enhancedNotes).toBeVisible();
 
   const started = page.waitForRequest(`**/api/notes/${planningNote.id}/organize`);
-  await enhancedNotes.getByRole("button", { name: "Enhance notes", exact: true }).click();
+  await openEnhanced(page);
   expect((await started).headers()["if-match"]).toBe('"plan-1"');
   await expect(enhancedNotes.getByRole("status")).toHaveText("Enhancing your notes...");
   expect(state.starts).toHaveLength(0);
 
-  await notes.getByRole("button", { name: state.source.title, exact: true }).click();
+  await openListedNote(page, state.source.title);
   await expectEditorContent(draftEditor(page), "Generated note");
-  await expect(request).toBeHidden();
 });

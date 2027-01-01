@@ -1,5 +1,5 @@
 import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
-import { ChatCircleIcon } from "@phosphor-icons/react/dist/csr/ChatCircle";
+import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NoteIcon } from "@phosphor-icons/react/dist/csr/Note";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
@@ -13,7 +13,6 @@ export function WorkspaceNavigation({
   view,
   collapsed,
   drawer = false,
-  chatOpen,
   chatAvailable,
   searchAvailable,
   newNoteDisabled,
@@ -22,17 +21,18 @@ export function WorkspaceNavigation({
   onViewChange,
   onToggleNavigation,
   onNewNote,
-  onOpenChat,
+  onNewChat,
   account,
-  children,
+  threadsRef,
 }: {
+  /** Chat lists its saved conversations here. */
+  threadsRef?: Ref<HTMLDivElement>;
   /** The signed-in account, kept at the foot of the navigation. */
   account?: ReactNode;
   view: NavigatorView | null;
   collapsed: boolean;
   /** Touch layouts show the navigation as a drawer behind a menu button. */
   drawer?: boolean;
-  chatOpen: boolean;
   chatAvailable: boolean;
   searchAvailable: boolean;
   newNoteDisabled: boolean;
@@ -41,8 +41,7 @@ export function WorkspaceNavigation({
   onViewChange: (view: NavigatorView | null) => void;
   onToggleNavigation: () => void;
   onNewNote: () => void;
-  onOpenChat: () => void;
-  children: ReactNode;
+  onNewChat: () => void;
 }) {
   const notesRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLButtonElement>(null);
@@ -96,10 +95,6 @@ export function WorkspaceNavigation({
           closeDrawer();
           return;
         }
-        if (!view) return;
-        event.preventDefault();
-        onViewChange(null);
-        (view === "notes" ? notesRef : searchRef).current?.focus();
       }}
     >
       {drawer && !collapsed && (
@@ -115,38 +110,40 @@ export function WorkspaceNavigation({
         <h1 aria-label="Atlas notes" className="atlas-brand">
           <img src="/atlas-mark.svg" alt="" width="26" height="26" />
           <span>Atlas</span>
-          <small>Personal</small>
         </h1>
-        <Button
-          ref={toggleRef}
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
-          title={collapsed ? "Expand navigation" : "Collapse navigation"}
-          onClick={onToggleNavigation}
-        >
-          {drawer && collapsed ? (
-            <ListIcon aria-hidden="true" />
-          ) : (
-            <SidebarIcon aria-hidden="true" />
-          )}
-        </Button>
+        <div className="atlas-nav-tools">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            ref={searchRef}
+            className="atlas-nav-search"
+            aria-label="Search"
+            aria-haspopup="dialog"
+            aria-expanded={view === "search"}
+            disabled={!searchAvailable}
+            title="Search"
+            onClick={() => onViewChange(view === "search" ? null : "search")}
+          >
+            <MagnifyingGlassIcon aria-hidden="true" />
+          </Button>
+          <Button
+            ref={toggleRef}
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
+            title={collapsed ? "Expand navigation" : "Collapse navigation"}
+            onClick={onToggleNavigation}
+          >
+            {drawer && collapsed ? (
+              <ListIcon aria-hidden="true" />
+            ) : (
+              <SidebarIcon aria-hidden="true" />
+            )}
+          </Button>
+        </div>
       </div>
-      <Button
-        ref={newNoteRef}
-        type="button"
-        variant="outline"
-        className="atlas-capture"
-        aria-keyshortcuts="Meta+K Control+K"
-        title="New note (Ctrl/Cmd+K)"
-        disabled={newNoteDisabled}
-        onClick={onNewNote}
-      >
-        <PlusIcon aria-hidden="true" />
-        <span>New note</span>
-        <kbd aria-hidden="true">⌘K</kbd>
-      </Button>
       <nav aria-label="Workspace" className="atlas-nav-content">
         {chatAvailable && (
           <Button
@@ -154,35 +151,32 @@ export function WorkspaceNavigation({
             type="button"
             variant="ghost"
             className="atlas-nav-item"
-            aria-label={chatOpen ? "Chat" : "Open chat"}
-            aria-expanded={chatOpen}
-            title="Chat"
-            onClick={onOpenChat}
+            title="New chat"
+            onClick={onNewChat}
           >
-            <ChatCircleIcon aria-hidden="true" />
-            <span>Chat</span>
+            <NotePencilIcon aria-hidden="true" />
+            <span>New chat</span>
           </Button>
         )}
         <Button
+          ref={newNoteRef}
           type="button"
           variant="ghost"
-          className="atlas-nav-item"
-          ref={searchRef}
-          aria-expanded={view === "search"}
-          aria-controls={view === "search" ? "atlas-navigator" : undefined}
-          disabled={!searchAvailable}
-          title="Search"
-          onClick={() => onViewChange(view === "search" ? null : "search")}
+          className="atlas-nav-item atlas-capture"
+          aria-keyshortcuts="Meta+K Control+K"
+          title="New note (Ctrl/Cmd+K)"
+          disabled={newNoteDisabled}
+          onClick={onNewNote}
         >
-          <MagnifyingGlassIcon aria-hidden="true" />
-          <span>Search</span>
+          <PlusIcon aria-hidden="true" />
+          <span>New note</span>
+          <kbd aria-hidden="true">⌘K</kbd>
         </Button>
         <Button
           type="button"
           variant="ghost"
           className="atlas-nav-item"
           ref={notesRef}
-          data-current={view !== "search"}
           aria-expanded={view === "notes"}
           aria-controls={view === "notes" ? "atlas-navigator" : undefined}
           title="Notes"
@@ -192,7 +186,7 @@ export function WorkspaceNavigation({
           <span>Notes</span>
         </Button>
       </nav>
-      {children}
+      <div ref={threadsRef} className="atlas-nav-threads" />
       {account && <div className="atlas-nav-footer">{account}</div>}
     </aside>
   );

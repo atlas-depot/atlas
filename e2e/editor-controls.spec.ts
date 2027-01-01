@@ -139,7 +139,10 @@ test("language grammars stay lazy behind the complete catalog", async () => {
     await highlighter.loadLanguage("python");
     expect(highlighter.getLoadedLanguages()).toContain("python");
     expect(highlighter.getLoadedLanguages()).not.toContain("sql");
-    expect(highlighter.getLoadedThemes()).toEqual(["catppuccin-mocha"]);
+    expect(highlighter.getLoadedThemes().sort()).toEqual([
+      "catppuccin-latte-light",
+      "catppuccin-mocha-dark",
+    ]);
   } finally {
     highlighter.dispose();
   }
@@ -415,6 +418,24 @@ test.describe("mobile block controls", () => {
     await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   });
 
+  for (const width of [375, 440])
+    test(`mobile ${width}px first code block actions stay clear of the note tabs`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await openDocument(page, [code("python", 'print("Atlas")')]);
+      await page.locator("code.bn-inline-content").tap();
+      const tabs = (await page.locator(".note-control-row").boundingBox())!;
+      const block = (await page.locator('[data-content-type="codeBlock"]').boundingBox())!;
+      for (const name of ["Add block", "Open block menu"]) {
+        const button = page.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        const bounds = (await button.boundingBox())!;
+        expect(bounds.y).toBeGreaterThanOrEqual(tabs.y + tabs.height);
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(block.y + 1);
+      }
+    });
+
   for (const width of [375, 320])
     test(`mobile ${width}px controls have separate touch targets without covering quote or code`, async ({
       page,
@@ -497,9 +518,20 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   const state = await openDocument(page, [paragraph("Studio Nami")]);
   const source = page.locator(".bn-editor .bn-inline-content").first();
   const chat = page.getByRole("region", { name: "Chat workspace" });
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
   const input = chat.getByRole("textbox", { name: "Message", exact: true });
-  await input.fill("Before [place] after");
+  // Chat docked over the note shows its own composer only to hold a message that could not be
+  // sent: ask from the note while the conversation cannot be created.
+  await page.route("**/api/conversations", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 503, json: {} })
+      : route.fallback(),
+  );
+  const ask = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await ask.fill("Before [place] after");
+  await ask.press("Enter");
+  await expect(chat).toHaveAttribute("data-chat-presentation", "dock");
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("Before [place] after");
   await input.press("Home");
   for (let i = 0; i < 7; i++) await input.press("ArrowRight");
   for (let i = 0; i < 7; i++) await input.press("Shift+ArrowRight");
@@ -548,7 +580,10 @@ test("dragging selected note text into chat copies it as one undoable edit", asy
   await expect(source).toBeVisible();
   await expect(chat).toBeHidden();
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("button", { name: "New chat", exact: true })
+    .click();
   await expect(input).toHaveValue("Before Studio Nami after");
   expect(state.writes()).toBe(0);
 });

@@ -56,7 +56,7 @@ test.beforeEach(async ({ context }) => {
   await signIn(context);
 });
 
-test("a standalone request produces a titled draft without creating a source note", async ({
+test("a standalone draft from before chat can still be saved without creating a source note", async ({
   page,
 }) => {
   const input = { kind: "request", text: "Create a plan for the review.\nBudget: 42 EUR." };
@@ -88,6 +88,17 @@ test("a standalone request produces a titled draft without creating a source not
     original: input,
   });
   expect(await notes(page)).toEqual([]);
+
+  await page.goto("/");
+  await openEnhanced(page);
+  const draft = page.getByRole("region", { name: "AI draft", exact: true });
+  await expect(draft.getByRole("textbox", { name: "Draft title" })).toHaveValue("Organized plan");
+  await draft.getByRole("button", { name: "Draft actions" }).click();
+  await page.getByRole("menuitem", { name: "Save as new note", exact: true }).click();
+  await expect(draft).toBeHidden();
+  await expect
+    .poll(async () => (await notes(page)).map((note) => note.title))
+    .toEqual(["Organized plan"]);
 });
 
 async function openEnhanced(page: Page) {
@@ -111,12 +122,11 @@ test("reload reconnects to the same persisted generation and shows its version",
       starts.push(request.url());
   });
   await page.goto("/");
-  await openEnhanced(page);
   const firstPoll = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" && /\/api\/organize-runs\/[^/]+$/.test(response.url()),
   );
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes", exact: true }).click();
+  await openEnhanced(page);
   const observation = organizeRunResponseSchema.parse(await (await firstPoll).json());
   expect(observation.status).toBe("running");
   const active = await work(page);
@@ -141,12 +151,11 @@ test("Enhance keeps My notes as written and a hand edit to Enhanced survives rel
   await page
     .getByRole("textbox", { name: "Title", exact: true })
     .fill("Saved revision for Enhance");
-  await openEnhanced(page);
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().endsWith(`/api/notes/${source.id}`),
   );
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes", exact: true }).click();
+  await openEnhanced(page);
   expect((await saved).status()).toBe(200);
   await expectEditorContent(enhancedEditor(page), "Budget: 42 EUR.");
   expect((await enhanced(page, source.id)).current).toMatchObject({
@@ -190,7 +199,6 @@ test("another account can neither read nor edit a note's Enhanced layer", async 
   const revision = readRevision(new Headers(before.headers()));
   await page.goto("/");
   await openEnhanced(page);
-  await enhancedRegion(page).getByRole("button", { name: "Enhance notes", exact: true }).click();
   await expectEditorContent(enhancedEditor(page), "Budget: 42 EUR.");
   const { current } = await enhanced(page, source.id);
 

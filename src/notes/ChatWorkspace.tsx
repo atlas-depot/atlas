@@ -2,12 +2,15 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type Ref,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +22,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
@@ -26,9 +30,12 @@ import { NotebookIcon } from "@phosphor-icons/react/dist/csr/Notebook";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { TrashSimpleIcon } from "@phosphor-icons/react/dist/csr/TrashSimple";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
 import { allowNoteCopy, useNoteTextDrop } from "./note-text-drag";
 import "./chat-shell.css";
 import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
+import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
+import { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { GlobeIcon } from "@phosphor-icons/react/dist/csr/Globe";
 import "./chat-content.css";
@@ -51,6 +58,8 @@ import {
 } from "./conversation-store";
 import type { NoteEditProposal, NoteSelection } from "../../shared/note-edits";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { ChatNoteDraftCard } from "./ChatNoteDraft";
+import type { ChatNoteDraftUpdate } from "../../shared/chat-drafts";
 import { NoteEditStatus } from "./NoteEditStatus";
 import { ResearchRequests } from "./ResearchRequests";
 import { classifyFailure } from "./editor-state";
@@ -85,7 +94,19 @@ function mergeConversationMessages(
   incoming: ConversationMessage[],
 ): ConversationMessage[] {
   const byId = new Map(current.map((message) => [message.id, message]));
-  for (const message of incoming) byId.set(message.id, message);
+  for (const message of incoming) {
+    const prior = byId.get(message.id);
+    // A pending history read can finish after Keep draft, Discard or Save.
+    const draft = prior?.role === "assistant" ? prior.noteDraft : undefined;
+    if (
+      message.role === "assistant" &&
+      message.noteDraft?.status === "draft" &&
+      prior?.role === "assistant" &&
+      (!draft || draft.status === "saved" || draft.revision > message.noteDraft.revision)
+    ) {
+      byId.set(message.id, { ...message, noteDraft: draft });
+    } else byId.set(message.id, message);
+  }
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
@@ -142,15 +163,26 @@ export function ChatWorkspace({
   noteEditReviews,
   onNoteEditsChange,
   onReviewNoteEdit,
+  onChatNoteSaved,
+  touch = false,
+  historySlot = null,
+  controlRef,
 }: {
+  /** A touch layout: one send button, which steers a running answer and offers Queue on a hold. */
+  touch?: boolean;
+  /** Where the saved conversations are listed instead of inside chat: the app navigation. */
+  historySlot?: HTMLElement | null;
+  /** Lets the navigation start a new conversation. */
+  controlRef?: Ref<{ newConversation: () => void }>;
+  /** The saved note open beside chat. */
+  focusNote: FocusNote | undefined;
   /** Review outcomes of this session, newer than the loaded history, by message. */
   noteEditReviews?: Readonly<Record<string, NoteEditProposal>>;
   /** Reports the proposals of the open conversation whenever they change. */
   onNoteEditsChange?: (edits: ChatNoteEdit[]) => void;
   /** The user asks to review a pending proposal in its note. */
   onReviewNoteEdit?: (edit: ChatNoteEdit) => void;
-  /** The saved note open beside chat. */
-  focusNote: FocusNote | undefined;
+  onChatNoteSaved?: (noteId: string) => void;
   /** Questions asked from the note, oldest first. */
   asks: readonly Ask[];
   /**
@@ -165,21 +197,28 @@ export function ChatWorkspace({
   enabled: boolean;
   canOpenSource: boolean;
   activeSourceTarget: SourceTarget | null;
-  presentation: "sidebar" | "fullscreen";
+  presentation: "dock" | "fullscreen";
   compact: boolean;
   hidden: boolean;
   onClose: () => void;
   onFocusChat: () => void;
   focusOnOpen: boolean;
-  onPresentationChange: (mode: "sidebar" | "fullscreen") => void;
+  onPresentationChange: (mode: "dock" | "fullscreen") => void;
   onOpenSource: (target: SourceTarget) => void;
   onUnauthenticated: () => void;
 }) {
   const composerId = useId();
   const historyId = useId();
   const [compactHistoryOpen, setCompactHistoryOpen] = useState(false);
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  const sendRef = useRef<HTMLButtonElement>(null);
+  const sendHoldRef = useRef<{ timer: number | null; held: boolean; openedAt: number }>({
+    timer: null,
+    held: false,
+    openedAt: 0,
+  });
   const [railOpen, setRailOpen] = useState(true);
-  const historyOpen = compact ? compactHistoryOpen : railOpen;
+  const historyOpen = historySlot ? false : compact ? compactHistoryOpen : railOpen;
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const focusHistoryToggle = useRef(false);
   const attachHistoryToggle = useCallback((button: HTMLButtonElement | null) => {
@@ -241,6 +280,8 @@ export function ChatWorkspace({
   }, [activeConversationId]);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [activeRead, setActiveRead] = useState<ConversationRead | null>(null);
+  // On touch one button sends: it steers a running answer, and a hold offers Queue.
+  const sendChoice = touch && Boolean(activeRead?.activeTurn);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [messagesNextCursor, setMessagesNextCursor] = useState<string | null>(null);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
@@ -262,6 +303,9 @@ export function ChatWorkspace({
 
   const [composer, setComposer] = useState<ComposerDraft>({ text: "" });
   const unsentMessage = composer.text;
+  // History resumes the thread, not the editor behind it. Explicit Ask requests still carry
+  // their own note, and opening a citation should not silently steer the next follow-up.
+  const [fromHistory, setFromHistory] = useState(false);
   /** "Answer without this note" holds for the note open when it was chosen. */
   const [focusDismissal, setFocusDismissal] = useState<{ openNoteId: string | undefined } | null>(
     null,
@@ -269,7 +313,7 @@ export function ChatWorkspace({
   if (focusDismissal && focusDismissal.openNoteId !== focusNote?.id) setFocusDismissal(null);
   /** The note a draft's answer leads with. Only a note that still exists is named or sent. */
   const resolveFocus = (draft: ComposerDraft): FocusNote | undefined => {
-    if (!draft.askedFrom) return focusDismissal ? undefined : focusNote;
+    if (!draft.askedFrom) return fromHistory || focusDismissal ? undefined : focusNote;
     const id = draft.askedFrom.noteId;
     if (id === undefined) return undefined;
     if (id === focusNote?.id) return focusNote;
@@ -326,6 +370,26 @@ export function ChatWorkspace({
     [],
   );
 
+  async function commitDraft(message: AssistantConversationMessage, update: ChatNoteDraftUpdate) {
+    const id = activeConversationId;
+    if (!enabledRef.current || !id || !client.updateNoteDraft)
+      throw new Error("Unavailable draft.");
+    const requestId = openRequestIdRef.current;
+    try {
+      const noteDraft = await client.updateNoteDraft(id, message.id, update);
+      if (!isCurrentOpenRequest(requestId, id)) throw new Error("Draft save interrupted.");
+      messagesRef.current = mergeConversationMessages(messagesRef.current, [
+        { ...message, noteDraft: noteDraft ?? undefined },
+      ]);
+      setMessages(messagesRef.current);
+      if (noteDraft?.status === "saved") onChatNoteSaved?.(noteDraft.noteId);
+    } catch (error) {
+      if (isCurrentOpenRequest(requestId, id) && classifyFailure(error) === "unauthenticated")
+        onUnauthenticated();
+      throw error;
+    }
+  }
+
   function clearHistory() {
     messagesRef.current = [];
     historyCursorRef.current = undefined;
@@ -364,6 +428,7 @@ export function ChatWorkspace({
     if (previous !== null && previous !== id) conversationLeftRef.current += 1;
     activeConversationIdRef.current = id;
     setActiveConversationId(id);
+    if (id === null) setFromHistory(false);
   }
 
   // The note workspace shows a pending proposal inside its note; chat only reports them.
@@ -414,7 +479,8 @@ export function ChatWorkspace({
   useEffect(() => {
     // Focus the committed result, after React has mounted and enabled its control.
     if (deleteFailure) retryDeleteRef.current?.focus();
-    else if (deleteNotice) newConversationRef.current?.focus();
+    // The full desktop chat has no button of its own for a new conversation: the composer is next.
+    else if (deleteNotice) (newConversationRef.current ?? composerRef.current)?.focus();
   }, [deleteFailure, deleteNotice]);
 
   const composerDisabled = !enabled || sending || creating || deletingId !== null;
@@ -776,6 +842,7 @@ export function ChatWorkspace({
     // Clear previous conversation state immediately so another conversation's cached
     // messages are never displayed while loading or after a missing/failed read.
     selectConversation(id);
+    setFromHistory(true);
     setOpeningId(id);
     clearHistory();
 
@@ -908,36 +975,19 @@ export function ChatWorkspace({
     }
   }
 
-  async function createNewConversation() {
-    if (!enabledRef.current || creating || deletingId !== null) return;
+  /** A new chat is an empty one: nothing is stored until its first message is sent. */
+  function startBlankConversation() {
+    if (!enabledRef.current || deletingId !== null) return;
     invalidateActive();
-    const requestId = openRequestIdRef.current;
     latestOpenRequestRef.current = null;
-    setCreating(true);
+    // A key kept for a lost create response belongs to the chat being left.
+    pendingCreateKeyRef.current = null;
+    selectConversation(null);
+    clearHistory();
     setDeleteNotice(null);
     setOpenFailure(null);
     setActionFailure(null);
-
-    try {
-      const created = await createAndSelect(requestId);
-      if (!created) return;
-      composerFocusPendingRef.current = true;
-    } catch (error) {
-      if (requestId !== openRequestIdRef.current) return;
-      const kind = classifyFailure(error);
-      if (kind === "unauthenticated") {
-        onUnauthenticated();
-        return;
-      }
-      if (kind === "creation-conflict") {
-        pendingCreateKeyRef.current = null;
-      }
-      setActionFailure("Could not start a new conversation. Try again.");
-    } finally {
-      if (requestId === openRequestIdRef.current) {
-        setCreating(false);
-      }
-    }
+    composerFocusPendingRef.current = true;
   }
 
   function executeSwitch(target: PendingSwitch) {
@@ -950,7 +1000,7 @@ export function ChatWorkspace({
     if (target.kind === "open") {
       void openConversation(target.id);
     } else {
-      void createNewConversation();
+      startBlankConversation();
     }
   }
 
@@ -962,6 +1012,7 @@ export function ChatWorkspace({
       activeRead !== null &&
       openFailure === null
     ) {
+      setFromHistory(true);
       setCompactHistoryOpen(false);
       if (compactHistoryOpen) chatHeadingRef.current?.focus();
       return;
@@ -1139,7 +1190,21 @@ export function ChatWorkspace({
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void submitMessage("queue");
+    void submitMessage(sendChoice ? "steer" : "queue");
+  }
+
+  function openSendMenu() {
+    const hold = sendHoldRef.current;
+    if (hold.timer !== null) window.clearTimeout(hold.timer);
+    hold.timer = null;
+    hold.openedAt = Date.now();
+    setSendMenuOpen(true);
+  }
+
+  function cancelSendHold() {
+    const hold = sendHoldRef.current;
+    if (hold.timer !== null) window.clearTimeout(hold.timer);
+    hold.timer = null;
   }
 
   async function actOnTurn(action: "stop" | "resume" | { regenerate: string }) {
@@ -1283,7 +1348,7 @@ export function ChatWorkspace({
         [target.source.noteId]: noteTitle,
       }));
     }
-    onPresentationChange("sidebar");
+    onPresentationChange("dock");
     onOpenSource(target);
   }
 
@@ -1452,6 +1517,19 @@ export function ChatWorkspace({
     );
   }
 
+  useImperativeHandle(controlRef, () => ({
+    // An empty chat is already a new one: its first message creates the conversation.
+    newConversation: () => {
+      if (activeConversationId !== null || openFailure !== null) {
+        requestConversationSwitch({ kind: "new" });
+      }
+    },
+  }));
+  const sendLabel = sendChoice
+    ? "Steer answer"
+    : activeRead?.activeTurn
+      ? "Queue message"
+      : "Send message";
   const activeTitle =
     activeRead?.conversation.title ??
     messages
@@ -1490,6 +1568,106 @@ export function ChatWorkspace({
     </Button>
   );
 
+  const historyList = (
+    <>
+      <h3 className="chat-history-title">{historySlot ? "Chats" : "Conversations"}</h3>
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {listState === "loading"
+          ? "Loading saved conversations."
+          : listState === "ready"
+            ? `${conversations.length} saved conversations loaded.`
+            : "Saved conversations could not be loaded."}
+      </p>
+      {listState === "loading" ? (
+        <p role="note" className="chat-list-status">
+          Loading saved conversations...
+        </p>
+      ) : listState === "failed" ? (
+        <div className="note-search-feedback">
+          <p role="alert" className="note-search-error">
+            Could not load saved conversations. Check your connection and try again.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!enabled}
+            onClick={retryLoadingConversations}
+          >
+            Retry loading conversations
+          </Button>
+        </div>
+      ) : conversations.length === 0 ? (
+        <p role="note" className="chat-list-empty">
+          No saved conversations yet. Start a new conversation to ask about your notes.
+        </p>
+      ) : (
+        <nav aria-label="Saved conversations" className="chat-conversation-nav">
+          <ul className="chat-conversation-list">
+            {conversations.map((item) => {
+              const label = formatConversationLabel(item);
+              const isSelected = activeConversationId === item.id;
+              const title = isSelected && activeTitle ? activeTitle : label;
+              return (
+                <li key={item.id} className="chat-conversation-item">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-current={isSelected ? "true" : undefined}
+                    disabled={controlsBusy}
+                    className="chat-conversation-select"
+                    title={title}
+                    aria-label={title === label ? label : `${label}: ${title}`}
+                    onClick={() => {
+                      if (historySlot) onPresentationChange("fullscreen");
+                      requestConversationSwitch({ kind: "open", id: item.id });
+                    }}
+                  >
+                    <span className="chat-conversation-label">{title}</span>
+                    {item.queuePaused ? (
+                      <span className="chat-conversation-badge">Paused</span>
+                    ) : null}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={controlsBusy}
+                    aria-label={`Delete ${label}${title === label ? "" : `: ${title}`}`}
+                    title={`Delete ${title}`}
+                    className="chat-conversation-delete"
+                    size="icon"
+                    onClick={(event) => {
+                      deleteTriggerRef.current = event.currentTarget;
+                      setConfirmDeleteId(item.id);
+                    }}
+                  >
+                    <TrashSimpleIcon aria-hidden="true" />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+          {listPageError ? (
+            <p role="alert" className="note-search-error">
+              {listPageError}
+            </p>
+          ) : null}
+          {listNextCursor ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!enabled || loadingMoreConversations}
+              onClick={() => void loadOlderConversations()}
+            >
+              {loadingMoreConversations
+                ? "Loading older conversations..."
+                : "Load older conversations"}
+            </Button>
+          ) : null}
+        </nav>
+      )}
+    </>
+  );
+
   return (
     <section
       aria-label="Chat workspace"
@@ -1497,21 +1675,37 @@ export function ChatWorkspace({
       data-chat-presentation={presentation}
       data-compact={compact}
       data-history-open={historyOpen}
+      data-unsent={hasUnsentInput || undefined}
       hidden={hidden}
       inert={hidden}
-      onFocusCapture={onFocusChat}
+      onFocusCapture={(event) => {
+        // The conversation list is rendered into the navigation: focus there is not focus in chat.
+        if (event.currentTarget.contains(event.target)) onFocusChat();
+      }}
     >
       <header className="chat-workspace-header">
-        {!historyOpen && historyToggle}
+        {!historyOpen && !historySlot && historyToggle}
         <h2 ref={chatHeadingRef} tabIndex={-1}>
           {compact && historyOpen
             ? "Conversations"
-            : presentation === "sidebar"
+            : presentation === "dock"
               ? "Ask Atlas"
               : activeTitle || "Chat"}
         </h2>
         <div className="chat-workspace-actions">
-          {!historyOpen && newConversation}
+          {!historyOpen && !(historySlot && presentation === "fullscreen") && newConversation}
+          {presentation === "dock" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              title="Open full chat"
+              aria-label="Open full chat"
+              onClick={() => onPresentationChange("fullscreen")}
+            >
+              <ArrowsOutSimpleIcon aria-hidden="true" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -1549,6 +1743,8 @@ export function ChatWorkspace({
         ) : null}
       </div>
 
+      {historySlot &&
+        createPortal(<div className="chat-history-slot">{historyList}</div>, historySlot)}
       <div className="chat-workspace-body">
         <div id={historyId} className="chat-history-column" hidden={!historyOpen}>
           <div className="chat-history-header">
@@ -1562,98 +1758,7 @@ export function ChatWorkspace({
               <NotebookIcon aria-hidden="true" /> Notes
             </Button>
           )}
-          <h3 className="chat-history-title">Conversations</h3>
-          <p className="sr-only" aria-live="polite" aria-atomic="true">
-            {listState === "loading"
-              ? "Loading saved conversations."
-              : listState === "ready"
-                ? `${conversations.length} saved conversations loaded.`
-                : "Saved conversations could not be loaded."}
-          </p>
-          {listState === "loading" ? (
-            <p role="note" className="chat-list-status">
-              Loading saved conversations...
-            </p>
-          ) : listState === "failed" ? (
-            <div className="note-search-feedback">
-              <p role="alert" className="note-search-error">
-                Could not load saved conversations. Check your connection and try again.
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!enabled}
-                onClick={retryLoadingConversations}
-              >
-                Retry loading conversations
-              </Button>
-            </div>
-          ) : conversations.length === 0 ? (
-            <p role="note" className="chat-list-empty">
-              No saved conversations yet. Start a new conversation to ask about your notes.
-            </p>
-          ) : (
-            <nav aria-label="Saved conversations" className="chat-conversation-nav">
-              <ul className="chat-conversation-list">
-                {conversations.map((item) => {
-                  const label = formatConversationLabel(item);
-                  const isSelected = activeConversationId === item.id;
-                  const title = isSelected && activeTitle ? activeTitle : label;
-                  return (
-                    <li key={item.id} className="chat-conversation-item">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        aria-current={isSelected ? "true" : undefined}
-                        disabled={controlsBusy}
-                        className="chat-conversation-select"
-                        title={title}
-                        aria-label={title === label ? label : `${label}: ${title}`}
-                        onClick={() => requestConversationSwitch({ kind: "open", id: item.id })}
-                      >
-                        <span className="chat-conversation-label">{title}</span>
-                        {item.queuePaused ? (
-                          <span className="chat-conversation-badge">Paused</span>
-                        ) : null}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        disabled={controlsBusy}
-                        aria-label={`Delete ${label}${title === label ? "" : `: ${title}`}`}
-                        title={`Delete ${title}`}
-                        className="chat-conversation-delete"
-                        size="icon"
-                        onClick={(event) => {
-                          deleteTriggerRef.current = event.currentTarget;
-                          setConfirmDeleteId(item.id);
-                        }}
-                      >
-                        <TrashSimpleIcon aria-hidden="true" />
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {listPageError ? (
-                <p role="alert" className="note-search-error">
-                  {listPageError}
-                </p>
-              ) : null}
-              {listNextCursor ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!enabled || loadingMoreConversations}
-                  onClick={() => void loadOlderConversations()}
-                >
-                  {loadingMoreConversations
-                    ? "Loading older conversations..."
-                    : "Load older conversations"}
-                </Button>
-              ) : null}
-            </nav>
-          )}
+          {!historySlot && historyList}
         </div>
 
         <div className="chat-thread-column" hidden={compact && historyOpen}>
@@ -1800,6 +1905,17 @@ export function ChatWorkspace({
                                 )}
                               </ul>
                             ) : null}
+                            {message.status === "completed" && message.noteDraft && (
+                              <ChatNoteDraftCard
+                                draft={message.noteDraft}
+                                notes={notes}
+                                disabled={
+                                  !enabled || !client.updateNoteDraft || deletingId !== null
+                                }
+                                onCommit={(update) => commitDraft(message, update)}
+                                onOpen={onChatNoteSaved}
+                              />
+                            )}
                             {message.status === "completed" && message.noteEdit ? (
                               <NoteEditStatus
                                 proposal={noteEditReviews?.[message.id] ?? message.noteEdit}
@@ -1859,20 +1975,26 @@ export function ChatWorkspace({
                   ) : null}
                   {activeRead.activeTurn ? (
                     <div role="note" className="chat-running-banner">
+                      <CircleNotchIcon
+                        className="chat-running-spinner animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
                       {runningText.trim() ? (
                         <p className="chat-running-checkpoint">{runningText}</p>
                       ) : (
-                        <span>Working…</span>
+                        <span className="sr-only">Working…</span>
                       )}
                       <Button
                         type="button"
                         variant="ghost"
+                        size="icon"
                         className="chat-stop"
                         aria-label="Stop answer"
+                        title="Stop answer"
                         disabled={controlsBusy}
                         onClick={() => void actOnTurn("stop")}
                       >
-                        Stop
+                        <StopIcon weight="fill" aria-hidden="true" />
                       </Button>
                     </div>
                   ) : null}
@@ -1957,7 +2079,7 @@ export function ChatWorkspace({
               onDragOver={allowNoteCopy}
               rows={1}
               maxLength={100_000}
-              placeholder={presentation === "sidebar" ? "Ask Atlas…" : "Message"}
+              placeholder={presentation === "dock" ? "Ask Atlas…" : "Message"}
               value={unsentMessage}
               disabled={composerDisabled}
               aria-describedby={nextFocus ? focusLineId : undefined}
@@ -1972,7 +2094,7 @@ export function ChatWorkspace({
               }}
             />
             <div className="chat-composer-actions">
-              {activeRead?.activeTurn ? (
+              {activeRead?.activeTurn && !sendChoice ? (
                 <Button
                   type="button"
                   variant="ghost"
@@ -1986,15 +2108,80 @@ export function ChatWorkspace({
                 </Button>
               ) : null}
               <Button
+                ref={sendRef}
                 type="submit"
                 className="chat-send"
-                aria-label={activeRead?.activeTurn ? "Queue message" : "Send message"}
-                title={activeRead?.activeTurn ? "Queue message" : "Send message"}
+                aria-label={sendLabel}
+                title={sendChoice ? "Steer answer. Hold to choose." : sendLabel}
+                aria-haspopup={sendChoice ? "menu" : undefined}
+                aria-expanded={sendChoice ? sendMenuOpen : undefined}
                 disabled={controlsBusy || !hasUnsentInput}
+                {...(sendChoice
+                  ? {
+                      onPointerDown: () => {
+                        const hold = sendHoldRef.current;
+                        hold.held = false;
+                        hold.timer = window.setTimeout(() => {
+                          hold.held = true;
+                          openSendMenu();
+                        }, 450);
+                      },
+                      onPointerUp: cancelSendHold,
+                      onPointerLeave: cancelSendHold,
+                      onPointerCancel: cancelSendHold,
+                      onContextMenu: (event) => {
+                        event.preventDefault();
+                        openSendMenu();
+                      },
+                      onKeyDown: (event) => {
+                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                        event.preventDefault();
+                        openSendMenu();
+                      },
+                      // The release that ends a hold must not also send.
+                      onClick: (event) => {
+                        if (!sendHoldRef.current.held) return;
+                        sendHoldRef.current.held = false;
+                        event.preventDefault();
+                      },
+                    }
+                  : {})}
               >
-                {activeRead?.activeTurn ? <span className="chat-send-label">Queue</span> : null}
+                {activeRead?.activeTurn && !sendChoice ? (
+                  <span className="chat-send-label">Queue</span>
+                ) : null}
                 <ArrowUpIcon weight="bold" aria-hidden="true" />
               </Button>
+              {sendChoice ? (
+                <Menu.Root
+                  open={sendMenuOpen}
+                  onOpenChange={(open) => {
+                    // Lifting the finger that opened the menu lands outside it.
+                    if (!open && Date.now() - sendHoldRef.current.openedAt < 400) return;
+                    if (!open) sendHoldRef.current.held = false;
+                    setSendMenuOpen(open);
+                  }}
+                >
+                  <Menu.Portal>
+                    <Menu.Positioner
+                      anchor={sendRef}
+                      side="top"
+                      align="end"
+                      sideOffset={8}
+                      className="z-50"
+                    >
+                      <Menu.Popup className="note-actions-menu" aria-label="Send options">
+                        <Menu.Item onClick={() => void submitMessage("steer")}>
+                          Steer the answer now
+                        </Menu.Item>
+                        <Menu.Item onClick={() => void submitMessage("queue")}>
+                          Queue for after it
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              ) : null}
             </div>
           </form>
           <p className="chat-ai-notice">Atlas uses AI and can make mistakes.</p>
@@ -2054,8 +2241,8 @@ export function ChatWorkspace({
             <AlertDialogTitle>Delete conversation?</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmDeleteConversation
-                ? `"${formatConversationLabel(confirmDeleteConversation)}" will be permanently deleted. This cannot be undone.`
-                : "This conversation will be permanently deleted. This cannot be undone."}
+                ? `"${formatConversationLabel(confirmDeleteConversation)}" and its unsaved drafts will be permanently deleted.`
+                : "This conversation and its unsaved drafts will be permanently deleted."}
               {confirmDeleteId === activeConversationId && hasUnsentInput
                 ? " Your unsent message will also be discarded."
                 : ""}

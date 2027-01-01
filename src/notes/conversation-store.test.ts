@@ -376,8 +376,9 @@ describe("conversation client and presentation helpers", () => {
       citations: [],
     });
     expect(noSupport.isComplete).toBe(false);
-    expect(noSupport.badge).toBe("No note support");
-    expect(noSupport.emptyFallback).toContain("No supporting passage");
+    expect(noSupport.badge).toBe("Insufficient evidence");
+    expect(noSupport.warning).toBeNull();
+    expect(noSupport.emptyFallback).toContain("enough information");
 
     const cancelled = describeAssistantMessageState({
       id: messageId,

@@ -96,6 +96,20 @@ const proposals = {
     { op: "delete", blockId: "history" },
     { op: "insertAfter", blockId: "history", markdown: "New closing note." },
   ],
+  cell: [
+    {
+      op: "replace",
+      blockId: "tasks",
+      markdown: "Task | Status\nCheck sources | Done\nReview results | Open",
+    },
+  ],
+  brokenCell: [
+    {
+      op: "replace",
+      blockId: "tasks",
+      markdown: "Task | Status\nCheck sources | Done | extra\nReview results | Open",
+    },
+  ],
   table: [{ op: "append", markdown: "| Task | Owner |\n| --- | --- |\n| Copy | Marketing |" }],
   selection: [{ op: "replace", blockId: "owner", markdown: "Marketing signs off the final copy." }],
 } satisfies Record<string, NoteEditOperation[]>;
@@ -339,6 +353,14 @@ async function ask(page: Page, text = "Tighten this note") {
   await expect(chatStatus(page)).toBeVisible();
 }
 
+/** Leave the dock and give the note the whole column. */
+async function closeChatDock(page: Page) {
+  await expect(chat(page)).toHaveAttribute("data-chat-presentation", "dock");
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await expect(chat(page)).toBeHidden();
+  await expect(review(page)).toBeVisible();
+}
+
 /** The note with the proposal under review, as after asking for it in chat. */
 async function openWithProposal(page: Page, kind: Kind = "fresh", blocks?: NoteBlocks) {
   const workspace = await openNote(page, kind, blocks);
@@ -375,6 +397,7 @@ test("the note shows only the diff, and nothing pending reaches a save", async (
   await settle(page);
   expect(saves).toHaveLength(0);
 
+  await closeChatDock(page);
   await block(page, "owner").locator("p").click();
   await page.keyboard.press(endKey);
   await page.keyboard.type(" Approved.");
@@ -475,6 +498,7 @@ test("keyboard: shortcuts step, accept and reject, and the bar is ordinary focus
   await expect(announcement(page)).toHaveText("Change 2 of 3, insert.");
 
   // From the note, with the caret in an unrelated block.
+  await closeChatDock(page);
   await block(page, "owner").locator("p").click();
   await page.keyboard.press(keys.previous);
   await expect(position(page)).toHaveText("Change 1 of 3");
@@ -511,10 +535,15 @@ test("the shortcuts also work from the chat composer, which keeps Enter and Shif
     if (request.method() === "POST" && request.url().includes("/api/conversations"))
       posts.push(request.url());
   });
-  const composer = page.getByRole("textbox", { name: "Message", exact: true });
-  if (!(await composer.isVisible()))
-    await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  // The dock shows chat's own composer only while it holds an unsent draft: write one in the
+  // full chat, then go back to the review beside the note with it.
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await chat(page).getByRole("button", { name: "Open full chat", exact: true }).click();
   await composer.fill("Draft question");
+  await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
+  await expect(chat(page)).toHaveAttribute("data-chat-presentation", "dock");
+  await expect(review(page)).toBeVisible();
+  await expect(composer).toBeVisible();
   await composer.press(keys.next);
   await expect(position(page)).toHaveText("Change 2 of 3");
   await composer.press(keys.reject);
@@ -546,6 +575,7 @@ test("undo brings an accepted or rejected change back as a pending suggestion, o
   await expect(position(page)).toHaveText("Change 1 of 1");
 
   // The first undo takes back only the Reject: the suggestion returns, the Accept stands.
+  await closeChatDock(page);
   await block(page, "owner").locator("p").click();
   await page.keyboard.press("ControlOrMeta+z");
   await expect(announcement(page)).toHaveText("Suggestion restored. Change 1 of 2, insert.");
@@ -645,6 +675,7 @@ test("Accept all and Reject all sit in the overflow menu; Accept all is one undo
 
 test("focus stays in the bar when Accept goes away with a stale change", async ({ page }) => {
   await openWithProposal(page);
+  await closeChatDock(page);
   await block(page, "wordy").locator("p").click();
   await page.keyboard.press(endKey);
   await page.keyboard.type(" Really.");
@@ -697,6 +728,7 @@ test("a stale change shows why and offers only Reject", async ({ page }) => {
   );
 
   // Removing the delete target (merge it into the previous block) leaves nothing to show.
+  await closeChatDock(page);
   await block(page, "history").locator("p").click();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
   await page.keyboard.press("Backspace");
@@ -765,17 +797,13 @@ async function settledBox(locator: Locator) {
 }
 
 for (const viewport of viewports)
-  test(`the review bar overlays the note at ${viewport.width}px without moving its text`, async ({
+  test(`the review bar stays below the text at ${viewport.width}px without moving its text`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
     await openNote(page, "fresh");
     const firstParagraph = block(page, "wordy").locator("p");
-    // Chat beside the note narrows its column: open it first so only the review differs.
-    if (viewport.width >= 1024) {
-      await page.getByRole("button", { name: "Open chat", exact: true }).click();
-      await expect(chat(page)).toBeVisible();
-    }
+    // Opening a dock or returning from a full chat must not reflow the note's text.
     const before = await settledBox(firstParagraph);
 
     await ask(page);
@@ -790,8 +818,8 @@ for (const viewport of viewports)
     const bar = (await review(page).boundingBox())!;
     const column = (await page.locator(".workspace-content").boundingBox())!;
     expect(bar.y).toBeGreaterThan(after.y + after.height);
-    expect(bar.y + bar.height).toBeLessThanOrEqual(column.y + column.height);
-    expect(bar.y + bar.height).toBeGreaterThan(column.y + column.height - 40);
+    expect(bar.y + bar.height).toBeLessThanOrEqual(viewport.height);
+    expect(bar.y + bar.height).toBeGreaterThan(viewport.height - 40);
     expect(bar.x).toBeGreaterThanOrEqual(Math.max(0, column.x));
     expect(bar.x + bar.width).toBeLessThanOrEqual(
       Math.min(viewport.width, column.x + column.width),
@@ -800,6 +828,20 @@ for (const viewport of viewports)
       true,
     );
   });
+
+test("the first proposal clears the open dock even at the end of a long note", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openWithProposal(page, "table", [
+    ...originalBlocks,
+    ...Array.from({ length: 15 }, (_, index) => paragraph(`line-${index}`, "Another task")),
+  ]);
+  const preview = suggested(page).first();
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  const change = await settledBox(preview);
+  const dock = await settledBox(chat(page));
+  expect(change.y + change.height).toBeLessThanOrEqual(dock.y);
+  expect(dock.y + dock.height).toBeLessThanOrEqual((await settledBox(review(page))).y);
+});
 
 for (const viewport of viewports)
   test(`typing keeps the caret line above the review bar at ${viewport.width}px`, async ({
@@ -973,7 +1015,7 @@ test("undoing the only accepted change reopens the review in chat", async ({ pag
   const { reviews } = await openWithProposal(page);
   await action(page, "Accept change").click();
   await expect.poll(() => reviews.at(-1)).toEqual({ status: "applied", accepted: 1, rejected: 0 });
-  await block(page, "owner").locator("p").click();
+  await block(page, "wordy").locator("p").click();
   await page.keyboard.press("ControlOrMeta+z");
   await expect(position(page)).toHaveText("Change 1 of 3");
   await expect.poll(() => reviews.at(-1)).toEqual({ status: "pending", accepted: 0, rejected: 0 });
@@ -1004,13 +1046,18 @@ test("a proposal written before unsaved edits is out of date and cannot be accep
     if (route.request().method() === "PUT") await held;
     await route.fallback();
   });
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
   await block(page, "owner").locator("p").click();
   await page.keyboard.press(endKey);
   await page.keyboard.type(" Approved.");
+  // The note's Ask bar saves the note before it asks; chat's own composer does not wait for it.
+  await page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("button", { name: "New chat", exact: true })
+    .click();
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Tighten this note");
   await composer.press("Enter");
+  await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
   await expect(review(page)).toBeVisible();
   await expect(detail(page)).toHaveText(
     "Out of date: the note changed after Atlas read it. Ask again for a new suggestion.",
@@ -1030,6 +1077,58 @@ test("a proposal written before unsaved edits is out of date and cannot be accep
     .poll(() => workspace.reviews)
     .toEqual([{ status: "dismissed", accepted: 0, rejected: 3 }]);
   expect(workspace.saves).toHaveLength(1);
+});
+
+const tasks: NoteBlocks = [
+  originalBlocks[0],
+  {
+    id: "tasks",
+    type: "table",
+    props: { textColor: "default" },
+    children: [],
+    content: {
+      type: "tableContent",
+      columnWidths: [180, 140],
+      headerRows: 1,
+      rows: [
+        ["Task", "Status"],
+        ["Check sources", "Open"],
+        ["Review results", "Open"],
+      ].map((row) => ({
+        cells: row.map((value) => [
+          {
+            type: "text" as const,
+            text: value,
+            styles: value === "Check sources" ? { bold: true } : {},
+          },
+        ]),
+      })),
+    },
+  },
+];
+
+test("a table cell edit without a delimiter keeps the table, layout and untouched cells", async ({
+  page,
+}) => {
+  const { saves } = await openWithProposal(page, "cell", tasks);
+  const preview = suggested(page).locator("table");
+  await expect(preview).toContainText("Done");
+  await expect(preview.locator("td").first()).toHaveCSS("border-top-style", "solid");
+  await action(page, "Accept change").click();
+  await expect(block(page, "tasks").locator("table")).toContainText("Done");
+  await expect(block(page, "tasks").locator("strong")).toContainText("Check sources");
+  await expect.poll(() => saves.length).toBe(1);
+  expect(saves[0][1]).toMatchObject({
+    type: "table",
+    id: "tasks",
+    content: { columnWidths: [180, 140], headerRows: 1 },
+  });
+});
+
+test("a ragged pipe edit cannot flatten a table or silently drop cells", async ({ page }) => {
+  const { saves } = await openWithProposal(page, "brokenCell", tasks);
+  await expect(action(page, "Accept change")).toHaveCount(0);
+  expect(saves).toHaveLength(0);
 });
 
 test("a table proposed for the end of the note is saved as a table block after the text", async ({
@@ -1258,9 +1357,14 @@ test("a newer proposal for the same block shows its own text", async ({ page }) 
   await openWithProposal(page, "repeat");
   await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 1.");
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  await chat(page).getByRole("button", { name: "Open full chat", exact: true }).click();
   await composer.fill("Make it firmer again");
   await composer.press("Enter");
   await expect(chatStatus(page)).toHaveCount(2);
+  await chatStatus(page)
+    .last()
+    .getByRole("button", { name: "Review in note", exact: true })
+    .click();
   await expect(suggested(page)).toHaveText("Marketing signs off the final copy, round 2.");
 });
 
@@ -1289,4 +1393,37 @@ test("review shortcuts do nothing while chat covers the note", async ({ page }) 
   expect(saves).toHaveLength(0);
   await chatStatus(page).getByRole("button", { name: "Review in note", exact: true }).click();
   await expect(position(page)).toHaveText("Change 1 of 3");
+});
+
+test("Enter uses the visible caret even before the browser reports a selection change", async ({
+  page,
+}) => {
+  await openNote(page, "fresh");
+  await block(page, "heading").locator("h2").click();
+  // Reproduce click, End and Enter in one browser task, before selectionchange fires.
+  await block(page, "history")
+    .locator("p")
+    .evaluate((line) => {
+      const view = line.ownerDocument.defaultView!;
+      const selection = view.getSelection()!;
+      selection.collapse(line.firstChild, line.textContent!.length);
+      line.dispatchEvent(
+        new view.KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  await page.keyboard.type("Follow up.");
+  const lines = page.locator(".atlas-original-editor .bn-editor [data-content-type]");
+  await expect(lines).toHaveText([
+    "Launch checklist",
+    wordyText,
+    "Marketing owns the final copy.",
+    "Old note: the launch date moved twice before.",
+    "Follow up.",
+  ]);
 });

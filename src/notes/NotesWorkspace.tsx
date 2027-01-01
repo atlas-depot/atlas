@@ -12,15 +12,21 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
+import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
+import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
+import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { IconContext } from "@phosphor-icons/react";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { FilePlusIcon } from "@phosphor-icons/react/dist/csr/FilePlus";
+import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
+import { VersionHistory } from "./VersionHistory";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -35,13 +41,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  noteContentSchema,
-  type CreateNote,
-  type NoteSummary,
-  type OrganizerOriginal,
-} from "../../shared/notes";
-import type { DraftGeneration } from "../../shared/organize";
+import { noteContentSchema, type CreateNote, type NoteSummary } from "../../shared/notes";
 import { SignInLink } from "@/auth/SignInLink";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
@@ -57,12 +57,12 @@ import {
 import type { ConversationClient } from "./conversation-store";
 import { NoteSearchWorkspace } from "./NoteSearchWorkspace";
 import type { NoteSearchClient } from "./note-search-store";
-import { OpenedSourcePanel } from "./OpenedSourcePanel";
 import { OrganizeWorkspace } from "./OrganizeWorkspace";
 import type { OrganizeClient } from "./organize-store";
 import { EnhancedMenuItems } from "./EnhancedMenuItems";
 import { EnhancedNoteView } from "./EnhancedNoteView";
 import { useEnhancedNote } from "./use-enhanced-note";
+import { useDockReadingPosition } from "./use-dock-reading-position";
 import { NoteAskBar } from "./NoteAskBar";
 import { WorkspaceNavigation, type NavigatorView } from "./WorkspaceNavigation";
 import "./atlas-workspace.css";
@@ -196,6 +196,14 @@ const NoteList = memo(function NoteList({
   );
 });
 
+const NOTE_MENU_ICONS = { weight: "bold" } as const;
+
+/** Questions the ask bar sends to Atlas chat in one press. */
+const NOTE_QUICK_ASKS = [
+  { label: "Write TL;DR", text: "Write a TL;DR of this note.", Icon: TextAlignLeftIcon },
+  { label: "List my to-dos", text: "List my to-dos from this note.", Icon: ListChecksIcon },
+] as const;
+
 export function NotesWorkspace({
   store,
   account,
@@ -223,6 +231,12 @@ export function NotesWorkspace({
   const [editorValid, setEditorValid] = useState(true);
   const [saved, setSaved] = useState<NoteSnapshot | null>(null);
   const [pendingCreation, setPendingCreation] = useState<PendingNoteCreation | null>(null);
+  const [justSaved, setJustSaved] = useState<NoteSnapshot | null>(null);
+  useEffect(() => {
+    if (!justSaved) return;
+    const timer = window.setTimeout(() => setJustSaved(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [justSaved]);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [readFailure, setReadFailure] = useState<ReadFailure | null>(null);
@@ -244,14 +258,28 @@ export function NotesWorkspace({
   const [unavailableLinkNotice, setUnavailableLinkNotice] = useState<string | null>(null);
   const [copyLinkNotice, setCopyLinkNotice] = useState<CopyLinkNotice | null>(null);
   const [noteInfoOpen, setNoteInfoOpen] = useState(false);
-  const [originalInspectOpen, setOriginalInspectOpen] = useState(false);
-  const [originalInspect, setOriginalInspect] = useState<{
-    noteId: string;
-    original?: OrganizerOriginal;
-    generation?: DraftGeneration;
+  const [generationInfo, setGenerationInfo] = useState<{
+    id: string;
+    value: NoteSnapshot["note"]["generation"];
   } | null>(null);
-  const [originalLoading, setOriginalLoading] = useState(false);
-  const [originalError, setOriginalError] = useState<string | null>(null);
+  const infoId = noteInfoOpen && saved?.note.origin ? saved.note.id : null;
+  useEffect(() => {
+    if (!infoId) return;
+    let active = true;
+    void store
+      .read(infoId, { includeOriginal: true })
+      .then(({ note }) => {
+        if (active) setGenerationInfo({ id: infoId, value: note.generation });
+      })
+      .catch(() => {
+        if (active) setGenerationInfo({ id: infoId, value: undefined });
+      });
+    return () => {
+      active = false;
+    };
+  }, [infoId, store]);
+  const generation = generationInfo?.id === infoId ? generationInfo.value : saved?.note.generation;
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [searchResetToken, setSearchResetToken] = useState(0);
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [chatVisibility, setChatOpen] = useState<boolean | null>(null);
@@ -296,22 +324,34 @@ export function NotesWorkspace({
   const navCollapsed = !(navExpanded ?? desktop);
   /** After a choice in the navigation: close its panel, and the drawer on touch layouts. */
   const closeNavigatorAfterChoice = () => {
-    if (!desktop || navCollapsed) setNavigatorView(null);
+    setNavigatorView(null);
     if (!desktop) setNavExpanded(false);
+    // A note chosen from the library or search is shown in place of a full chat.
+    if (chatOpen && presentation === "fullscreen") setChatOpen(false);
   };
-  const [navigatorView, setNavigatorView] = useState<NavigatorView | null>(
-    example ? "notes" : null,
-  );
+  const [navigatorView, setNavigatorView] = useState<NavigatorView | null>(null);
+  // Escape leaves the library wherever focus is: opening it keeps focus on its button.
+  useEffect(() => {
+    if (navigatorView !== "notes") return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setNavigatorView(null);
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [navigatorView]);
   // A view switch only: "My notes" is the user's text, "Enhanced" its AI layer.
   const [noteMode, setNoteMode] = useState<"plain" | "enhanced">("plain");
-  const [requestToken, setRequestToken] = useState(0);
-  const [chatPresentation, setChatPresentation] = useState<"sidebar" | "fullscreen">("sidebar");
+  const [chatPresentation, setChatPresentation] = useState<"dock" | "fullscreen">("dock");
   const canShowChat =
     !example &&
     conversations &&
     (loadState === "ready" || loadState === "unauthenticated" || draft !== null);
   const presentation = desktop ? chatPresentation : "fullscreen";
 
+  const [threadsSlot, setThreadsSlot] = useState<HTMLElement | null>(null);
+  const chatControlRef = useRef<{ newConversation: () => void }>(null);
   /** Where focus returns when chat closes: its opener while visible, else the Ask bar. */
   const chatReturnRef = useRef<HTMLElement | null>(null);
   const askInputRef = useRef<HTMLInputElement>(null);
@@ -335,6 +375,9 @@ export function NotesWorkspace({
   }
 
   const workspaceRef = useRef<HTMLElement>(null);
+  // Windows opened over the workspace render inside it, so they inherit its colors.
+  const [shell, setShell] = useState<HTMLElement | null>(null);
+  useDockReadingPosition(desktop ? shell : null, editorKey);
   const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine);
   const [draftOnDevice, setDraftOnDevice] = useState(false);
   const [hasStashedDraft, setHasStashedDraft] = useState(false);
@@ -371,6 +414,10 @@ export function NotesWorkspace({
   const newNoteRef = useRef<HTMLButtonElement>(null);
   const signInRef = useRef<HTMLAnchorElement>(null);
   const compareRef = useRef<HTMLButtonElement>(null);
+  const comparisonRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (comparison) comparisonRef.current?.scrollIntoView({ block: "nearest" });
+  }, [comparison]);
   const deleteRefreshRef = useRef<HTMLButtonElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const deleteConfirmedRef = useRef(false);
@@ -380,7 +427,7 @@ export function NotesWorkspace({
   const unavailableLinkRef = useRef<HTMLElement>(null);
   const pendingSummaryReads = useRef(new Map<string, Promise<NoteSummary | null>>());
   const privateCacheEpoch = useRef(0);
-  const originalRequestId = useRef(0);
+  const aiCheckpoint = useRef<string | null>(null);
   const savedNoteIdRef = useRef<string | null>(null);
   useEffect(() => {
     savedNoteIdRef.current = saved?.note.id ?? null;
@@ -486,12 +533,9 @@ export function NotesWorkspace({
     setUnavailableSourceTarget(null);
     setUnavailableLinkNotice(null);
     setCopyLinkNotice(null);
-    originalRequestId.current += 1;
     setNoteInfoOpen(false);
-    setOriginalInspectOpen(false);
-    setOriginalInspect(null);
-    setOriginalLoading(false);
-    setOriginalError(null);
+    setHistoryOpen(false);
+    aiCheckpoint.current = null;
     setSearchResetToken((value) => value + 1);
   }, []);
 
@@ -508,12 +552,9 @@ export function NotesWorkspace({
       setComparison(null);
       setUnavailableLinkNotice(null);
       setCopyLinkNotice(null);
-      originalRequestId.current += 1;
       setNoteInfoOpen(false);
-      setOriginalInspectOpen(false);
-      setOriginalInspect(null);
-      setOriginalLoading(false);
-      setOriginalError(null);
+      setHistoryOpen(false);
+      aiCheckpoint.current = null;
       if (creation) setPendingCreation(null);
       if (deletion) {
         setDeleteFailure(null);
@@ -935,11 +976,14 @@ export function NotesWorkspace({
     try {
       let result: NoteSnapshot;
       if (saved) {
+        const checkpoint = aiCheckpoint.current;
         result = await store.update(
           saved.note.id,
           { title: snapshot.title, content: snapshot.content },
           saved.etag,
+          checkpoint ? { ai: true } : undefined,
         );
+        if (aiCheckpoint.current === checkpoint) aiCheckpoint.current = null;
       } else {
         const creation = pendingCreation ?? {
           key: (captureKey.current ??= crypto.randomUUID()),
@@ -977,6 +1021,7 @@ export function NotesWorkspace({
       ]);
       setSaved(result);
       replaceNotePath(result.note.id);
+      setJustSaved(result);
       // Advance the identity/ETag, but acknowledge only the submitted text, not newer edits.
       setDraft((current) => (current ? { ...current, createdAt: result.note.createdAt } : current));
       setSaveState("idle");
@@ -1073,13 +1118,15 @@ export function NotesWorkspace({
     setAsks((queued) => [...queued, ask]);
     if (saved && dirty)
       setWaitingAsk({ ask, submitted: saveState === "saving" ? savingSnapshot : null });
-    else releaseAsk();
+    else releaseAsk(ask);
   }
 
-  /** The Ask goes out: the bar is cleared and chat opens. */
-  function releaseAsk() {
-    setAskText("");
+  /** A quick action sends its own prompt without discarding a question already typed. */
+  function releaseAsk(ask: NoteAsk) {
+    setAskText((current) => (current.trim() === ask.text ? "" : current));
     setAskSelection(null);
+    // A question from the note is answered beside it, whatever view chat was last left in.
+    setChatPresentation("dock");
     openChat();
   }
 
@@ -1100,7 +1147,7 @@ export function NotesWorkspace({
     const { ask, submitted } = waitingAsk;
     if (!dirty && saved?.note.id === ask.focusNoteId) {
       setWaitingAsk(null);
-      releaseAsk();
+      releaseAsk(ask);
       return;
     }
     if (
@@ -1136,7 +1183,7 @@ export function NotesWorkspace({
     setNoteMode("plain");
     // The review bar lives beside the note, which a touch layout or fullscreen chat covers.
     if (!desktop) setChatOpen(false);
-    else setChatPresentation("sidebar");
+    else setChatPresentation("dock");
     if (edit.proposal.noteId.toLowerCase() !== saved?.note.id.toLowerCase())
       requestOpenLinkedNote(edit.proposal.noteId);
     else requestAnimationFrame(() => pendingNoteEdits?.focusEditor());
@@ -1171,6 +1218,7 @@ export function NotesWorkspace({
         JSON.stringify({ status: "pending", accepted: 0, rejected: 0 })) === key
     )
       return;
+    if (accepted > 0) aiCheckpoint.current = messageId + ":" + accepted;
     reports.sent[messageId] = key;
     setNoteEditReviews((current) => ({
       ...current,
@@ -1295,6 +1343,15 @@ export function NotesWorkspace({
     selectNoteRef.current = (noteId) => requestSelection({ kind: "read", id: noteId });
   });
 
+  /** A note chosen while a save or an opening was in flight; opened once that settles. */
+  const queuedNoteId = useRef<string | null>(null);
+  useEffect(() => {
+    if (busy || queuedNoteId.current === null) return;
+    const id = queuedNoteId.current;
+    queuedNoteId.current = null;
+    selectNote(id);
+  }, [busy, selectNote]);
+
   const completeSelection = useEffectEvent(
     ({ selection, request }: NonNullable<typeof afterSave>) => {
       if (
@@ -1392,6 +1449,21 @@ export function NotesWorkspace({
     },
     [handleSearchUnauthenticated, requestsEnabled, store],
   );
+
+  /** Opening the library re-reads the list, so notes saved elsewhere appear without a reload. */
+  function refreshLibrary() {
+    if (!requestsEnabled || loadState !== "ready" || busyRef.current) return;
+    const shown = notes;
+    const epoch = privateCacheEpoch.current;
+    void store.list().then(
+      (list) => {
+        // A list changed here meanwhile (a save, a delete) is newer than this read.
+        if (epoch === privateCacheEpoch.current)
+          setNotes((current) => (current === shown ? list : current));
+      },
+      () => undefined,
+    );
+  }
 
   async function recheckTitles(ids: string[]) {
     const epoch = privateCacheEpoch.current;
@@ -1529,13 +1601,6 @@ export function NotesWorkspace({
   const failed =
     !busy && ((recoveryKind !== null && recoveryKind !== "unavailable") || writesForbidden);
   const unsavedNotice = readFailure && dirty ? "Unsaved changes" : null;
-  const fallbackSourceTitle = useMemo(() => {
-    const targetId = resolvedSource?.noteId;
-    if (!targetId) return null;
-    const found = notes.find((item) => item.id === targetId);
-    return found ? found.title || "Untitled note" : (resolvedSource?.target.noteTitle ?? null);
-  }, [notes, resolvedSource]);
-
   const sourceResolution = useMemo(() => {
     if (!saved) return { sources: [], links: "complete" as const };
     const origin = typeof window === "undefined" ? undefined : window.location.origin;
@@ -1549,84 +1614,22 @@ export function NotesWorkspace({
     }
   }, [loadNoteSummary, noteSources]);
 
-  function dismissSource() {
+  const dismissSource = useCallback(() => {
     setActiveSourceTarget(null);
     setUnavailableSourceTarget(null);
     setReadFailure((current) => (current?.sourceTarget ? null : current));
-  }
-
-  async function loadOriginalForNote(noteId: string) {
-    if (!requestsEnabled || blocked || originalLoading) return;
-    const epoch = privateCacheEpoch.current;
-    const reqId = ++originalRequestId.current;
-    setOriginalLoading(true);
-    setOriginalError(null);
-    try {
-      const snapshot = await store.read(noteId, { includeOriginal: true });
-      if (
-        reqId !== originalRequestId.current ||
-        epoch !== privateCacheEpoch.current ||
-        savedNoteIdRef.current !== noteId
-      )
-        return;
-      setOriginalInspect({
-        noteId: snapshot.note.id,
-        original: snapshot.note.original,
-        generation: snapshot.note.generation,
-      });
-      setOriginalInspectOpen(true);
-    } catch (error) {
-      if (
-        reqId !== originalRequestId.current ||
-        epoch !== privateCacheEpoch.current ||
-        savedNoteIdRef.current !== noteId
-      )
-        return;
-      const kind = classifyFailure(error);
-      if (kind === "unauthenticated") {
-        setLoadState("unauthenticated");
-        clearPrivateCache();
-        return;
-      }
-      setOriginalError("Could not load the original input. Try again.");
-      setOriginalInspectOpen(true);
-    } finally {
-      if (
-        reqId === originalRequestId.current &&
-        epoch === privateCacheEpoch.current &&
-        savedNoteIdRef.current === noteId
-      ) {
-        setOriginalLoading(false);
-      }
-    }
-  }
-
-  async function toggleInspectOriginal() {
-    if (!saved?.note.origin) return;
-    if (originalInspectOpen) {
-      setOriginalInspectOpen(false);
-      return;
-    }
-    if (
-      saved.note.original !== undefined ||
-      saved.note.generation !== undefined ||
-      originalInspect?.noteId === saved.note.id
-    ) {
-      setOriginalError(null);
-      setOriginalInspectOpen(true);
-      return;
-    }
-    await loadOriginalForNote(saved.note.id);
-  }
-
-  const inspectedOriginal =
-    saved && originalInspect?.noteId === saved.note.id
-      ? originalInspect.original
-      : saved?.note.original;
-  const inspectedGeneration =
-    saved && originalInspect?.noteId === saved.note.id
-      ? originalInspect.generation
-      : saved?.note.generation;
+  }, []);
+  // The highlight of an opened source is the whole of its display: Escape or a press in the note
+  // puts it away.
+  const sourceOpen = activeSourceTarget !== null || unavailableSourceTarget !== null;
+  useEffect(() => {
+    if (!sourceOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) dismissSource();
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [dismissSource, sourceOpen]);
 
   async function copyNoteLink(noteId: string) {
     const href = buildInternalNoteHref(noteId, window.location.origin);
@@ -1667,6 +1670,7 @@ export function NotesWorkspace({
     enhancedRef.current = enhanced;
   });
 
+  const [enhanceRequest, setEnhanceRequest] = useState(0);
   const noteModeControls = !example && organizer && (
     <div className="atlas-note-modes" role="group" aria-label="Note mode">
       <Button
@@ -1681,12 +1685,51 @@ export function NotesWorkspace({
         type="button"
         variant="ghost"
         aria-pressed={noteMode === "enhanced"}
-        onClick={() => setNoteMode("enhanced")}
+        onClick={() => {
+          setNoteMode("enhanced");
+          setEnhanceRequest((count) => count + 1);
+        }}
       >
+        <SparkleIcon aria-hidden="true" />
         Enhanced
       </Button>
     </div>
   );
+
+  // Keep the full status in the mounted live region. Use the date slot for a compact visual cue.
+  const saveCue =
+    !example &&
+    noteMode === "plain" &&
+    draft &&
+    !failed &&
+    online &&
+    !writeBlocked &&
+    !readFailure &&
+    !deleteFailure &&
+    loadState === "ready" &&
+    (saveState === "saving" ? (
+      <span aria-hidden="true" className="text-xs text-muted-foreground">
+        {savingSnapshot && !sameContent(draft, savingSnapshot)
+          ? "Saving · Newer edits pending"
+          : "Saving…"}
+      </span>
+    ) : !busy && valid && dirty && saveState === "idle" ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="text-xs text-muted-foreground"
+        title="Save note (Ctrl/Cmd+S)"
+        aria-keyshortcuts="Control+S Meta+S"
+        onClick={() => void save()}
+      >
+        Save note
+      </Button>
+    ) : saved && saved === justSaved && status === "Saved" ? (
+      <span aria-hidden="true" className="text-xs text-muted-foreground">
+        Note saved
+      </span>
+    ) : null);
 
   const noteEditedTime = saved && !example && (
     <time
@@ -1702,11 +1745,15 @@ export function NotesWorkspace({
 
   return (
     <main
-      ref={workspaceRef}
+      ref={(element) => {
+        workspaceRef.current = element;
+        setShell(element);
+      }}
       className="notes-workspace workspace-shell atlas-notes-shell"
       data-nav-collapsed={navCollapsed}
       data-note-mode={noteMode}
       data-example={example}
+      data-reviewing={reviewing || undefined}
       onFocusCapture={(event) => {
         if (
           lastFocus !== "notes" &&
@@ -1727,79 +1774,101 @@ export function NotesWorkspace({
         <WorkspaceNavigation
           view={navigatorView}
           collapsed={navCollapsed}
-          chatOpen={chatOpen}
           chatAvailable={Boolean(canShowChat)}
           searchAvailable={Boolean(search && (loadState === "ready" || draft !== null))}
           newNoteDisabled={loadState !== "ready" || busy || blocked}
           chatLauncherRef={chatLauncherRef}
           newNoteRef={newNoteRef}
-          onViewChange={setNavigatorView}
+          onViewChange={(next) => {
+            if (next === "notes" && navigatorView !== "notes") refreshLibrary();
+            setNavigatorView(next);
+            // The library and search replace a full chat; a dock stays where it is.
+            if (next && chatOpen && presentation === "fullscreen") setChatOpen(false);
+            if (next && !desktop) setNavExpanded(false);
+          }}
+          threadsRef={setThreadsSlot}
           onToggleNavigation={() => setNavExpanded(navCollapsed)}
           onNewNote={() => {
             requestSelection({ kind: "new" });
             closeNavigatorAfterChoice();
           }}
-          onOpenChat={() => {
+          onNewChat={() => {
+            setNavigatorView(null);
+            setChatPresentation("fullscreen");
             openChat();
+            chatControlRef.current?.newConversation();
             if (!desktop) setNavExpanded(false);
           }}
           drawer={!desktop}
           account={account}
-        >
-          {(navigatorView === "notes" || search) && (
-            <div
-              className="workspace-sidebar atlas-navigator"
-              id="atlas-navigator"
-              hidden={!navigatorView}
-            >
-              {search && (
-                <div hidden={navigatorView !== "search"}>
-                  <NoteSearchWorkspace
-                    key={searchResetToken}
-                    inputRef={searchInputRef}
-                    client={search}
-                    notes={notes}
-                    enabled={navigatorView === "search" && requestsEnabled && !blocked}
-                    canOpenSource={!busy}
-                    activeSourceTarget={unavailableSourceTarget ?? activeSourceTarget}
-                    onOpenSource={(target) => {
+        />
+        {navigatorView === "notes" && (
+          <section className="atlas-library" id="atlas-navigator" aria-label="Notes library">
+            <NoteList
+              notes={notes}
+              selectedId={saved?.note.id}
+              // A save or an opening settles in a moment and only delays a choice below.
+              disabled={
+                blocked || !requestsEnabled || loadState === "loading" || refreshing || deleting
+              }
+              blocked={blocked}
+              onRecoverDraft={
+                hasStashedDraft
+                  ? () => {
+                      requestSelection({ kind: "recover-new" });
                       closeNavigatorAfterChoice();
-                      requestOpenSource(target);
-                    }}
-                    onOpenNote={(id) => {
-                      closeNavigatorAfterChoice();
-                      requestOpenLinkedNote(id);
-                    }}
-                    onUnauthenticated={handleSearchUnauthenticated}
-                    loadNoteSummary={loadNoteSummary}
-                    recheckTitles={recheckTitles}
-                  />
-                </div>
-              )}
-              {navigatorView === "notes" && (
-                <NoteList
+                    }
+                  : undefined
+              }
+              onSelect={(id) => {
+                // A save or an opening in flight delays the choice; it never swallows the press.
+                if (busy) queuedNoteId.current = id;
+                else selectNote(id);
+                closeNavigatorAfterChoice();
+              }}
+            />
+          </section>
+        )}
+        {search && (
+          <Dialog.Root
+            open={navigatorView === "search"}
+            onOpenChange={(open) => setNavigatorView(open ? "search" : null)}
+          >
+            <Dialog.Portal keepMounted container={shell}>
+              <Dialog.Backdrop className="atlas-search-backdrop" />
+              <Dialog.Popup
+                className="atlas-search-dialog"
+                aria-label="Search notes"
+                initialFocus={searchInputRef}
+              >
+                <NoteSearchWorkspace
+                  key={searchResetToken}
+                  inputRef={searchInputRef}
+                  client={search}
                   notes={notes}
-                  selectedId={saved?.note.id}
-                  disabled={busy || blocked}
-                  blocked={blocked}
-                  onRecoverDraft={
-                    hasStashedDraft
-                      ? () => {
-                          requestSelection({ kind: "recover-new" });
-                          closeNavigatorAfterChoice();
-                        }
-                      : undefined
-                  }
-                  onSelect={(id) => {
-                    selectNote(id);
+                  enabled={navigatorView === "search" && requestsEnabled && !blocked}
+                  canOpenSource={!busy}
+                  activeSourceTarget={unavailableSourceTarget ?? activeSourceTarget}
+                  onOpenSource={(target) => {
                     closeNavigatorAfterChoice();
+                    requestOpenSource(target);
                   }}
+                  onOpenNote={(id) => {
+                    closeNavigatorAfterChoice();
+                    requestOpenLinkedNote(id);
+                  }}
+                  onUnauthenticated={handleSearchUnauthenticated}
+                  loadNoteSummary={loadNoteSummary}
+                  recheckTitles={recheckTitles}
                 />
-              )}
-            </div>
-          )}
-        </WorkspaceNavigation>
-        <div className="workspace-content">
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+        <div
+          className="workspace-content"
+          inert={navigatorView === "notes" || (chatOpen && presentation === "fullscreen")}
+        >
           <div className="workspace-save-controls">
             <div className="workspace-save-status">
               {/* Both live regions stay mounted so a status-to-failure switch is announced. */}
@@ -1937,13 +2006,6 @@ export function NotesWorkspace({
           </div>
           {(loadState === "ready" || draft !== null) && (
             <>
-              {!draft && resolvedSource && (
-                <OpenedSourcePanel
-                  resolved={resolvedSource}
-                  fallbackTitle={fallbackSourceTitle}
-                  onDismiss={dismissSource}
-                />
-              )}
               {unavailableLinkNotice && (
                 <section
                   ref={unavailableLinkRef}
@@ -1964,16 +2026,19 @@ export function NotesWorkspace({
               )}
             </>
           )}
-          <div className="note-detail">
-            {draft && resolvedSource && (
-              <OpenedSourcePanel
-                resolved={resolvedSource}
-                hasLocalChanges={dirty}
-                fallbackTitle={fallbackSourceTitle}
-                onDismiss={dismissSource}
-              />
-            )}
-            <section aria-label="Original note" className="note-editor-plane space-y-3">
+          <div
+            className="note-detail"
+            // The note being left is not shown as if it were the one being opened.
+            data-opening={openingId !== null && openingId !== saved?.note.id ? "" : undefined}
+            aria-busy={openingId !== null || undefined}
+          >
+            <section
+              aria-label="Original note"
+              className="note-editor-plane space-y-3"
+              onPointerDown={() => {
+                if (sourceOpen) dismissSource();
+              }}
+            >
               {draft && (
                 <div className="note-actions-anchor atlas-original-actions">
                   <Menu.Root>
@@ -1990,59 +2055,61 @@ export function NotesWorkspace({
                       <Menu.Positioner align="end" sideOffset={4} className="z-50">
                         <Menu.Popup
                           className="note-actions-menu"
-                          finalFocus={deleteOpen ? false : undefined}
+                          finalFocus={deleteOpen || historyOpen ? false : undefined}
                         >
-                          <NoteHistoryMenuItems
-                            history={noteMode === "enhanced" ? enhanced.history : noteHistory}
-                            disabled={busy || blocked}
-                            separator={!!saved || (!example && !!organizer)}
-                          />
-                          {noteMode === "enhanced" && <EnhancedMenuItems model={enhanced} />}
-                          {!example && organizer && (
-                            <Menu.Item
-                              onClick={() => {
-                                setNoteMode("enhanced");
-                                setRequestToken((value) => value + 1);
-                              }}
-                            >
-                              <FilePlusIcon aria-hidden="true" />
-                              New draft from request
-                            </Menu.Item>
-                          )}
-                          {saved && (
-                            <>
+                          {/* Regular strokes read as grey at 16px, so the menu draws its icons bold. */}
+                          <IconContext.Provider value={NOTE_MENU_ICONS}>
+                            <NoteHistoryMenuItems
+                              history={noteMode === "enhanced" ? enhanced.history : noteHistory}
+                              disabled={busy || blocked}
+                              separator={!!saved || (!example && !!organizer)}
+                            />
+                            {noteMode === "enhanced" && <EnhancedMenuItems model={enhanced} />}
+                            {saved && !example && (noteMode === "plain" || enhanced.current) && (
                               <Menu.Item
-                                onClick={() => {
-                                  setNoteInfoOpen(!noteInfoOpen);
-                                  if (noteInfoOpen) setOriginalInspectOpen(false);
-                                  else {
-                                    requestAnimationFrame(() =>
-                                      noteInfoRef.current?.scrollIntoView({ block: "nearest" }),
-                                    );
-                                  }
-                                }}
+                                disabled={
+                                  busy || writeBlocked || reviewing || dirty || saveState !== "idle"
+                                }
+                                onClick={() => setHistoryOpen(true)}
                               >
-                                <InfoIcon aria-hidden="true" />
-                                {noteInfoOpen ? "Hide note info" : "Note info"}
+                                <ClockCounterClockwiseIcon aria-hidden="true" />
+                                Version history
                               </Menu.Item>
-                              <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
-                                <LinkSimpleIcon aria-hidden="true" />
-                                Copy note link
-                              </Menu.Item>
-                              <Menu.Separator className="my-1 border-t border-border" />
-                              <Menu.Item
-                                data-destructive=""
-                                disabled={busy || writeBlocked || deleteBlocked}
-                                onClick={() => {
-                                  deleteConfirmedRef.current = false;
-                                  setDeleteOpen(true);
-                                }}
-                              >
-                                <TrashIcon aria-hidden="true" />
-                                Delete note
-                              </Menu.Item>
-                            </>
-                          )}
+                            )}
+                            {saved && (
+                              <>
+                                <Menu.Item
+                                  onClick={() => {
+                                    setNoteInfoOpen(!noteInfoOpen);
+                                    if (!noteInfoOpen) {
+                                      requestAnimationFrame(() =>
+                                        noteInfoRef.current?.scrollIntoView({ block: "nearest" }),
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <InfoIcon aria-hidden="true" />
+                                  {noteInfoOpen ? "Hide note info" : "Note info"}
+                                </Menu.Item>
+                                <Menu.Item onClick={() => void copyNoteLink(saved.note.id)}>
+                                  <LinkSimpleIcon aria-hidden="true" />
+                                  Copy note link
+                                </Menu.Item>
+                                <Menu.Separator className="my-1 border-t border-border" />
+                                <Menu.Item
+                                  data-destructive=""
+                                  disabled={busy || writeBlocked || deleteBlocked}
+                                  onClick={() => {
+                                    deleteConfirmedRef.current = false;
+                                    setDeleteOpen(true);
+                                  }}
+                                >
+                                  <TrashIcon aria-hidden="true" />
+                                  Delete note
+                                </Menu.Item>
+                              </>
+                            )}
+                          </IconContext.Provider>
                         </Menu.Popup>
                       </Menu.Positioner>
                     </Menu.Portal>
@@ -2086,6 +2153,25 @@ export function NotesWorkspace({
                           {formatNoteTimestamp(saved.note.updatedAt)}
                         </time>
                       </span>
+                      {generation && (
+                        <>
+                          {generation.runtimeModelId && (
+                            <span className="note-meta-item break-all">
+                              <span className="note-meta-label">Model</span>{" "}
+                              {generation.runtimeModelId}
+                            </span>
+                          )}
+                          <span className="note-meta-item">
+                            <span className="note-meta-label">Generated</span>{" "}
+                            <time dateTime={generation.generatedAt}>
+                              {formatNoteTimestamp(generation.generatedAt)}
+                            </time>
+                            {generation.durationMs !== undefined && (
+                              <> in {(generation.durationMs / 1000).toFixed(2)} s</>
+                            )}
+                          </span>
+                        </>
+                      )}
                       {saved.note.origin?.sourceNoteId === null && (
                         <span className="note-meta-item">
                           <span className="note-meta-label">Source</span> Request
@@ -2170,24 +2256,6 @@ export function NotesWorkspace({
                           </ul>
                         </div>
                       )}
-                      {saved.note.origin && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="note-inspect-original-button"
-                          aria-expanded={originalInspectOpen}
-                          aria-controls="note-original-panel"
-                          disabled={busy || blocked || originalLoading}
-                          onClick={() => void toggleInspectOriginal()}
-                        >
-                          {originalLoading
-                            ? "Loading original..."
-                            : originalInspectOpen
-                              ? "Hide original"
-                              : "Inspect original"}
-                        </Button>
-                      )}
                     </section>
                   )}
                   {copyLinkNotice && copyLinkNotice.noteId === saved?.note.id && (
@@ -2195,101 +2263,20 @@ export function NotesWorkspace({
                       {copyLinkNotice.message}
                     </span>
                   )}
-                  {saved?.note.origin && originalInspectOpen && (
-                    <section
-                      id="note-original-panel"
-                      aria-label="Original input"
-                      className="note-original-panel space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="ai-draft-pane-heading">Original input</h2>
-                      </div>
-                      {originalError ? (
-                        <div className="space-y-2">
-                          <p role="alert">{originalError}</p>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busy || blocked || originalLoading}
-                            onClick={() => void loadOriginalForNote(saved.note.id)}
-                          >
-                            Retry
-                          </Button>
-                        </div>
-                      ) : (
-                        <>
-                          <dl aria-label="Original provenance" className="ai-draft-provenance">
-                            <div className="ai-draft-provenance-item">
-                              <dt>Source</dt>
-                              <dd>
-                                {inspectedOriginal?.kind === "note"
-                                  ? `${inspectedOriginal.title.trim() || "Untitled note"} (Revision ${inspectedOriginal.revision})`
-                                  : saved.note.origin.sourceNoteId === null
-                                    ? "Request"
-                                    : `Saved note (Revision ${saved.note.origin.sourceRevision})`}
-                              </dd>
-                            </div>
-                            <div className="ai-draft-provenance-item">
-                              <dt>Model</dt>
-                              <dd>{inspectedGeneration?.runtimeModelId ?? "Model unavailable"}</dd>
-                            </div>
-                            <div className="ai-draft-provenance-item">
-                              <dt>Generated</dt>
-                              <dd>
-                                {inspectedGeneration?.generatedAt ? (
-                                  <time dateTime={inspectedGeneration.generatedAt}>
-                                    {formatNoteTimestamp(inspectedGeneration.generatedAt)}
-                                  </time>
-                                ) : (
-                                  "Generation time unavailable"
-                                )}
-                              </dd>
-                            </div>
-                          </dl>
-                          {inspectedOriginal?.kind === "request" ? (
-                            <pre className="ai-draft-original-text">{inspectedOriginal.text}</pre>
-                          ) : inspectedOriginal?.kind === "note" ? (
-                            <div className="space-y-3">
-                              {inspectedOriginal.instruction && (
-                                <div className="ai-draft-original-instruction space-y-1">
-                                  <span className="ai-draft-meta-label">Instruction</span>
-                                  <pre className="ai-draft-original-text">
-                                    {inspectedOriginal.instruction}
-                                  </pre>
-                                </div>
-                              )}
-                              {typeof inspectedOriginal.content === "string" ? (
-                                <pre className="ai-draft-original-text">
-                                  {inspectedOriginal.content}
-                                </pre>
-                              ) : (
-                                <NoteContentView content={inspectedOriginal.content} />
-                              )}
-                            </div>
-                          ) : (
-                            <p role="note" className="text-sm text-muted-foreground">
-                              Original input is unavailable for this note.
-                            </p>
-                          )}
-                        </>
-                      )}
-                    </section>
-                  )}
                 </div>
               )}
-              {(draft || loadState === "ready") && (noteEditedTime || noteModeControls) && (
-                <div className="note-control-row">
-                  {noteModeControls}
-                  {noteEditedTime}
-                </div>
-              )}
+              {(draft || loadState === "ready") &&
+                (noteEditedTime || noteModeControls || saveCue) && (
+                  <div className="note-control-row">
+                    {noteModeControls}
+                    {saveCue || noteEditedTime}
+                  </div>
+                )}
               {!example && organizer && (
                 <OrganizeWorkspace
                   client={organizer}
                   source={saved}
                   mode={noteMode}
-                  requestToken={requestToken}
                   enabled={requestsEnabled && !blocked}
                   onCheckNotes={refreshNotes}
                   onSaved={(snapshot) =>
@@ -2304,6 +2291,9 @@ export function NotesWorkspace({
                 <EnhancedNoteView
                   model={enhanced}
                   hidden={noteMode !== "enhanced"}
+                  startRequest={enhanceRequest}
+                  sourceDirty={dirty}
+                  sourceSaving={saveState === "saving"}
                   returnFocus={noteActionsRef}
                 />
               )}
@@ -2352,7 +2342,7 @@ export function NotesWorkspace({
               )}
             </section>
             {comparison && (
-              <Card className="note-comparison">
+              <Card ref={comparisonRef} className="note-comparison">
                 <CardHeader>
                   <CardTitle>
                     <h2>Latest saved version</h2>
@@ -2381,6 +2371,40 @@ export function NotesWorkspace({
                 selectionCount={scopedBlocks?.length ?? 0}
                 onClearSelection={() => setAskSelection(null)}
                 onAsk={askFromNote}
+                actions={
+                  !example && (
+                    <>
+                      {organizer && noteMode === "plain" && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={!requestsEnabled || blocked}
+                          onClick={() => {
+                            setNoteMode("enhanced");
+                            setEnhanceRequest((count) => count + 1);
+                          }}
+                        >
+                          <SparkleIcon aria-hidden="true" />
+                          Enhance notes
+                        </Button>
+                      )}
+                      {NOTE_QUICK_ASKS.map(({ label, text, Icon }) => (
+                        <Button
+                          key={label}
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={!requestsEnabled || writeBlocked || waitingAsk !== null}
+                          onClick={() => askFromNote(text)}
+                        >
+                          <Icon aria-hidden="true" />
+                          {label}
+                        </Button>
+                      ))}
+                    </>
+                  )
+                }
                 leading={
                   !desktop &&
                   search && (
@@ -2391,7 +2415,6 @@ export function NotesWorkspace({
                       className="note-ask-action"
                       aria-label="Search notes"
                       onClick={() => {
-                        setNavExpanded(true);
                         setNavigatorView("search");
                         // Open the keyboard on the query field, not on a button behind the drawer.
                         requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -2420,6 +2443,18 @@ export function NotesWorkspace({
             )}
           </div>
         </div>
+        {historyOpen && saved && (
+          <VersionHistory
+            key={saved.note.id + noteMode}
+            store={store}
+            note={saved}
+            layer={noteMode}
+            enhanced={enhanced}
+            blocked={busy || writeBlocked || reviewing || dirty || saveState !== "idle"}
+            onClose={() => setHistoryOpen(false)}
+            onRestore={(snapshot) => select({ kind: "replace", snapshot })}
+          />
+        )}
         {/* The bar acts on "My notes", so it is shown only while that text is. */}
         {reviewing && pendingNoteEdits && noteMode === "plain" && (
           <PendingReviewBar edits={pendingNoteEdits} />
@@ -2435,6 +2470,12 @@ export function NotesWorkspace({
                 ? { id: saved.note.id, title: saved.note.title, unsaved: dirty }
                 : undefined
             }
+            onChatNoteSaved={(id) => {
+              refreshLibrary();
+              if (!desktop || presentation === "fullscreen") closeChat();
+              if (busy) queuedNoteId.current = id;
+              else requestOpenLinkedNote(id);
+            }}
             asks={asks}
             waitingAsk={waitingAsk?.ask}
             onAskStarted={(ask) =>
@@ -2446,8 +2487,11 @@ export function NotesWorkspace({
             enabled={requestsEnabled && !writeBlocked}
             canOpenSource={!busy}
             activeSourceTarget={unavailableSourceTarget ?? activeSourceTarget}
+            touch={!desktop}
+            historySlot={desktop ? threadsSlot : null}
+            controlRef={chatControlRef}
             presentation={presentation}
-            compact={!desktop || presentation === "sidebar"}
+            compact={!desktop || presentation === "dock"}
             hidden={!chatOpen}
             onClose={closeChat}
             onPresentationChange={(next) => {

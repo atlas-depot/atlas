@@ -1,27 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
+import { createTitleSearch, groupSearchResults } from "./note-search-display";
 import { Input } from "@/components/ui/input";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import type { NoteSummary } from "../../shared/notes";
 import { classifyFailure } from "./editor-state";
 import { NotesRequestError } from "./notes-store";
-import { createTitleSearch } from "./note-search-display";
 import type { NoteSearchClient } from "./note-search-store";
-import {
-  buildInternalNoteHref,
-  formatNoteAuthorship,
-  formatNoteTimestamp,
-  getNoteAuthorship,
-  resolveOriginSource,
-} from "./note-metadata";
+import { formatNoteAuthorship, formatNoteTimestamp } from "./note-metadata";
 import {
   createSearchSourceTarget,
   describeSearchOutcome,
@@ -75,12 +63,13 @@ export function NoteSearchWorkspace({
   canOpenSource: boolean;
   activeSourceTarget: SourceTarget | null;
   onOpenSource: (target: SourceTarget) => void;
-  onOpenNote?: (noteId: string) => void;
+  onOpenNote: (noteId: string) => void;
   onUnauthenticated: () => void;
   loadNoteSummary?: (noteId: string) => Promise<NoteSummary | null>;
   recheckTitles: (ids: string[]) => Promise<void>;
 }) {
   const findTitles = useMemo(() => (enabled ? createTitleSearch(notes) : null), [enabled, notes]);
+  const [recentFirst, setRecentFirst] = useState(false);
   const [query, setQuery] = useState("");
   const [focusedTitle, setFocusedTitle] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -127,19 +116,6 @@ export function NoteSearchWorkspace({
       activeSearch.current = null;
     };
   }, []);
-
-  useEffect(() => {
-    if (!loadNoteSummary) return;
-    const missingOriginIds = new Set<string>();
-    for (const candidate of outcome?.candidates ?? []) {
-      const summary = notes.find((note) => note.id === candidate.source.noteId);
-      const originId = summary?.origin?.sourceNoteId;
-      if (originId && !notes.some((note) => note.id === originId)) {
-        missingOriginIds.add(originId);
-      }
-    }
-    for (const noteId of missingOriginIds) void loadNoteSummary(noteId);
-  }, [loadNoteSummary, notes, outcome]);
 
   // Both requests belong to one attempt. Editing the query invalidates both, even
   // when the next request is still debouncing. Only a successful full result wins.
@@ -275,16 +251,15 @@ export function NoteSearchWorkspace({
     outcome.candidates.length > 0;
   const showOutcome = outcome !== null && (failure === null || keepsWordMatches);
   // Keep shortcuts without a matching passage and never remove a focused button mid-action.
-  const titles =
-    onOpenNote && findTitles
-      ? findTitles(trimmedQuery).filter(
-          ({ id }) =>
-            id === focusedTitle ||
-            !showOutcome ||
-            outcome.query !== trimmedQuery ||
-            !outcome.candidates.some(({ source }) => source.noteId === id),
-        )
-      : [];
+  const titles = findTitles
+    ? findTitles(trimmedQuery).filter(
+        ({ id }) =>
+          id === focusedTitle ||
+          !showOutcome ||
+          outcome.query !== trimmedQuery ||
+          !outcome.candidates.some(({ source }) => source.noteId === id),
+      )
+    : [];
   // No word matched yet, but the meaning-based search for the same query has not answered.
   const awaitingFullSearch =
     enabled &&
@@ -293,6 +268,12 @@ export function NoteSearchWorkspace({
     outcome?.query === trimmedQuery &&
     outcome.candidates.length === 0 &&
     pendingFullQuery === trimmedQuery;
+
+  const groups = groupSearchResults(outcome?.candidates ?? [], outcome?.query);
+  if (recentFirst) {
+    const edited = new Map(notes.map((note) => [note.id, Date.parse(note.updatedAt)]));
+    groups.sort((a, b) => (edited.get(b.noteId) ?? 0) - (edited.get(a.noteId) ?? 0));
+  }
 
   return (
     <section aria-label="Search notes" className="note-search-workspace">
@@ -332,7 +313,7 @@ export function NoteSearchWorkspace({
                 disabled={!canOpenSource}
                 onClick={() => {
                   handleQueryChange("");
-                  onOpenNote?.(id);
+                  onOpenNote(id);
                 }}
               >
                 {title}
@@ -391,119 +372,85 @@ export function NoteSearchWorkspace({
             </div>
           ) : null}
 
-          {outcome.candidates.length > 0 ? (
+          {groups.length > 1 ? (
+            <select
+              className="justify-self-end bg-background text-xs text-muted-foreground py-1"
+              aria-label="Sort matching notes"
+              value={recentFirst ? "recent" : "relevance"}
+              onChange={(event) => setRecentFirst(event.target.value === "recent")}
+            >
+              <option value="relevance">Relevance</option>
+              <option value="recent">Last edited</option>
+            </select>
+          ) : null}
+          {groups.length > 0 ? (
             <ul className="note-search-candidate-list" aria-label="Search results">
-              {outcome.candidates.map((candidate, index) => {
-                const { source } = candidate;
-                const headingPath = formatHeadingPath(source.headingPath);
-                const locationLabel = formatSourceLocation(source);
-                const revisionLabel = formatSourceRevision(source.version);
-                const noteTitle = resolveNoteTitle(source.noteId);
-                const summary = notes.find((item) => item.id === source.noteId);
-                const originSource = resolveOriginSource(summary?.origin, notes);
-                const isActive =
-                  activeSourceTarget?.source.noteId === source.noteId &&
-                  activeSourceTarget?.source.version === source.version &&
-                  formatSourceLocation(activeSourceTarget.source) === locationLabel;
-                const candidateKey =
-                  source.kind === "block"
-                    ? `${source.noteId}:${source.version}:${source.blockId}:${source.part ?? 0}:${index}`
-                    : `${source.noteId}:${source.version}:${source.startOffset}-${source.endOffset}:${source.part ?? 0}:${index}`;
-
+              {groups.map(({ noteId, passages }) => {
+                const noteTitle = resolveNoteTitle(noteId);
+                const summary = notes.find((item) => item.id === noteId);
+                const Icon = summary?.origin ? SparkleIcon : NotePencilIcon;
                 return (
-                  <li key={candidateKey} className="note-search-candidate-item">
-                    <Card
-                      size="sm"
-                      className={isActive ? "note-search-card is-active" : "note-search-card"}
-                    >
-                      <CardHeader>
-                        <CardTitle>{noteTitle}</CardTitle>
-                        <CardDescription>
-                          <span>
-                            {/* Block IDs and offsets identify a passage; people read headings. */}
-                            {headingPath ? `${headingPath} - ` : ""}
-                            {revisionLabel}
-                          </span>
-                          {summary ? (
-                            <span className="note-search-meta">
-                              <span
-                                className="note-authorship-badge"
-                                data-authorship={getNoteAuthorship(summary)}
-                              >
-                                {formatNoteAuthorship(summary)}
-                              </span>
-                              <span className="note-meta-timestamp">
-                                Last edited{" "}
-                                <time dateTime={summary.updatedAt}>
-                                  {formatNoteTimestamp(summary.updatedAt)}
-                                </time>
-                              </span>
-                            </span>
-                          ) : null}
-                        </CardDescription>
-                        <CardAction>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={!enabled || !canOpenSource}
-                            aria-current={isActive ? "location" : undefined}
-                            onClick={() =>
-                              onOpenSource({
-                                ...createSearchSourceTarget(candidate, outcome.query),
-                                noteTitle,
-                              })
-                            }
-                          >
-                            Open source
-                          </Button>
-                        </CardAction>
-                      </CardHeader>
-                      <CardContent className="space-y-2">
-                        <blockquote className="note-search-excerpt">{candidate.text}</blockquote>
-                        {originSource ? (
-                          <div
-                            className="note-search-origin"
-                            data-source-state={originSource.status}
-                          >
-                            <span className="note-meta-label">Source note:</span>
-                            {originSource.status === "available" ? (
-                              <>
-                                <a
-                                  href={buildInternalNoteHref(originSource.noteId)}
-                                  className="note-source-link"
-                                  aria-disabled={!enabled || !canOpenSource || undefined}
-                                  tabIndex={!enabled || !canOpenSource ? -1 : undefined}
-                                  onClick={(event) => {
-                                    if (
-                                      !onOpenNote ||
-                                      event.metaKey ||
-                                      event.ctrlKey ||
-                                      event.shiftKey ||
-                                      event.altKey ||
-                                      event.button !== 0
-                                    ) {
-                                      return;
-                                    }
-                                    event.preventDefault();
-                                    if (!enabled || !canOpenSource) return;
-                                    onOpenNote(originSource.noteId);
-                                  }}
-                                >
-                                  {originSource.title}
-                                </a>
-                                <span className="note-meta-revision">
-                                  (Revision {originSource.revision})
+                  <li key={noteId} className="note-search-card">
+                    {passages.map((candidate, index) => {
+                      const { source } = candidate;
+                      const headingPath = formatHeadingPath(source.headingPath);
+                      const revisionLabel = formatSourceRevision(source.version);
+                      const isActive =
+                        activeSourceTarget?.source.noteId === noteId &&
+                        activeSourceTarget.source.version === source.version &&
+                        formatSourceLocation(activeSourceTarget.source) ===
+                          formatSourceLocation(source);
+                      return (
+                        <button
+                          key={candidate.text}
+                          type="button"
+                          className="note-search-passage"
+                          disabled={!enabled || !canOpenSource}
+                          aria-label="Open source"
+                          aria-description={[
+                            noteTitle,
+                            summary && formatNoteAuthorship(summary),
+                            headingPath,
+                            revisionLabel,
+                            candidate.text,
+                          ]
+                            .filter(Boolean)
+                            .join(", ")}
+                          aria-current={isActive ? "location" : undefined}
+                          onClick={() =>
+                            onOpenSource({
+                              ...createSearchSourceTarget(candidate, outcome.query),
+                              noteTitle,
+                            })
+                          }
+                        >
+                          {index === 0 && (
+                            <span className="note-search-heading">
+                              {summary && (
+                                <span title={formatNoteAuthorship(summary)}>
+                                  <Icon aria-hidden="true" />
+                                  <span className="sr-only">{formatNoteAuthorship(summary)}</span>
                                 </span>
-                              </>
-                            ) : (
-                              <span className="note-source-unavailable">
-                                Source note unavailable (Revision {originSource.revision})
-                              </span>
-                            )}
-                          </div>
-                        ) : null}
-                      </CardContent>
-                    </Card>
+                              )}
+                              <strong>{noteTitle}</strong>
+                              {summary && (
+                                <time
+                                  dateTime={summary.updatedAt}
+                                  title={formatNoteTimestamp(summary.updatedAt)}
+                                >
+                                  <span className="sr-only">Last edited </span>
+                                  {new Date(summary.updatedAt).toLocaleDateString(undefined, {
+                                    month: "short",
+                                    day: "numeric",
+                                  })}
+                                </time>
+                              )}
+                            </span>
+                          )}
+                          <span className="note-search-excerpt">{candidate.text}</span>
+                        </button>
+                      );
+                    })}
                   </li>
                 );
               })}

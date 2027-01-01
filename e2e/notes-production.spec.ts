@@ -31,24 +31,43 @@ const serverNote = {
   updatedAt: "2026-10-28T09:00:00.000Z",
 };
 
+/** Desktop keeps the navigation beside the content; narrower layouts make it a drawer. */
+function isDesktop(page: Page) {
+  return (page.viewportSize()?.width ?? 1280) >= 1024;
+}
+
 /** On touch layouts the navigation is a drawer behind the menu button; open it first. */
 async function revealNavigation(page: Page) {
-  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  if (isDesktop(page)) return;
   const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
   await expect(menu.or(page.getByRole("button", { name: "Collapse navigation" }))).toBeVisible();
   if (await menu.isVisible()) await menu.click();
 }
 
-/** Chat beside a note is compact: history and the thread take turns in the same column. */
+/**
+ * Shows the saved conversations and returns their container. Desktop lists them in the navigation
+ * sidebar at all times; touch layouts keep them inside chat, where history and the thread take
+ * turns behind the "Conversation history" toggle.
+ */
 async function setHistoryOpen(chat: Locator, open: boolean) {
+  const page = chat.page();
+  if (isDesktop(page)) {
+    const history = page.locator(".atlas-nav-threads");
+    await expect(history.getByRole("heading", { name: "Chats", exact: true })).toBeVisible();
+    return history;
+  }
   // Opening history moves its toggle from the chat header into the history column.
   const toggle = chat.getByRole("button", { name: "Conversation history", exact: true });
   if ((await toggle.getAttribute("aria-expanded")) !== String(open)) await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", String(open));
+  return chat;
 }
 
+/** The notes library covers the main area; choosing a note or Escape closes it again. */
 async function openNotesList(page: Page) {
-  const list = page.getByRole("navigation", { name: "Notes" });
+  const list = page.getByRole("region", { name: "Notes library" }).getByRole("navigation", {
+    name: "Notes",
+  });
   if (!(await list.isVisible())) {
     await revealNavigation(page);
     await page
@@ -59,34 +78,63 @@ async function openNotesList(page: Page) {
       })
       .click();
   }
+  await expect(list).toBeVisible();
   return list;
 }
 
+/** While the library is open the note behind it is inert; the Notes toggle closes it again. */
+async function closeNotesList(page: Page) {
+  const library = page.getByRole("region", { name: "Notes library" });
+  await revealNavigation(page);
+  await page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("button", { name: "Notes", exact: true })
+    .click();
+  // On touch layouts the drawer stays open after the toggle; Escape closes it.
+  if (!isDesktop(page)) await page.keyboard.press("Escape");
+  await expect(library).toHaveCount(0);
+}
+
+/** Search is a modal dialog; opening a result, Escape or the backdrop closes it again. */
 async function openSearch(page: Page) {
-  const search = page.getByRole("region", { name: "Search notes" });
+  const search = page
+    .getByRole("dialog", { name: "Search notes" })
+    .getByRole("region", { name: "Search notes" });
   if (!(await search.isVisible())) {
     await revealNavigation(page);
     await page
-      .getByRole("navigation", { name: "Workspace" })
+      .locator(".atlas-navigation")
       .getByRole("button", {
         name: "Search",
         exact: true,
       })
       .click();
   }
+  await expect(search).toBeVisible();
   return search;
 }
 
+/**
+ * The modal search covers the note. Escape closes it; it is pressed on the dialog rather than in
+ * the query field, where the browser's own Escape would clear the query.
+ */
+async function closeSearch(page: Page) {
+  const dialog = page.getByRole("dialog", { name: "Search notes" });
+  await dialog.press("Escape");
+  await expect(dialog).toBeHidden();
+}
+
+/** "New chat" in the navigation opens chat full screen; nothing is created before a message. */
 async function openChat(page: Page) {
-  const workspace = page.getByRole("navigation", { name: "Workspace" });
-  const closed = workspace.getByRole("button", { name: "Open chat", exact: true });
-  const opened = workspace.getByRole("button", { name: "Chat", exact: true });
   const chat = page.getByRole("region", { name: "Chat workspace" });
   if (await chat.isVisible()) return chat;
   await revealNavigation(page);
-  await expect(closed.or(opened)).toBeVisible();
-  if (await closed.isVisible()) await closed.click();
-  return page.getByRole("region", { name: "Chat workspace" });
+  await page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("button", { name: "New chat", exact: true })
+    .click();
+  await expect(chat).toHaveAttribute("data-chat-presentation", "fullscreen");
+  return chat;
 }
 
 async function openNoteDetails(page: Page) {
@@ -172,6 +220,24 @@ test.describe("loading and selection", () => {
     expect(second!.y).toBeGreaterThan(first!.y + first!.height - 1);
   });
 
+  test("opening the notes list shows a note saved elsewhere since the page loaded", async ({
+    page,
+  }) => {
+    const elsewhere = { ...serverNote, id: secondId, title: "Saved on another device" };
+    const listed = [serverNote];
+    await page.route("**/api/notes", (route) =>
+      route.fulfill({ json: { notes: listed.map(toListRow) } }),
+    );
+    await page.route(`**/api/notes/${firstId}`, (route) =>
+      route.fulfill({ json: serverNote, headers: { ETag: '"v1"' } }),
+    );
+    await page.goto("/");
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("A");
+    listed.push(elsewhere);
+    const list = await openNotesList(page);
+    await expect(list.getByRole("button", { name: /Saved on another device/ })).toBeVisible();
+  });
+
   test("normal production has a neutral unavailable state and ignores fixture query switches", async ({
     page,
   }) => {
@@ -232,6 +298,7 @@ test.describe("loading and selection", () => {
     await expect(
       (await openNotesList(page)).getByRole("button", { name: "A", exact: true }),
     ).toBeEnabled();
+    await revealNavigation(page);
     await page.getByRole("button", { name: "New note", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await (await openNotesList(page)).getByRole("button", { name: "A", exact: true }).click();
@@ -273,9 +340,12 @@ test.describe("loading and selection", () => {
     await page.getByRole("button", { name: "Deleted elsewhere", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Your current text is unchanged.");
     await expectEditorContent(source, "Original text");
-    await expect(page.getByRole("button", { name: "Deleted elsewhere", exact: true })).toHaveCount(
-      0,
-    );
+    // Opening the notes list reads it again: the server no longer lists the missing note.
+    await serveNotes(page, [[serverNote]]);
+    await expect(
+      (await openNotesList(page)).getByRole("button", { name: "Deleted elsewhere", exact: true }),
+    ).toHaveCount(0);
+    await closeNotesList(page);
     await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toHaveCount(
       0,
     );
@@ -472,8 +542,16 @@ test.describe("saving and conflicts", () => {
       updatedAt: "2026-10-28T09:00:00.000Z",
     };
     let updates = 0;
+    // Only the list read at load is behind the note: opening the notes list reads it again.
+    let lists = 0;
     await page.route("**/api/notes", (route) =>
-      route.fulfill({ json: { notes: [{ ...toListRow(note), title: "Old list title" }] } }),
+      route.fulfill({
+        json: {
+          notes: [
+            lists++ === 0 ? { ...toListRow(note), title: "Old list title" } : toListRow(note),
+          ],
+        },
+      }),
     );
     await page.route(`**/api/notes/${id}`, async (route) => {
       if (route.request().method() === "GET") {
@@ -500,6 +578,7 @@ test.describe("saving and conflicts", () => {
       (await openNotesList(page)).getByRole("button", { name: "HTTP contract", exact: true }),
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Old list title", exact: true })).toHaveCount(0);
+    await closeNotesList(page);
     for (const content of ["First HTTP edit", "Second HTTP edit"]) {
       await source.fill(content);
       await expect(page.getByRole("status")).toHaveText("Saved");
@@ -593,11 +672,17 @@ test.describe("saving and conflicts", () => {
       "Local edit",
     );
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
-    await page.getByRole("button", { name: "Use latest version" }).click();
+    await expect(page.getByRole("heading", { name: "Latest saved version" })).toBeInViewport();
+    await expect(page.getByText("Authoritative renamed note", { exact: true })).toBeInViewport();
+    const useLatest = page.getByRole("button", { name: "Use latest version" });
+    await expect(useLatest).toBeInViewport({ ratio: 1 });
+    await useLatest.click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Authoritative renamed note",
     );
+    // Opening the notes list reads it again: the server lists the renamed note.
+    await serveNotes(page, [[{ ...serverNote, title: "Authoritative renamed note" }]]);
     await expect(
       (await openNotesList(page)).getByRole("button", {
         name: "Authoritative renamed note",
@@ -759,11 +844,12 @@ test.describe("autosave and device recovery", () => {
       await page.goto("/");
       const editor = page.getByRole("textbox", { name: "Note content", exact: true });
       await expectEditorContent(editor, "Original text");
-      const notes = await openNotesList(page);
       const time = new Date();
       await page.clock.install({ time });
       await page.clock.pauseAt(new Date(time.getTime() + 1_000));
       await page.getByRole("textbox", { name: "Title", exact: true }).fill("Edit before switching");
+      // The library covers the note, so it opens only after the edit.
+      const notes = await openNotesList(page);
       expect(writes).toBe(0);
       await notes.getByRole("button", { name: "Other note", exact: true }).click();
       await expect.poll(() => writes).toBe(1);
@@ -771,7 +857,7 @@ test.describe("autosave and device recovery", () => {
       await expectEditorContent(editor, "Other text");
       expect(writes).toBe(1);
       if (rejectsWrite) {
-        await notes.getByRole("button", { name: "A", exact: true }).click();
+        await (await openNotesList(page)).getByRole("button", { name: "A", exact: true }).click();
         await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
           "Edit before switching",
         );
@@ -833,10 +919,13 @@ test.describe("autosave and device recovery", () => {
     await expectEditorContent(editor, "Original text");
     await setDeviceOffline(page, true);
     await title.fill("Draft on device");
-    const notes = await openNotesList(page);
-    await notes.getByRole("button", { name: "Other note", exact: true }).click();
+    await (
+      await openNotesList(page)
+    )
+      .getByRole("button", { name: "Other note", exact: true })
+      .click();
     await expectEditorContent(editor, "Other text");
-    await notes.getByRole("button", { name: "A", exact: true }).click();
+    await (await openNotesList(page)).getByRole("button", { name: "A", exact: true }).click();
     await expect(title).toHaveValue("Draft on device");
     listUnavailable = true;
     await page.reload();
@@ -1124,6 +1213,7 @@ test.describe("autosave and device recovery", () => {
     await recover.click();
     await expect(title).toHaveValue("First offline draft");
     await expect(page).toHaveURL(new RegExp(`/notes/${secondId}$`));
+    await openNotesList(page);
     await expect(recover).toHaveCount(0);
     expect(saved.map((note) => note.title)).toEqual([
       "Updated second offline draft",
@@ -1254,7 +1344,9 @@ test.describe("autosave and device recovery", () => {
         listMissing = false;
         holdList = true;
         await page.getByRole("button", { name: "Retry loading", exact: true }).click();
+        notes = await openNotesList(page);
         await expect(notes.getByRole("button", { name: "Other note", exact: true })).toBeDisabled();
+        await closeNotesList(page);
         await editor.fill("Newer text while checking the list");
         releaseList();
       }
@@ -1333,10 +1425,17 @@ test.describe("autosave and device recovery", () => {
         await notes.getByRole("button", { name: "Other note", exact: true }).click();
         await expectEditorContent(editor, "Other text");
         await editor.fill("Other note's local edit");
-        removed = true;
         if (entry === "stale list entry") {
-          await notes.getByRole("button", { name: "A", exact: true }).click();
+          // The list is read when it opens: the note goes missing while it is on screen.
+          const listed = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/notes",
+          );
+          const stale = await openNotesList(page);
+          await listed;
+          removed = true;
+          await stale.getByRole("button", { name: "A", exact: true }).click();
         } else {
+          removed = true;
           await page.reload();
           await expectEditorContent(editor, "Other note's local edit");
           const refreshed = await openNotesList(page);
@@ -1483,22 +1582,25 @@ test.describe("create and delete", () => {
     await confirm.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("B");
     await expectEditorContent(source, "Second content");
-    await expect(page.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
+    const list = await openNotesList(page);
+    await expect(list.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
 
-    await openNotesList(page);
-    await page.getByRole("button", { name: "C", exact: true }).click();
+    await list.getByRole("button", { name: "C", exact: true }).click();
     await expectEditorContent(source, "Third content");
     await openNoteDeleteDialog(page);
     await page.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("B");
     await expectEditorContent(source, "Second content");
-    await expect(page.getByRole("button", { name: "C", exact: true })).toHaveCount(0);
+    await openNotesList(page);
+    await expect(list.getByRole("button", { name: "C", exact: true })).toHaveCount(0);
+    await closeNotesList(page);
 
     await openNoteDeleteDialog(page);
     await page.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveCount(0);
-    await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
     await expect(page.getByRole("status")).toHaveText("Note deleted. No notes left.");
+    await openNotesList(page);
+    await expect(list.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
     expect(deletedEtags).toEqual(['"first-v1"', '"third-v1"', '"second-v1"']);
   });
 
@@ -1542,6 +1644,7 @@ test.describe("create and delete", () => {
     await expectEditorContent(source, "Local delete draft");
     await openNotesList(page);
     await expect(page.getByRole("button", { name: "A", exact: true })).toBeVisible();
+    await closeNotesList(page);
     await expectReadOnlyNoteActions(page);
     await page.keyboard.press("ControlOrMeta+s");
 
@@ -1558,8 +1661,12 @@ test.describe("create and delete", () => {
 
     await openNoteDeleteDialog(page);
     await page.getByRole("button", { name: "Delete permanently", exact: true }).click();
-    await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
-    expect(deletes).toBe(2);
+    await expect.poll(() => deletes).toBe(2);
+    // Opening the notes list reads it again: the server no longer lists the deleted note.
+    await serveNotes(page, []);
+    await expect(
+      (await openNotesList(page)).getByText("No notes yet. Create a new note to get started."),
+    ).toBeVisible();
   });
 
   test("deleting an already missing note keeps the draft and offers recovery", async ({ page }) => {
@@ -1760,6 +1867,7 @@ test.describe("recovery and auth", () => {
   });
 
   test("preserves a note deep link through sign-in", async ({ page }) => {
+    await page.route("**/api/auth/login*", (route) => route.fulfill({ body: "Hosted login" }));
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({
         status: 401,
@@ -1768,13 +1876,11 @@ test.describe("recovery and auth", () => {
     );
     await page.goto(`/notes/${firstId}`);
     const returnTo = encodeURIComponent(`/notes/${firstId}`);
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute(
-      "href",
-      `/api/auth/login?returnTo=${returnTo}`,
-    );
+    await expect(page).toHaveURL(new URL(`/api/auth/login?returnTo=${returnTo}`, page.url()).href);
   });
 
   test("production requires a browser session before requesting notes", async ({ page }) => {
+    await page.route("**/api/auth/login*", (route) => route.fulfill({ body: "Hosted login" }));
     let noteRequests = 0;
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({
@@ -1787,16 +1893,12 @@ test.describe("recovery and auth", () => {
       return route.fulfill({ json: { notes: [] } });
     });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Atlas notes", exact: true })).toBeVisible();
-    await expect(page.getByText("Sign in to view and edit your notes.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute(
-      "href",
-      "/api/auth/login",
-    );
+    await expect(page).toHaveURL(/\/api\/auth\/login$/);
     expect(noteRequests).toBe(0);
   });
 
   test("signing out clears private note content", async ({ page }) => {
+    await page.route("**/api/auth/login*", (route) => route.fulfill({ body: "Hosted login" }));
     const privateNote = {
       ...serverNote,
       title: "Private note",
@@ -1841,7 +1943,7 @@ test.describe("recovery and auth", () => {
       true,
     );
     await signOut.click();
-    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/api\/auth\/login$/);
     await expect(page.getByText("Private note content")).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveCount(0);
   });
@@ -1931,7 +2033,9 @@ test.describe("recovery and auth", () => {
       page.getByRole("button", { name: "Account, bob@example.test", exact: true }),
     ).toBeVisible();
     await expectEditorContent(source, "Bob content");
-    await expect(page.getByRole("button", { name: "Alice second", exact: true })).toHaveCount(0);
+    await expect(
+      (await openNotesList(page)).getByRole("button", { name: "Alice second", exact: true }),
+    ).toHaveCount(0);
 
     releasePendingRead();
     await expect.poll(() => previousReadFinished).toBe(true);
@@ -2190,16 +2294,20 @@ test.describe("search and source opening", () => {
     await query.press("Enter");
     const open = search.getByRole("button", { name: "Open source", exact: true });
     await expect(open).toBeEnabled();
+    await closeSearch(page);
     await page.getByRole("textbox", { name: "Note content", exact: true }).fill("Updated text");
     const request = page.waitForRequest((request) => request.method() === "PUT");
     await page.keyboard.press("ControlOrMeta+s");
     await request;
+    await openSearch(page);
     await expect(open).toBeDisabled();
     await expect(query).toHaveValue("saved evidence");
     releaseSave();
-    await expect(page.getByRole("status")).toHaveText("Saved");
     await expect(open).toBeEnabled();
     await expect(query).toHaveValue("saved evidence");
+    // The save status belongs to the note, which the modal search hides until it closes.
+    await closeSearch(page);
+    await expect(page.getByRole("status")).toHaveText("Saved");
   });
 
   test("a background search metadata 401 pauses writes and preserves the draft", async ({
@@ -2243,6 +2351,9 @@ test.describe("search and source opening", () => {
     const search = await openSearch(page);
     await search.getByLabel("Search saved notes").fill("original");
     await search.getByLabel("Search saved notes").press("Enter");
+    await expect(search.getByLabel("Search saved notes")).toBeDisabled();
+    // The session notice belongs to the note, which the modal search hides until it closes.
+    await closeSearch(page);
 
     await expect(page.getByRole("alert")).toContainText("Your session has ended.");
     await expect(page.getByRole("link", { name: "Sign in again" })).toBeVisible();
@@ -2300,21 +2411,33 @@ test.describe("search and source opening", () => {
       .locator(".note-search-card")
       .filter({ hasText: "Other evidence" })
       .getByRole("button", { name: "Open source", exact: true });
-    const panel = page.getByRole("region", { name: "Opened source" });
-    await openMissing.click();
-    await expect(panel).toContainText("Missing evidence");
-    await expect(openMissing).toBeEnabled();
-    await page.getByRole("button", { name: "Dismiss source", exact: true }).click();
-    await expect(panel).toHaveCount(0);
-    await expect(page.getByRole("alert")).toBeEmpty();
-    await expect(page.getByRole("button", { name: "Refresh notes", exact: true })).toHaveCount(0);
-    for (const status of [403, 500]) {
-      failureStatus = status;
+    const alert = page.getByRole("alert");
+    async function openMissingSource() {
       await openMissing.click();
-      await expect(panel).toContainText("Missing evidence");
+      // Wait for the outgoing dialog to close before openSearch checks its visibility.
+      await expect(search).toBeHidden();
+      await expect(alert).toContainText("This note is no longer available");
+    }
+
+    await openMissingSource();
+    await openSearch(page);
+    await expect(openMissing).toBeEnabled();
+    await closeSearch(page);
+    await page.keyboard.press("Escape");
+    await expect(alert).toBeEmpty();
+    await expect(page.getByRole("button", { name: "Refresh notes", exact: true })).toHaveCount(0);
+    for (const [status, message] of [
+      [403, "This request was blocked"],
+      [500, "Could not open note"],
+    ] as const) {
+      failureStatus = status;
+      await openSearch(page);
+      await openMissingSource();
+      await openSearch(page);
       await openOther.click();
-      await expect(page.getByRole("alert")).not.toBeEmpty();
-      await expect(panel).toHaveCount(0);
+      await expect(search).toBeHidden();
+      await expect(alert).toContainText(message);
+      await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("A");
       await expectEditorContent(
         page.getByRole("textbox", { name: "Note content", exact: true }),
@@ -2443,7 +2566,8 @@ test.describe("search and source opening", () => {
         await expect(block).toHaveText(evidence);
         await expect(block).toBeFocused();
         await expect(block).toBeInViewport();
-        await expect(page.getByRole("note")).toHaveCount(0);
+        // No notice about the note or its source; the navigation's saved conversations keep their own.
+        await expect(page.locator(".workspace-content").getByRole("note")).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Save", exact: true })).toBeHidden();
         expect(
           await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
@@ -2456,9 +2580,6 @@ test.describe("search and source opening", () => {
           .fill("Locally rewritten evidence");
         await expect(page.locator('[data-cited-block="true"]')).toHaveCount(0);
         await expect(page.locator("[data-cited-range]")).toHaveCount(0);
-        await expect(page.getByRole("region", { name: "Opened source" })).toContainText(
-          "unsaved changes",
-        );
       });
     }
   }
@@ -2555,17 +2676,16 @@ test.describe("search and source opening", () => {
     await expect(searchRegion.getByText("Database Runbook")).toBeVisible();
     await searchRegion.getByRole("searchbox").fill("new query");
     await expect(searchRegion.getByText("Results for “pgvector failover”")).toBeVisible();
-    await expect(searchRegion.getByText("Storage Recovery - Revision 2")).toBeVisible();
+    await expect(
+      searchRegion.getByRole("button", { name: "Open source" }),
+    ).toHaveAccessibleDescription(/Storage Recovery, Revision 2/);
     await expect(
       searchRegion.getByText("Verify pgvector index coverage after failover."),
     ).toBeVisible();
 
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
-    const openedSource = page.getByRole("region", { name: "Opened source" });
-    await expect(openedSource).toContainText("Database Runbook");
-    await expect(openedSource).toContainText("Revision 2");
-    await expect(openedSource).toContainText("Storage Recovery");
-    await expect(openedSource).not.toContainText("block-pgvector");
+    // The opened passage is shown by its highlight in the note alone.
+    await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
     await expect(
       page.locator('[data-node-type="blockContainer"][data-id="block-pgvector"]'),
     ).toHaveAttribute("data-cited-block", "true");
@@ -2574,14 +2694,15 @@ test.describe("search and source opening", () => {
       .getByRole("textbox", { name: "Note content", exact: true })
       .fill("Locally replaced evidence");
     await expect(page.locator("[data-cited-block='true']")).toHaveCount(0);
-    await expect(openedSource).toContainText("unsaved changes");
 
     secondEtag = `"${secondId}:3"`;
+    await openSearch(page);
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
-    await expect(openedSource).toContainText(
-      "This note changed since Revision 2 (now Revision 3).",
-    );
+    // A passage that survived a later revision is still highlighted.
+    await expect(
+      page.locator('[data-node-type="blockContainer"][data-id="block-pgvector"]'),
+    ).toHaveAttribute("data-cited-block", "true");
 
     secondEtag = `"${secondId}:4"`;
     secondBlockNote = {
@@ -2604,18 +2725,18 @@ test.describe("search and source opening", () => {
         ],
       },
     };
+    await openSearch(page);
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
-    await expect(openedSource).toContainText(
-      "The cited passage from Revision 2 no longer exists in the current note (Revision 4).",
+    await expect(page.getByRole("textbox", { name: "Note content", exact: true })).toContainText(
+      "Replacement paragraph only.",
     );
     await expect(page.locator("[data-cited-block='true']")).toHaveCount(0);
   });
 
-  test("preserves unsaved-edit safeguards, never applies stale Markdown UTF-16 ranges, and reports unavailable sources", async ({
+  test("preserves unsaved-edit safeguards, and never applies stale Markdown UTF-16 ranges", async ({
     page,
   }) => {
     const markdownContent = "| Col |\n| --- |\n| UTF-16 exact evidence |";
-    let secondMissing = false;
     let secondEtag = `"${secondId}:1"`;
     const firstNote: Note = { ...serverNote, id: firstId, title: "Draft Note", content: "Initial" };
     const legacyNote: Note = {
@@ -2631,15 +2752,9 @@ test.describe("search and source opening", () => {
     await page.route(`**/api/notes/${firstId}`, (route) =>
       route.fulfill({ json: firstNote, headers: { ETag: `"${firstId}:1"` } }),
     );
-    await page.route(`**/api/notes/${secondId}`, (route) => {
-      if (secondMissing) {
-        return route.fulfill({
-          status: 404,
-          json: { error: { code: "NOT_FOUND", message: "Missing" } },
-        });
-      }
-      return route.fulfill({ json: legacyNote, headers: { ETag: secondEtag } });
-    });
+    await page.route(`**/api/notes/${secondId}`, (route) =>
+      route.fulfill({ json: legacyNote, headers: { ETag: secondEtag } }),
+    );
     await page.route("**/api/note-search", (route) =>
       route.fulfill({
         json: {
@@ -2683,18 +2798,14 @@ test.describe("search and source opening", () => {
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
     await expectEditorContent(editor, "Unsaved local edit");
 
+    await openSearch(page);
     await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
     await page.getByRole("button", { name: "Discard changes", exact: true }).click();
 
-    const openedSource = page.getByRole("region", { name: "Opened source" });
-    await expect(openedSource).toContainText(
-      "Legacy Markdown UTF-16 range 18-39 cannot be applied to the modified note.",
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      "Legacy Table Note",
     );
     await expect(page.locator("[data-cited-range]")).toHaveCount(0);
-
-    secondMissing = true;
-    await searchRegion.getByRole("button", { name: "Open source", exact: true }).click();
-    await expect(openedSource).toContainText("This source note is no longer available.");
   });
 
   test("hides unrelated and near-miss passages while a semantic paraphrase opens its source", async ({
@@ -2767,10 +2878,9 @@ test.describe("search and source opening", () => {
     await input.fill(paraphrase);
     await input.press("Enter");
     await search.getByRole("button", { name: "Open source" }).press("Enter");
-    const source = page.getByRole("region", { name: "Opened source" });
-    await expect(source).toContainText(designReview.content);
-    // Offsets locate the passage internally; the panel shows only what a reader can use.
-    await expect(source).not.toContainText("UTF-16");
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      designReview.title,
+    );
     await page.screenshot({ path: testInfo.outputPath("search-paraphrase-source.png") });
   });
 
@@ -2990,7 +3100,7 @@ test.describe("search and source opening", () => {
       await expect.poll(() => requests.includes("full")).toBe(true);
 
       if (scenario === "leave search") {
-        await openNotesList(page);
+        await closeSearch(page);
         const responses = Promise.all([
           page.waitForResponse(isSearch("atlas", "instant")),
           page.waitForResponse(isSearch("atlas", "full")),
@@ -3634,25 +3744,25 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await setHistoryOpen(chatRegion, true);
-    await expect(chatRegion.getByRole("alert")).toContainText(
+    const savedChats = await setHistoryOpen(chatRegion, true);
+    await expect(savedChats.getByRole("alert")).toContainText(
       "Could not load saved conversations. Check your connection and try again.",
     );
 
     listMode = "ready";
-    await chatRegion
+    await savedChats
       .getByRole("button", { name: "Retry loading conversations", exact: true })
       .click();
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convOneLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convOneLabel) }),
     ).toBeVisible();
 
-    await chatRegion.getByRole("button", { name: "Load older conversations", exact: true }).click();
+    await savedChats.getByRole("button", { name: "Load older conversations", exact: true }).click();
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convOlderLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convOlderLabel) }),
     ).toBeVisible();
 
-    await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await expect(
       chatRegion.getByText("Turns persist in PostgreSQL with revision-bound citations.", {
         exact: true,
@@ -3675,10 +3785,9 @@ test.describe("saved conversations and chat history", () => {
     await expect(citedBlock).toHaveAttribute("data-cited-block", "true");
     await expect(citedBlock).toBeInViewport();
 
-    // Open deleted citation source and verify deleted source panel is shown.
+    // A deleted citation source has nothing to open.
     await openSourceButtons.nth(1).click();
-    const openedSource = page.getByRole("region", { name: "Opened source" });
-    await expect(openedSource.getByText("This cited note was deleted")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
 
     // Explicit Resume queue action resumes the paused queue.
     await chatRegion.getByRole("button", { name: "Resume queue", exact: true }).click();
@@ -3777,8 +3886,8 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
+    const savedChats = await setHistoryOpen(chatRegion, true);
+    await savedChats.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await expect(chatRegion.getByText("Question 50")).toBeVisible();
     await expect(
       chatRegion.getByRole("button", { name: "Load more messages", exact: true }),
@@ -3939,8 +4048,8 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
+    const savedChats = await setHistoryOpen(chatRegion, true);
+    await savedChats.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await expect(
       chatRegion
         .getByRole("list", { name: "Conversation messages" })
@@ -3951,7 +4060,7 @@ test.describe("saved conversations and chat history", () => {
     const messageInput = chatRegion.getByRole("textbox", { name: "Message", exact: true });
     await messageInput.fill("Unsent draft for First thread");
     await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).click();
 
     const discardDialog = page.getByRole("alertdialog", { name: "Discard unsent message?" });
     await expect(discardDialog).toBeVisible();
@@ -3966,7 +4075,7 @@ test.describe("saved conversations and chat history", () => {
 
     // Explicitly discard unsent message to switch to Second thread.
     await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await discardDialog.getByRole("button", { name: "Discard message", exact: true }).click();
     await expect(messageInput).toHaveValue("");
     await expect(
@@ -3987,11 +4096,11 @@ test.describe("saved conversations and chat history", () => {
       markSlowFirstStarted = resolve;
     });
     await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await slowFirstStarted;
     await setHistoryOpen(chatRegion, true);
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toBeDisabled();
     resolveSlowFirstRead();
     await setHistoryOpen(chatRegion, false);
@@ -4005,7 +4114,7 @@ test.describe("saved conversations and chat history", () => {
     // Now make Second thread missing (404) and click it: First thread's messages must clear immediately.
     missingSecondMode = true;
     await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await expect(chatRegion.getByRole("alert")).toContainText(
       "This conversation is no longer available.",
     );
@@ -4016,7 +4125,7 @@ test.describe("saved conversations and chat history", () => {
     ).toHaveCount(0);
     await setHistoryOpen(chatRegion, true);
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toHaveCount(0);
   });
 
@@ -4168,8 +4277,8 @@ test.describe("saved conversations and chat history", () => {
 
     await page.goto("/");
     const chatRegion = await openChat(page);
-    await setHistoryOpen(chatRegion, true);
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).click();
+    const savedChats = await setHistoryOpen(chatRegion, true);
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).click();
     await expect(
       chatRegion
         .getByRole("list", { name: "Conversation messages" })
@@ -4179,25 +4288,25 @@ test.describe("saved conversations and chat history", () => {
     // Open delete confirmation and cancel first.
     await setHistoryOpen(chatRegion, true);
     // Row actions appear on hover, as a pointer user would reveal them.
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
-    await chatRegion.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
+    await savedChats.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
     const deleteDialog = page.getByRole("alertdialog", { name: "Delete conversation?" });
     await expect(deleteDialog).toBeVisible();
     await deleteDialog.getByRole("button", { name: "Keep conversation", exact: true }).click();
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toBeVisible();
 
     // Confirm deletion; first attempt fails with 503, retaining the item and exposing Retry delete.
     // Row actions appear on hover, as a pointer user would reveal them.
-    await chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
-    await chatRegion.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
+    await savedChats.getByRole("button", { name: conversationName(convTwoLabel) }).hover();
+    await savedChats.getByRole("button", { name: `Delete ${convTwoLabel}` }).click();
     await deleteDialog.getByRole("button", { name: "Delete permanently", exact: true }).click();
     await expect(chatRegion.getByRole("alert")).toContainText(
       "Could not delete conversation. The conversation was retained so you can retry.",
     );
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toBeVisible();
     await setHistoryOpen(chatRegion, false);
     await expect(
@@ -4216,7 +4325,7 @@ test.describe("saved conversations and chat history", () => {
     ).toHaveCount(0);
     await setHistoryOpen(chatRegion, true);
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convTwoLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convTwoLabel) }),
     ).toHaveCount(0);
 
     // Start a slow read of Alice's thread, then switch accounts while the read is held.
@@ -4225,7 +4334,7 @@ test.describe("saved conversations and chat history", () => {
     const aliceDetailStarted = new Promise<void>((resolve) => {
       markAliceDetailStarted = resolve;
     });
-    await chatRegion.getByRole("button", { name: conversationName(convOneLabel) }).click();
+    await savedChats.getByRole("button", { name: conversationName(convOneLabel) }).click();
     await aliceDetailStarted;
     currentSessionUser = {
       id: "user_bob",
@@ -4245,13 +4354,13 @@ test.describe("saved conversations and chat history", () => {
     await openChat(page);
     await setHistoryOpen(chatRegion, true);
     await expect(
-      chatRegion.getByText(
+      savedChats.getByText(
         "No saved conversations yet. Start a new conversation to ask about your notes.",
       ),
     ).toBeVisible();
     await expect(chatRegion.getByText("Secret Alice message")).toHaveCount(0);
     await expect(
-      chatRegion.getByRole("button", { name: conversationName(convOneLabel) }),
+      savedChats.getByRole("button", { name: conversationName(convOneLabel) }),
     ).toHaveCount(0);
   });
 });
@@ -4395,7 +4504,11 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     )
       .getByRole("button", { name: "Meeting agenda", exact: true })
       .click();
-    await page.getByRole("button", { name: "Open questions", exact: true }).click();
+    await (
+      await openNotesList(page)
+    )
+      .getByRole("button", { name: "Open questions", exact: true })
+      .click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Open questions",
     );
@@ -4408,7 +4521,11 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(details.getByRole("link")).toHaveCount(0);
 
     // Reopen "Evaluation checklist": authorship stays User-authored and links to "Meeting agenda".
-    await page.getByRole("button", { name: "Evaluation checklist", exact: true }).click();
+    await (
+      await openNotesList(page)
+    )
+      .getByRole("button", { name: "Evaluation checklist", exact: true })
+      .click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Evaluation checklist",
     );
@@ -4431,8 +4548,16 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(updatedTime).toHaveAttribute("datetime", "2026-11-25T16:45:00.000Z");
 
     // Reopen once more to confirm persisted timestamps and follow the source link via keyboard.
-    await page.getByRole("button", { name: "Open questions", exact: true }).click();
-    await page.getByRole("button", { name: "Evaluation checklist", exact: true }).click();
+    await (
+      await openNotesList(page)
+    )
+      .getByRole("button", { name: "Open questions", exact: true })
+      .click();
+    await (
+      await openNotesList(page)
+    )
+      .getByRole("button", { name: "Evaluation checklist", exact: true })
+      .click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Evaluation checklist",
     );
@@ -4448,7 +4573,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(details.getByRole("link")).toHaveCount(0);
   });
 
-  test("surfaces Figure 5 authorship, timestamps, and separate origin link in Search on desktop and mobile", async ({
+  test("surfaces Figure 5 authorship, timestamps, and sorting in Search on desktop and mobile", async ({
     page,
   }, testInfo) => {
     const planningId = "fa110002-1234-4000-8000-000000000001";
@@ -4508,7 +4633,7 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
                 headingPath: [],
               },
             },
-          ],
+          ].reverse(),
           semantic: "included",
           coverage: { ready: 2, pending: 0, failed: 0 },
         },
@@ -4524,18 +4649,13 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     const planCard = search
       .locator(".note-search-card")
       .filter({ hasText: "Retrieval evaluation plan" });
-    const planningCard = search
-      .locator(".note-search-card")
-      .filter({ hasText: "Planning notes" })
-      .nth(1);
+    const planningCard = search.locator(".note-search-card").filter({ hasText: "Planning notes" });
 
     await expect(planCard).toContainText("AI-generated");
     await expect(planCard.locator('time[datetime="2026-11-24T16:40:00.000Z"]')).toBeVisible();
     await expect(planCard).toContainText("Measure top-5 recall against frozen queries");
-    const originLink = planCard.getByRole("link", { name: "Planning notes", exact: true });
-    await expect(originLink).toBeVisible();
-    await expect(planCard).toContainText("(Revision 2)");
-
+    await expect(planCard.getByRole("link")).toHaveCount(0);
+    await expect(planCard.getByTitle("AI-generated")).toBeVisible();
     await expect(planningCard).toContainText("User-authored");
     await expect(planningCard.locator('time[datetime="2026-11-22T10:15:00.000Z"]')).toBeVisible();
     await expect(planningCard).toContainText(
@@ -4543,12 +4663,17 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     );
     await expect(planningCard.getByRole("link")).toHaveCount(0);
 
+    const firstCard = search.locator(".note-search-card").first();
+    const sort = search.getByRole("combobox", { name: "Sort matching notes" });
+    await expect(firstCard).toContainText("Planning notes");
+    await sort.selectOption("recent");
+    await expect(firstCard).toContainText("Retrieval evaluation plan");
+    await sort.selectOption("relevance");
+    await expect(firstCard).toContainText("Planning notes");
+
     // Open the matching passage in "Retrieval evaluation plan".
     await planCard.getByRole("button", { name: "Open source", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
-      "Retrieval evaluation plan",
-    );
-    await expect(page.getByRole("region", { name: "Opened source" })).toContainText(
       "Retrieval evaluation plan",
     );
     const details = await openNoteDetails(page);
@@ -4563,8 +4688,8 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
       fullPage: true,
     });
 
-    // Follow the separate source link in Search by keyboard to open "Planning notes".
-    await originLink.focus();
+    // Follow the separate source link in note details by keyboard.
+    await details.getByRole("link", { name: "Planning notes", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
       "Planning notes",
@@ -4643,9 +4768,11 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     const card = search.locator(".note-search-card").filter({ hasText: "New evidence" });
     await expect(card).toContainText("AI-generated");
     await expect(card).toContainText("Last edited");
-    await expect(card).toContainText("Source note:");
-    await expect(card.getByRole("link", { name: "Origin note", exact: true })).toBeVisible();
-    await expect(card).toContainText("(Revision 2)");
+    await expect(card.getByTitle("AI-generated")).toBeVisible();
+    await expect(card.getByRole("link")).toHaveCount(0);
+    await closeSearch(page);
+    // Opening the notes list reads it again: the server lists the new note by now.
+    await serveNotes(page, [[serverNote], [newNote]]);
     await expect(
       (await openNotesList(page)).getByRole("button", { name: "New evidence", exact: true }),
     ).toBeVisible();
@@ -4812,13 +4939,13 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
     await expect(details).toContainText("Source note unavailable (Revision 1)");
     await expect(details.getByRole("link")).toHaveCount(0);
 
-    // Search card also shows unavailable source without revealing Alice's title or content.
+    // Search cards identify AI authorship without revealing the original note.
     const search = await openSearch(page);
     await search.getByLabel("Search saved notes").fill("inaccessible");
     await search.getByLabel("Search saved notes").press("Enter");
     const card = search.locator(".note-search-card").filter({ hasText: "Bob summary" });
     await expect(card).toContainText("AI-generated");
-    await expect(card).toContainText("Source note unavailable (Revision 1)");
+    await expect(card.getByTitle("AI-generated")).toBeVisible();
     await expect(card.getByRole("link")).toHaveCount(0);
 
     // A deleted source shows the same unavailable state without exposing a title.
@@ -4826,8 +4953,9 @@ test.describe("authorship, source links, and modification dates (#110)", () => {
       .locator(".note-search-card")
       .filter({ hasText: "Bob deleted-source summary" });
     await expect(deletedCard).toContainText("AI-generated");
-    await expect(deletedCard).toContainText("Source note unavailable (Revision 3)");
+    await expect(deletedCard.getByTitle("AI-generated")).toBeVisible();
     await expect(deletedCard.getByRole("link")).toHaveCount(0);
+    await closeSearch(page);
     await (
       await openNotesList(page)
     )

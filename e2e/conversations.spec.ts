@@ -1,3 +1,4 @@
+import { chatNoteDraftUpdateSchema } from "../shared/chat-drafts.ts";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type {
   Conversation,
@@ -211,7 +212,24 @@ async function setupChat(page: Page) {
 }
 
 const chat = (page: Page) => page.getByRole("region", { name: "Chat workspace" });
+/** From 1024px the navigation is a sidebar; narrower layouts keep it in a menu drawer. */
+const isDesktop = (page: Page) => page.viewportSize()!.width >= 1024;
+const newChat = (page: Page) =>
+  page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("button", { name: "New chat", exact: true });
+/** Desktop lists saved conversations in the navigation; touch layouts list them inside chat. */
+const savedConversations = (page: Page) =>
+  page.getByRole("navigation", { name: "Saved conversations" });
+/** An open conversation's row also names its first question, so match the label as a prefix. */
+const conversationRow = (page: Page, item = conversation) =>
+  savedConversations(page).getByRole("button", {
+    name: new RegExp(`^${formatConversationLabel(item)}`),
+  });
+
+/** Touch layouts keep saved conversations behind chat's history toggle; desktop always shows them. */
 async function showHistory(page: Page) {
+  if (isDesktop(page)) return;
   await chat(page).getByRole("button", { name: "Conversation history", exact: true }).click();
 }
 
@@ -220,9 +238,9 @@ async function openChat(page: Page) {
   await openSavedConversation(page);
 }
 
-/** Opens chat from the navigation; on touch layouts the launcher sits in the menu drawer. */
+/** Opens chat with New chat in the navigation; on touch layouts it sits in the menu drawer. */
 async function launchChat(page: Page) {
-  const launcher = page.getByRole("button", { name: "Open chat", exact: true });
+  const launcher = newChat(page);
   const menu = page.getByRole("button", { name: "Expand navigation", exact: true });
   await expect(launcher.or(menu).first()).toBeVisible();
   if (!(await launcher.isVisible())) await menu.click();
@@ -230,8 +248,28 @@ async function launchChat(page: Page) {
   await expect(chat(page)).toBeVisible();
 }
 
+/**
+ * Touch layouts return to a closed chat only through New chat, which offers to discard an unsent
+ * message before it starts another conversation. Keeping the message keeps the open conversation.
+ */
+async function reopenChatKeepingDraft(page: Page) {
+  await launchChat(page);
+  await page
+    .getByRole("alertdialog", { name: "Discard unsent message?" })
+    .getByRole("button", { name: "Keep message", exact: true })
+    .click();
+}
+
 /** The selected conversation is open once history has closed and controls are idle. */
 async function expectConversationOpen(page: Page) {
+  if (isDesktop(page)) {
+    // Desktop has neither a history toggle nor a New conversation button in full screen chat;
+    // the selected row is disabled while chat is busy, like that button.
+    const selected = savedConversations(page).locator('[aria-current="true"]');
+    await expect(selected).toBeEnabled();
+    await expect(chat(page)).toBeVisible();
+    return;
+  }
   await expect(
     chat(page).locator("header").getByRole("button", { name: "Conversation history" }),
   ).toHaveAttribute("aria-expanded", "false");
@@ -240,10 +278,13 @@ async function expectConversationOpen(page: Page) {
   ).toBeEnabled();
 }
 
+/** Desktop opens a saved conversation full screen straight from the navigation. */
 async function openSavedConversation(page: Page) {
-  if (!(await chat(page).isVisible())) await launchChat(page);
-  await showHistory(page);
-  await chat(page).getByRole("button", { name: label, exact: true }).click();
+  if (!isDesktop(page)) {
+    if (!(await chat(page).isVisible())) await launchChat(page);
+    await showHistory(page);
+  }
+  await conversationRow(page).click();
   await expectConversationOpen(page);
 }
 
@@ -272,6 +313,94 @@ for (const [layout, width, height] of [
   ["desktop", 1280, 800],
   ["mobile", 375, 844],
 ] as const) {
+  test(`chat draft remains editable until explicitly saved as a new note on ${layout}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const api = await setupChat(page);
+    const reply = answer(2, "Here is a draft.");
+    reply.noteDraft = {
+      status: "draft",
+      sourceNoteId: note.id,
+      generation: {
+        generatedAt: "2026-12-18T20:00:00.000Z",
+        runtimeModelId: "test/draft-model",
+        durationMs: 18060,
+      },
+      title: "Checklist",
+      content: "Check links.",
+      revision: 1,
+    };
+    api.history = [question(1, "Create a checklist note."), reply];
+    const savedId = "fa100001-1234-4000-8000-000000000009";
+    let saves = 0;
+    api.intercept = async (route) => {
+      const request = route.request();
+      if (
+        new URL(request.url()).pathname !==
+        `/api/conversations/${conversation.id}/messages/${reply.id}/note-draft`
+      )
+        return false;
+      expect(request.method()).toBe("PUT");
+      const input = chatNoteDraftUpdateSchema.parse(request.postDataJSON());
+      expect(input.title).toBe("Review checklist");
+      expect(JSON.stringify(input.content)).toContain("Verify citations.");
+      if (input.save) {
+        expect(input.revision).toBe(2);
+        saves++;
+        await serveNotes(page, [
+          [{ ...note, id: savedId, title: input.title, content: input.content }, '"v1"'],
+        ]);
+        reply.noteDraft = { status: "saved", noteId: savedId };
+      } else {
+        expect(input.revision).toBe(1);
+        reply.noteDraft = {
+          status: "draft",
+          revision: 2,
+          title: input.title,
+          content: input.content,
+        };
+      }
+      await route.fulfill({ json: reply.noteDraft });
+      return true;
+    };
+    await openChat(page);
+    const card = chat(page).getByRole("region", { name: "Note draft" });
+    await expect(card.getByRole("link", { name: note.title })).toHaveAttribute(
+      "href",
+      `/notes/${note.id}`,
+    );
+    const info = card.getByRole("button", { name: "Draft info" });
+    await expect(info).toHaveAttribute("aria-expanded", "false");
+    await info.click();
+    await expect(card.getByText("test/draft-model")).toBeVisible();
+    await expect(card.getByText(/in 18\.06 s/)).toBeVisible();
+    await info.click();
+    await expect(card.getByText("test/draft-model")).toHaveCount(0);
+    await card.getByRole("button", { name: "Edit draft" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit draft" });
+    await edit.getByRole("textbox", { name: "Draft title" }).fill("Review checklist");
+    const content = edit.getByRole("textbox", { name: "Note content" });
+    await content.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Verify citations.");
+    await edit.getByRole("button", { name: "Keep draft" }).click();
+    await expect(edit).toBeHidden();
+    await expect(card).toContainText("Verify citations.");
+    expect(saves).toBe(0);
+    await openChat(page);
+    await expect(card).toContainText("Review checklist");
+    await expect(card).toContainText("Verify citations.");
+    await card.getByRole("button", { name: "Save as new note" }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      "Review checklist",
+    );
+    await openChat(page);
+    await expect(chat(page).getByRole("button", { name: "Open note" })).toBeVisible();
+    await expect(card).toHaveCount(0);
+    expect(saves).toBe(1);
+  });
+
   test(`Figure 6 claim citations open their exact passages on ${layout} across reload`, async ({
     page,
   }, testInfo) => {
@@ -295,6 +424,17 @@ for (const [layout, width, height] of [
           format: "blocknote",
           schemaVersion: 1,
           blocks: [
+            ...Array.from({ length: 13 }, (_, index) => ({
+              id: `intro-${index}`,
+              type: "paragraph" as const,
+              props: {
+                backgroundColor: "default" as const,
+                textColor: "default" as const,
+                textAlignment: "left" as const,
+              },
+              content: [{ type: "text" as const, text: "Earlier discussion", styles: {} }],
+              children: [],
+            })),
             {
               id: blockId,
               type: "paragraph",
@@ -351,7 +491,7 @@ for (const [layout, width, height] of [
     );
     await page.screenshot({ path: testInfo.outputPath(`figure-6-${layout}.png`) });
 
-    for (const [index, { title, blockId, excerpt }] of figureSixSources.entries()) {
+    for (const [index, { title, blockId }] of figureSixSources.entries()) {
       if (index > 0) {
         await page.reload();
         await openSavedConversation(page);
@@ -361,12 +501,10 @@ for (const [layout, width, height] of [
       });
       if (layout === "desktop") await marker.press("Enter");
       else await marker.click();
-      const opened = page.getByRole("region", { name: "Opened source" });
-      await expect(opened).toContainText(title);
-      await expect(opened).toContainText(excerpt);
-      await expect(
-        page.locator(`[data-node-type="blockContainer"][data-id="${blockId}"]`),
-      ).toHaveAttribute("data-cited-block", "true");
+      const passage = page.locator(`[data-node-type="blockContainer"][data-id="${blockId}"]`);
+      await expect(passage).toHaveAttribute("data-cited-block", "true");
+      await expect(passage).toBeInViewport({ ratio: 1 });
+      await passage.click({ trial: true, timeout: 2_000 });
     }
   });
 }
@@ -534,7 +672,81 @@ test("a stale send after focus verification retains the same key through a lost 
   expect(api.history).toHaveLength(1);
 });
 
-/** Runs one session re-check, as a window focus does, and waits for it to finish. */
+test("a quick action preserves the unsent Ask and hovering does not reopen chat", async ({
+  page,
+}) => {
+  const api = await setupChat(page);
+  await page.goto(`/notes/${note.id}`);
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(note.title);
+  const ask = page.getByRole("textbox", { name: "Ask anything", exact: true });
+  await ask.fill("First question");
+  await page.getByRole("button", { name: "Write TL;DR", exact: true }).click();
+  await expect(chat(page).getByText("Write a TL;DR of this note.")).toBeVisible();
+  expect(api.history.map((message) => message.text)).toEqual(["Write a TL;DR of this note."]);
+  expect(api.sendFocus).toEqual([note.id]);
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await expect(chat(page)).toBeHidden();
+  await expect(ask).toHaveValue("First question");
+  await ask.hover();
+  await expect(chat(page)).toBeHidden();
+});
+
+for (const anchor of ["last line", "caret", "selection", "manual scroll"] as const) {
+  test(`opening and growing the Ask dock respects the ${anchor}`, async ({ page }) => {
+    const api = await setupChat(page);
+    const content = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}`).join("\n\n");
+    await serveNotes(page, [[{ ...note, content }, '"v1"']]);
+    await page.goto(`/notes/${note.id}`);
+    const column = page.locator(".workspace-content");
+    const line = page.getByText(anchor === "last line" ? "Paragraph 60" : "Paragraph 32", {
+      exact: true,
+    });
+    await expect(line).toBeVisible();
+    if (anchor === "last line") {
+      await column.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+    } else {
+      await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      if (anchor === "selection") {
+        await line.dblclick({ position: { x: 12, y: 12 } });
+        expect(await page.evaluate("getSelection().toString()")).toContain("Paragraph");
+      } else await line.click();
+      await column.evaluate((el) => {
+        el.scrollTop -= 180;
+      });
+    }
+    await expect(line).toBeInViewport({ ratio: 1 });
+    const ask = page.getByRole("textbox", { name: "Ask anything", exact: true });
+    const actions = page.getByRole("group", { name: "Quick actions" });
+    const viewport = (await column.boundingBox())!;
+    expect(viewport.y + viewport.height).toBeLessThanOrEqual((await actions.boundingBox())!.y);
+    const sent = gate();
+    api.afterSend = async () => {
+      await sent.promise;
+      api.history.push(answer(2, "A longer reply. ".repeat(120)));
+      return false;
+    };
+    await ask.fill("Read this note");
+    await ask.press("Enter");
+    await expect(chat(page)).toBeVisible();
+    await expect(line).toBeInViewport({ ratio: 1 });
+    const before = (await chat(page).boundingBox())!.height;
+    const readingPosition = await column.evaluate((el, manual) => {
+      if (manual) el.scrollTop += 40;
+      return el.scrollTop;
+    }, anchor === "manual scroll");
+    sent.release();
+    await expect.poll(async () => (await chat(page).boundingBox())!.height).toBeGreaterThan(before);
+    const dock = (await chat(page).boundingBox())!;
+    const quick = page.getByRole("group", { name: "Quick actions" });
+    expect(dock.y + dock.height).toBeLessThanOrEqual((await quick.boundingBox())!.y);
+    if (anchor === "manual scroll") {
+      await expect.poll(() => column.evaluate((el) => el.scrollTop)).toBe(readingPosition);
+    } else await expect(line).toBeInViewport({ ratio: 1 });
+  });
+}
+
 test("repeated and distinct Asks during a pending send go out once in order", async ({ page }) => {
   const api = await setupChat(page);
   const firstSend = gate();
@@ -557,7 +769,8 @@ test("repeated and distinct Asks during a pending send go out once in order", as
     .poll(() => api.history.map((message) => message.text))
     .toEqual(["First ask", "First ask", "Second ask"]);
   await expect(chat(page).getByText("Second ask")).toBeVisible();
-  await expect(chat(page).getByRole("textbox", { name: "Message", exact: true })).toHaveValue("");
+  // The dock hides its own composer while it holds no draft; the Ask bar stands in for it.
+  await expect(chat(page).getByLabel("Message", { exact: true })).toHaveValue("");
 });
 
 test("an Ask queued behind a draft is not sent to a conversation opened afterwards", async ({
@@ -568,15 +781,19 @@ test("an Ask queued behind a draft is not sent to a conversation opened afterwar
   await openChat(page);
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Unsent draft");
+  // A saved conversation opens full screen over the note: close it to reach the Ask bar.
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
   const askBar = page.getByRole("textbox", { name: "Ask anything", exact: true });
   await askBar.fill("Asked in the first conversation");
   await askBar.press("Enter");
 
-  await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+  // Desktop starts a new conversation from the navigation.
+  await newChat(page).click();
   await page.getByRole("button", { name: "Discard message", exact: true }).click();
 
+  // The new chat is an unsaved draft: the Ask waits in it and nothing has been stored or sent.
   await expect(composer).toHaveValue("Asked in the first conversation");
-  expect(api.createKeys).toHaveLength(1);
+  expect(api.createKeys).toHaveLength(0);
   expect(api.sendKeys).toHaveLength(0);
 });
 
@@ -585,7 +802,10 @@ test("an Ask waiting for its note to save is not sent to a conversation opened m
 }) => {
   const api = await setupChat(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await openChat(page);
+  await page.goto(`/notes/${note.id}`);
+  await openSavedConversation(page);
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Ask anything", exact: true })).toBeFocused();
   const save = gate();
   const saveStarted = gate();
   await page.route(`**/api/notes/${note.id}`, async (route) => {
@@ -601,7 +821,7 @@ test("an Ask waiting for its note to save is not sent to a conversation opened m
   await askBar.press("Enter");
   await saveStarted.promise;
 
-  await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+  await newChat(page).click();
   const saved = page.waitForResponse(
     (response) => response.request().method() === "PUT" && response.url().endsWith(note.id),
   );
@@ -612,8 +832,8 @@ test("an Ask waiting for its note to save is not sent to a conversation opened m
   // Long enough for a queued send to have started.
   await page.waitForTimeout(1_000);
   await expect(composer).toHaveValue("Asked in the first conversation");
-  // The new conversation exists, but nothing was sent to it.
-  expect(api.createKeys).toHaveLength(1);
+  // The new conversation stays local until its first message.
+  expect(api.createKeys).toHaveLength(0);
   expect(api.sendKeys).toHaveLength(0);
 });
 
@@ -655,9 +875,11 @@ test("an Ask offered as a draft keeps the note it was asked from until it is sen
   /** An Ask queued behind a draft returns as a draft once the conversation is left. */
   async function offerAsDraft(text: string) {
     await composer.fill("Unsent draft");
+    // Full screen chat covers the note: close it to reach the Ask bar.
+    await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
     await askBar.fill(text);
     await askBar.press("Enter");
-    await chat(page).getByRole("button", { name: "New conversation", exact: true }).click();
+    await newChat(page).click();
     await page.getByRole("button", { name: "Discard message", exact: true }).click();
     await expect(composer).toHaveValue(text);
   }
@@ -665,13 +887,18 @@ test("an Ask offered as a draft keeps the note it was asked from until it is sen
   await offerAsDraft("Asked in the runbook");
   await openNote(page, otherNote.title);
   await expect(title).toHaveValue(otherNote.title);
+  // Choosing a note closes full screen chat; New chat returns to the unsaved chat and its draft.
+  await newChat(page).click();
   await expect(composer).toHaveAccessibleDescription("Answer leads with Runbook");
   await composer.fill("");
   await expect(composer).toHaveAccessibleDescription("Answer leads with Deploy log");
 
+  // Start again from the saved conversation, as the first round did.
+  await conversationRow(page).click();
   await offerAsDraft("Asked in the deploy log");
   await openNote(page, note.title);
   await expect(title).toHaveValue(note.title);
+  await newChat(page).click();
   await composer.fill("Asked in the deploy log, edited");
   await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
   await expect(composer).toBeEmpty();
@@ -680,6 +907,23 @@ test("an Ask offered as a draft keeps the note it was asked from until it is sen
   await expect(composer).toBeEmpty();
   expect(api.sendFocus).toEqual([otherNote.id, note.id]);
 });
+
+for (const width of [375, 1280]) {
+  test(`reopening a saved chat ignores the open editor at ${width}px`, async ({ page }) => {
+    const api = await setupChat(page);
+    await serveNotes(page, [[note, '"v1"']]);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/notes/${note.id}`);
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(note.title);
+    await openSavedConversation(page);
+    const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+    await expect(composer).toHaveAccessibleDescription("");
+    await composer.fill("What is still undecided?");
+    await chat(page).getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(composer).toBeEmpty();
+    expect(api.sendFocus).toEqual([undefined]);
+  });
+}
 
 test("chat on a phone names the note an answer leads with and can answer without it", async ({
   page,
@@ -693,7 +937,7 @@ test("chat on a phone names the note an answer leads with and can answer without
   await page.goto(`/notes/${note.id}`);
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   await title.fill("Runbook, unsaved");
-  await openSavedConversation(page);
+  await launchChat(page);
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
   // Chat covers the note on a phone, so chat itself names it and the revision it reads.
   await expect(title).toBeHidden();
@@ -720,21 +964,26 @@ test("chat on a phone names the note an answer leads with and can answer without
 
 test("chat stops naming the open note once a save finds it deleted", async ({ page }) => {
   await setupChat(page);
-  await openChat(page);
+  await page.goto(`/notes/${note.id}`);
+  await launchChat(page);
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
   await expect(composer).toHaveAccessibleDescription("Answer leads with Runbook");
   await page.route(`**/api/notes/${note.id}`, async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "Gone" } } });
   });
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await expect(newChat(page)).toBeFocused();
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   await title.fill("Runbook, edited");
   await title.press("ControlOrMeta+s");
   await expect(page.getByRole("button", { name: "Keep as new note", exact: true })).toBeVisible();
+  await launchChat(page);
   // The server leaves out a deleted note, so chat must not say the answer leads with it.
   await expect(composer).toHaveAccessibleDescription("");
 });
 
+/** Runs one session re-check, as a window focus does, and waits for it to finish. */
 async function recheckSession(page: Page) {
   const session = gate();
   const sessionStarted = gate();
@@ -772,7 +1021,7 @@ test("an open dropped by focus verification shows a retry instead of a hidden se
   await page.goto("/");
   await launchChat(page);
   await showHistory(page);
-  await chat(page).getByRole("button", { name: label, exact: true }).click();
+  await conversationRow(page).click();
   await readStarted.promise;
   await recheckSession(page);
   const dropped = page.waitForResponse(
@@ -810,8 +1059,11 @@ test("a replayed create key never adopts a conversation that was used since", as
   };
   await page.goto("/");
   await launchChat(page);
-  const newConversation = chat(page).getByRole("button", { name: "New conversation", exact: true });
-  await newConversation.click();
+  // A new chat is stored by its first message, so sending is what creates the conversation.
+  const input = chat(page).getByLabel("Message", { exact: true });
+  const send = chat(page).getByRole("button", { name: "Send message", exact: true });
+  await input.fill("First message");
+  await send.click();
   await createStarted.promise;
   await recheckSession(page);
   const dropped = page.waitForResponse(
@@ -822,12 +1074,12 @@ test("a replayed create key never adopts a conversation that was used since", as
 
   // The conversation that dropped create made has been written to in the meantime.
   api.history.push(question(1, "Earlier context"));
-  await newConversation.click();
-  await expect(chat(page).getByLabel("Message", { exact: true })).toBeFocused();
+  await expect(input).toHaveValue("First message");
+  await send.click();
+  await expect(input).toBeEmpty();
   expect(api.createKeys).toHaveLength(3);
   expect(api.createKeys[1]).toBe(api.createKeys[0]);
   expect(api.createKeys[2]).not.toBe(api.createKeys[0]);
-  await expect(chat(page).getByText("Earlier context", { exact: true })).toHaveCount(0);
 });
 
 test("opening reads before history and catches up to a newly published answer past page one", async ({
@@ -848,7 +1100,7 @@ test("opening reads before history and catches up to a newly published answer pa
   await page.goto("/");
   await launchChat(page);
   await showHistory(page);
-  await chat(page).getByRole("button", { name: label, exact: true }).click();
+  await conversationRow(page).click();
   await started.promise;
   expect(api.historyCursors).toEqual([]);
   read.release();
@@ -933,6 +1185,8 @@ test("a terminal poll waiting on history cannot overwrite a newer send", async (
 });
 
 test("a poll 404 releases busy controls while a send is still pending", async ({ page }) => {
+  // Full screen chat on desktop has no New conversation button; touch layouts keep it.
+  await page.setViewportSize({ width: 375, height: 812 });
   const api = await setupChat(page);
   api.history = [question(1)];
   api.activeTurn = running(1);
@@ -946,7 +1200,8 @@ test("a poll 404 releases busy controls while a send is still pending", async ({
   await openChat(page);
   const input = chat(page).getByLabel("Message", { exact: true });
   await input.fill("Keep this unsent input");
-  await chat(page).getByRole("button", { name: "Queue message", exact: true }).click();
+  // A touch layout has one send button while an answer runs; a tap steers.
+  await chat(page).getByRole("button", { name: "Steer answer", exact: true }).click();
   await started.promise;
   api.deleted = true;
   await expect(chat(page).getByRole("alert")).toContainText(
@@ -961,41 +1216,34 @@ test("a poll 404 releases busy controls while a send is still pending", async ({
   await expect(input).toHaveValue("Keep this unsent input");
 });
 
-for (const operation of ["new", "send"] as const) {
-  test(`a 409 during ${operation} creation clears the conflicting create key`, async ({ page }) => {
-    const api = await setupChat(page);
-    const createKeys: string[] = [];
-    api.intercept = async (route) => {
-      if (
-        route.request().method() === "POST" &&
-        new URL(route.request().url()).pathname === "/api/conversations"
-      ) {
-        createKeys.push(route.request().headers()["idempotency-key"]);
-        if (createKeys.length === 1) {
-          await route.fulfill({ status: 409, json: {} });
-          return true;
-        }
+test("a 409 during creation clears the conflicting create key", async ({ page }) => {
+  const api = await setupChat(page);
+  const createKeys: string[] = [];
+  api.intercept = async (route) => {
+    if (
+      route.request().method() === "POST" &&
+      new URL(route.request().url()).pathname === "/api/conversations"
+    ) {
+      createKeys.push(route.request().headers()["idempotency-key"]);
+      if (createKeys.length === 1) {
+        await route.fulfill({ status: 409, json: {} });
+        return true;
       }
-      return false;
-    };
-    await page.goto("/");
-    await launchChat(page);
-    if (operation === "send")
-      await chat(page).getByLabel("Message", { exact: true }).fill("Draft after create conflict");
-    const button = chat(page).getByRole("button", {
-      name: operation === "new" ? "New conversation" : "Send message",
-      exact: true,
-    });
-    await button.click();
-    await expect(chat(page).getByRole("alert")).toBeVisible();
-    await button.click();
-    await expect(chat(page).getByRole("alert")).toHaveCount(0);
-    if (operation === "new") await expectConversationOpen(page);
-    else await expect(chat(page).getByLabel("Message", { exact: true })).toBeEmpty();
-    expect(createKeys).toHaveLength(2);
-    expect(createKeys[1]).not.toBe(createKeys[0]);
-  });
-}
+    }
+    return false;
+  };
+  await page.goto("/");
+  await launchChat(page);
+  await chat(page).getByLabel("Message", { exact: true }).fill("Draft after create conflict");
+  const button = chat(page).getByRole("button", { name: "Send message", exact: true });
+  await button.click();
+  await expect(chat(page).getByRole("alert")).toBeVisible();
+  await button.click();
+  await expect(chat(page).getByRole("alert")).toHaveCount(0);
+  await expect(chat(page).getByLabel("Message", { exact: true })).toBeEmpty();
+  expect(createKeys).toHaveLength(2);
+  expect(createKeys[1]).not.toBe(createKeys[0]);
+});
 
 test("a 401 clears private history without remounting or losing the composer", async ({ page }) => {
   const api = await setupChat(page);
@@ -1014,7 +1262,7 @@ test("a 401 clears private history without remounting or losing the composer", a
   await expect(input).toHaveValue("Unsent text must survive a 401");
   await expect(input).toBeDisabled();
   await expect(chat(page).getByText("Private saved message", { exact: true })).toHaveCount(0);
-  await expect(chat(page).getByRole("navigation", { name: "Saved conversations" })).toHaveCount(0);
+  await expect(savedConversations(page)).toHaveCount(0);
 });
 
 test("forbidden note writes also disable chat writes while preserving its draft", async ({
@@ -1028,9 +1276,17 @@ test("forbidden note writes also disable chat writes while preserving its draft"
     if (route.request().method() === "PUT") return route.fulfill({ status: 403, json: {} });
     return route.fallback();
   });
+  // Closing chat restores focus on the next frame, which can interrupt the title edit.
+  await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Ask anything", exact: true })).toBeFocused();
   const noteTitle = page.getByRole("textbox", { name: "Title", exact: true });
   await noteTitle.fill("Changed title");
   await noteTitle.press("ControlOrMeta+s");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "This request was blocked." }),
+  ).toBeVisible();
+  // While writes are forbidden, New chat returns to the open conversation without starting one.
+  await launchChat(page);
   await expect(input).toBeDisabled();
   await expect(input).toHaveValue("Keep when writes are forbidden");
   await expect(
@@ -1142,22 +1398,20 @@ test("focus verification preserves older list pages and their next cursor", asyn
   await page.goto("/");
   await launchChat(page);
   await showHistory(page);
-  await chat(page).getByRole("button", { name: "Load older conversations", exact: true }).click();
-  await expect(
-    chat(page).getByRole("button", { name: formatConversationLabel(older), exact: true }),
-  ).toBeVisible();
+  await savedConversations(page)
+    .getByRole("button", { name: "Load older conversations", exact: true })
+    .click();
+  await expect(conversationRow(page, older)).toBeVisible();
   const listResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/conversations",
   );
   await page.evaluate("window.dispatchEvent(new Event('focus'))");
   await listResponse;
-  await expect(
-    chat(page).getByRole("button", { name: formatConversationLabel(older), exact: true }),
-  ).toBeVisible();
-  await chat(page).getByRole("button", { name: "Load older conversations", exact: true }).click();
-  await expect(
-    chat(page).getByRole("button", { name: formatConversationLabel(oldest), exact: true }),
-  ).toBeVisible();
+  await expect(conversationRow(page, older)).toBeVisible();
+  await savedConversations(page)
+    .getByRole("button", { name: "Load older conversations", exact: true })
+    .click();
+  await expect(conversationRow(page, oldest)).toBeVisible();
 });
 
 test("keeping a draft from compact history returns focus to the selected conversation row", async ({
@@ -1177,7 +1431,7 @@ test("keeping a draft from compact history returns focus to the selected convers
       .getByRole("button", { name: "Conversation history" }),
   ).toBeFocused();
   await expect(historyButton).toHaveAttribute("aria-expanded", "true");
-  const row = chat(page).getByRole("button", { name: label, exact: true });
+  const row = conversationRow(page);
   const keep = page.getByRole("alertdialog").getByRole("button", { name: "Keep message" });
   for (const key of ["Escape", "Enter"]) {
     await row.press("Enter");
@@ -1204,14 +1458,13 @@ for (const width of [1280, 375]) {
     const input = chat(page).getByLabel("Message", { exact: true });
     await input.focus();
     await page.keyboard.type("Draft kept across layouts");
-    // Desktop keeps chat beside the note; touch layouts give it the whole screen.
+    // A saved conversation fills the content column; only touch layouts also cover the navigation.
+    await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
+    await expect(page.locator(".workspace-content")).toBeHidden();
     if (width === 1280) {
-      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "sidebar");
-      await expect(page.locator(".workspace-content")).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "Workspace" })).toBeVisible();
     } else {
-      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
-      await expect(page.locator(".workspace-content")).toBeHidden();
-      await expect(page.locator(".workspace-sidebar")).toBeHidden();
+      await expect(page.getByRole("navigation", { name: "Workspace" })).toBeHidden();
       const workspaceWidth = await page
         .locator(".workspace-shell")
         .evaluate((shell) => shell.clientWidth);
@@ -1229,7 +1482,11 @@ for (const width of [1280, 375]) {
       fullPage: true,
     });
 
-    const newButton = chat(page).getByRole("button", { name: "New conversation", exact: true });
+    // Desktop starts a conversation from the navigation; chat's own button is for touch layouts.
+    const newButton =
+      width === 1280
+        ? newChat(page)
+        : chat(page).getByRole("button", { name: "New conversation", exact: true });
     await newButton.focus();
     await page.keyboard.press("Enter");
     const discard = page.getByRole("alertdialog", { name: "Discard unsent message?" });
@@ -1238,7 +1495,7 @@ for (const width of [1280, 375]) {
     await expect(discard).toBeHidden();
     await expect(input).toBeFocused();
     await showHistory(page);
-    const trigger = chat(page).getByRole("button", { name: `Delete ${label}` });
+    const trigger = savedConversations(page).getByRole("button", { name: `Delete ${label}` });
     await trigger.focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("alertdialog", { name: "Delete conversation?" });
@@ -1273,7 +1530,7 @@ for (const width of [1280, 375]) {
     await expect(dialog).toBeHidden();
     await expect(chat(page).getByRole("heading", { level: 2 }).first()).toBeFocused();
     deleting.release();
-    await expect(newButton).toBeFocused();
+    await expect(width === 1280 ? input : newButton).toBeFocused();
     await expect(input).toBeEmpty();
     await chat(page).getByRole("button", { name: "Close chat", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -1346,7 +1603,7 @@ for (const [width, decision] of [
     );
     expect(decisions).toEqual([]);
     if (width === 1280) {
-      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "sidebar");
+      await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
       await page.screenshot({ path: testInfo.outputPath("research-consent-panel.png") });
       const input = chat(page).getByRole("textbox", { name: "Message", exact: true });
       await input.fill("Keep this draft on resize");
@@ -1356,17 +1613,14 @@ for (const [width, decision] of [
       await expect(allow).toBeEnabled();
       await page.setViewportSize({ width, height: 900 });
     }
-    await expect(chat(page)).toHaveAttribute(
-      "data-chat-presentation",
-      width === 1280 ? "sidebar" : "fullscreen",
-    );
+    await expect(chat(page)).toHaveAttribute("data-chat-presentation", "fullscreen");
     if (width === 375 && decision === "approve") {
       const input = chat(page).getByRole("textbox", { name: "Message", exact: true });
       await input.fill("Unsent follow-up");
       await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
       // The launcher sits in the closed menu drawer, so focus returns to the Ask bar.
       await expect(page.getByRole("textbox", { name: "Ask anything", exact: true })).toBeFocused();
-      await launchChat(page);
+      await reopenChatKeepingDraft(page);
       await expect(input).toHaveValue("Unsent follow-up");
       expect(decisions).toEqual([]);
     }
@@ -1481,7 +1735,7 @@ test("long mobile conversations follow new consent at the bottom and keep a read
   await showHistory(page);
   await showHistory(page);
   await chat(page).getByRole("button", { name: "Close chat", exact: true }).click();
-  await launchChat(page);
+  await reopenChatKeepingDraft(page);
   await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(oldTop);
   showConsent = false;
   await expect(allow).toHaveCount(0);
@@ -1509,22 +1763,23 @@ test("composer aligns a single line with its actions and keeps multiline control
   await page.reload();
   await launchChat(page);
   await showHistory(page);
-  await chat(page).getByRole("button", { name: label, exact: true }).click();
-  const queue = chat(page).getByRole("button", { name: "Queue message", exact: true });
+  await conversationRow(page).click();
+  // A touch layout keeps one send button while an answer runs: a tap steers, a hold offers both.
   const steer = chat(page).getByRole("button", { name: "Steer answer", exact: true });
+  await expect(chat(page).getByRole("button", { name: "Queue message", exact: true })).toHaveCount(
+    0,
+  );
   const initial = await box(input);
-  for (const action of [queue, steer]) {
-    const bounds = await box(action);
-    expect(bounds.height).toBeGreaterThanOrEqual(44);
-    expect(
-      Math.abs(initial.y + initial.height / 2 - bounds.y - bounds.height / 2),
-    ).toBeLessThanOrEqual(1);
-  }
+  const bounds = await box(steer);
+  expect(bounds.height).toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs(initial.y + initial.height / 2 - bounds.y - bounds.height / 2),
+  ).toBeLessThanOrEqual(1);
   await input.fill("A thought");
   expect((await box(input)).height).toBe(initial.height);
   await input.fill("A longer thought\n".repeat(5));
   const longer = await box(input);
-  const action = await box(queue);
+  const action = await box(steer);
   expect(longer.height).toBeGreaterThan(initial.height);
   expect(Math.abs(longer.y + longer.height - action.y - action.height)).toBeLessThanOrEqual(1);
 });
@@ -1542,7 +1797,7 @@ test("empty and running conversations show only their applicable content", async
   );
   await expect(composer).toBeEditable();
   await showHistory(page);
-  await chat(page).getByRole("button", { name: label, exact: true }).click();
+  await conversationRow(page).click();
   await expectConversationOpen(page);
   await expect(
     transcript.getByText("No messages in this conversation", { exact: false }),

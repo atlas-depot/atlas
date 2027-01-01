@@ -43,15 +43,36 @@ async function revealNavigation(page: Page) {
   if (await menu.isVisible()) await menu.click();
 }
 
+/** Chat opens full screen from the navigation; nothing is created until a message is sent. */
 async function launchChat(page: Page) {
   await revealNavigation(page);
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await workspaceNav(page).getByRole("button", { name: "New chat", exact: true }).click();
+}
+
+/** Desktop lists saved conversations in the navigation; touch layouts keep them behind chat's toggle. */
+async function showHistory(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 1024) return;
+  await page
+    .getByRole("region", { name: "Chat workspace" })
+    .getByRole("button", { name: "Conversation history", exact: true })
+    .click();
+}
+
+const savedConversations = (page: Page) =>
+  page.getByRole("navigation", { name: "Saved conversations" });
+
+/** Search opens from the magnifier in the navigation header. */
+async function openSearch(page: Page) {
+  await revealNavigation(page);
+  await page
+    .locator(".atlas-navigation")
+    .getByRole("button", { name: "Search", exact: true })
+    .click();
 }
 
 async function startNote(page: Page) {
   await revealNavigation(page);
-  await workspaceNav(page).getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: "New note", exact: true }).click();
+  await workspaceNav(page).getByRole("button", { name: "New note", exact: true }).click();
 }
 
 async function createInEditor(page: Page, title: string, content: string) {
@@ -534,8 +555,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
 
-  await revealNavigation(page);
-  await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
+  await openSearch(page);
   const searchRegion = page.getByRole("region", { name: "Search notes" });
   const searchInput = searchRegion.getByLabel("Search saved notes");
   await searchInput.focus();
@@ -544,7 +564,6 @@ test("keyboard search opens a source and hides unsupported real API candidates o
 
   await expect(searchRegion.getByRole("searchbox")).toHaveValue("pgvector cosine");
   await expect(searchRegion.getByText("Vector Search Architecture").first()).toBeVisible();
-  await expect(searchRegion.getByText("Retrieval Pipeline - Revision 1")).toBeVisible();
   await expect(
     searchRegion.getByText("PostgreSQL pgvector ranks passages by cosine similarity."),
   ).toBeVisible();
@@ -552,14 +571,12 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   const openSourceButton = searchRegion
     .getByRole("button", { name: "Open source", exact: true })
     .first();
+  await expect(openSourceButton).toHaveAccessibleDescription(/Retrieval Pipeline, Revision 1/);
   await openSourceButton.focus();
   await page.keyboard.press("Enter");
 
-  const openedSource = page.getByRole("region", { name: "Opened source" });
-  await expect(openedSource).toContainText("Vector Search Architecture");
-  await expect(openedSource).toContainText("Revision 1");
-  await expect(openedSource).toContainText("Retrieval Pipeline");
-  await expect(openedSource).not.toContainText("vector-block");
+  // The opened passage is shown by its highlight in the note alone.
+  await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
   await expect(
     page.locator('[data-node-type="blockContainer"][data-id="vector-block"]'),
   ).toHaveAttribute("data-cited-block", "true");
@@ -575,8 +592,7 @@ test("keyboard search opens a source and hides unsupported real API candidates o
   });
 
   await expect(searchRegion).toBeHidden();
-  await revealNavigation(page);
-  await workspaceNav(page).getByRole("button", { name: "Search", exact: true }).click();
+  await openSearch(page);
   const unrelated = "Do koalas sleep in eucalyptus trees?";
   const nearMiss =
     "What room hosts the PostgreSQL pgvector service for ranking passages by cosine similarity?";
@@ -693,11 +709,8 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   await page.reload();
   const reopenedChat = page.getByRole("region", { name: "Chat workspace" });
   await launchChat(page);
-  await reopenedChat.getByRole("button", { name: "Conversation history", exact: true }).click();
-  const convButton = reopenedChat
-    .getByRole("navigation", { name: "Saved conversations" })
-    .getByRole("button")
-    .first();
+  await showHistory(page);
+  const convButton = savedConversations(page).getByRole("button").first();
   await convButton.focus();
   await page.keyboard.press("Enter");
 
@@ -707,14 +720,15 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
       .getByText("How does pgvector durability work?"),
   ).toBeVisible();
   await reopenedChat.getByRole("button", { name: sourceName, exact: true }).press("Enter");
-  const openedSource = page.getByRole("region", { name: "Opened source" });
-  await expect(openedSource.getByText(excerpt, { exact: true })).toBeVisible();
   await expect(
     page.locator('[data-node-type="blockContainer"][data-id="durability-block"]'),
   ).toHaveAttribute("data-cited-block", "true");
 
   // A follow-up after reload uses the persisted conversation and returns another grounded answer.
+  // The source closed chat; New chat starts an empty one, so the saved row leads back.
   await launchChat(page);
+  await showHistory(page);
+  await savedConversations(page).getByRole("button").first().click();
   const followUpInput = reopenedChat.getByRole("textbox", { name: "Message", exact: true });
   await followUpInput.fill("How does pgvector confirm durability?");
   await reopenedChat.getByRole("button", { name: "Send message", exact: true }).click();
@@ -736,14 +750,8 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
   await page.reload();
   const afterNoteDeleteChat = page.getByRole("region", { name: "Chat workspace" });
   await launchChat(page);
-  await afterNoteDeleteChat
-    .getByRole("button", { name: "Conversation history", exact: true })
-    .click();
-  await afterNoteDeleteChat
-    .getByRole("navigation", { name: "Saved conversations" })
-    .getByRole("button")
-    .first()
-    .click();
+  await showHistory(page);
+  await savedConversations(page).getByRole("button").first().click();
   await expect(
     afterNoteDeleteChat
       .getByText(
@@ -763,9 +771,9 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
     path: testInfo.outputPath("conversations-mobile-api.png"),
     fullPage: true,
   });
+  // A deleted source has nothing to open: the marker already says so.
   await deletedMarkers.first().click();
-  await expect(openedSource.getByText(/This cited note was deleted/)).toBeVisible();
-  await expect(openedSource.getByText("Retrieved excerpt", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
 
   // Verify ownership isolation across synthetic accounts before deleting the conversation.
   const bob = newAccount();
@@ -789,13 +797,9 @@ test("saved conversations reopen across reload, redact deleted note excerpts, en
     page.getByRole("button", { name: `Account, ${bob}@example.test`, exact: true }),
   ).toBeVisible();
   await launchChat(page);
-  await afterNoteDeleteChat
-    .getByRole("button", { name: "Conversation history", exact: true })
-    .click();
+  await showHistory(page);
   await expect(
-    afterNoteDeleteChat.getByText(
-      "No saved conversations yet. Start a new conversation to ask about your notes.",
-    ),
+    page.getByText("No saved conversations yet. Start a new conversation to ask about your notes."),
   ).toBeVisible();
 
   // A rejected cross-account delete must leave the owner's data intact.
@@ -864,12 +868,8 @@ test("compaction keeps delivered answers in UI history and continues from the co
   await page.goto("/");
   const chat = page.getByRole("region", { name: "Chat workspace" });
   await launchChat(page);
-  await chat.getByRole("button", { name: "Conversation history", exact: true }).click();
-  await chat
-    .getByRole("navigation", { name: "Saved conversations" })
-    .getByRole("button")
-    .first()
-    .click();
+  await showHistory(page);
+  await savedConversations(page).getByRole("button").first().click();
   await expect(chat.getByText(/Long answer detail\./)).toBeVisible();
   const input = chat.getByRole("textbox", { name: "Message", exact: true });
   await input.fill("What did we discuss?");
@@ -888,12 +888,8 @@ test("compaction keeps delivered answers in UI history and continues from the co
   await page.reload();
   const reopened = page.getByRole("region", { name: "Chat workspace" });
   await launchChat(page);
-  await reopened.getByRole("button", { name: "Conversation history", exact: true }).click();
-  await reopened
-    .getByRole("navigation", { name: "Saved conversations" })
-    .getByRole("button")
-    .first()
-    .click();
+  await showHistory(page);
+  await savedConversations(page).getByRole("button").first().click();
   await expect(reopened.getByText(/Long answer detail\./)).toBeVisible();
   await expect(reopened.getByText("Compacted context used.", { exact: true })).toBeVisible();
   const deletedMarker = reopened.getByRole("button", {
@@ -901,9 +897,7 @@ test("compaction keeps delivered answers in UI history and continues from the co
     exact: true,
   });
   await deletedMarker.click();
-  const openedSource = page.getByRole("region", { name: "Opened source" });
-  await expect(openedSource.getByText(/This cited note was deleted/)).toBeVisible();
-  await expect(openedSource.getByText("Retrieved excerpt", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Opened source" })).toHaveCount(0);
 });
 
 test("long indexed passages produce a bounded exact citation without splitting Unicode", async ({
@@ -1082,7 +1076,8 @@ test("a requested edit is reviewed in the note: accepted blocks are saved, rejec
   );
 
   // A second proposal is written against the revision the accepted changes produced.
-  const composer = chat.getByRole("textbox", { name: "Message", exact: true });
+  // With the review finished, the Ask bar is the dock's composer again.
+  const composer = page.getByRole("textbox", { name: "Ask anything" });
   await composer.fill("Add a table of tasks and owners");
   await composer.press("Enter");
   await expect(review).toContainText("Change 1 of 1");

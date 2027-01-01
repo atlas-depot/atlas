@@ -62,9 +62,21 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         requireVerified();
         return store.create(input, key);
       },
-      update: async (id, input, etag) => {
+      update: async (...args) => {
         requireVerified();
-        return store.update(id, input, etag);
+        return store.update(...args);
+      },
+      history: async (...args) => {
+        requireVerified();
+        return store.history(...args);
+      },
+      readHistory: async (...args) => {
+        requireVerified();
+        return store.readHistory(...args);
+      },
+      restoreHistory: async (...args) => {
+        requireVerified();
+        return store.restoreHistory(...args);
       },
       delete: async (id, etag) => {
         requireVerified();
@@ -201,6 +213,10 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
         verified();
         return conversationClient.send(...args);
       },
+      updateNoteDraft: async (...args) => {
+        verified();
+        return conversationClient.updateNoteDraft(...args);
+      },
       reviewNoteEdit: async (...args) => {
         verified();
         return conversationClient.reviewNoteEdit(...args);
@@ -269,24 +285,14 @@ export function AuthenticatedNotes({ store }: { store: NotesStore }) {
     };
   }, [attempt]);
 
-  if (session.kind === "loading") {
-    return (
-      <main className="notes-workspace space-y-5 p-4 sm:p-6">
-        <h1 className="text-2xl font-semibold">Atlas notes</h1>
-        <p role="status">Checking your session...</p>
-      </main>
-    );
-  }
+  useEffect(() => {
+    if (session.kind !== "signed-out") return;
+    const path = window.location.pathname;
+    const query = parseInternalNoteHref(path) ? `?returnTo=${encodeURIComponent(path)}` : "";
+    window.location.replace(`/api/auth/login${query}`);
+  }, [session.kind]);
 
-  if (session.kind === "signed-out") {
-    return (
-      <main className="notes-workspace space-y-5 p-4 sm:p-6">
-        <h1 className="text-2xl font-semibold">Atlas notes</h1>
-        <p>Sign in to view and edit your notes.</p>
-        <SignInLink>Sign in</SignInLink>
-      </main>
-    );
-  }
+  if (session.kind === "loading" || session.kind === "signed-out") return null;
 
   if (session.kind === "failed") {
     return (

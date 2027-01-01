@@ -21,7 +21,7 @@
   padding: 2px 8px;
   border: 0;
   border-radius: 4px;
-  color: #bac2de;
+  color: var(--code-muted);
   background: transparent;
   font:
     12px Inter,
@@ -38,11 +38,11 @@
   flex: none;
 }
 .code-language-trigger:hover {
-  background: #313244;
-  color: #cdd6f4;
+  background: var(--code-hover);
+  color: var(--code-text);
 }
 .code-language-trigger:focus-visible {
-  outline: 2px solid #cba6f7;
+  outline: 2px solid light-dark(#8839ef, #cba6f7);
   outline-offset: 2px;
 }
 .code-language-positioner {
@@ -50,11 +50,13 @@
   max-width: calc(100vw - 24px);
 }
 .code-language-popup {
+  --code-border: light-dark(#ccd0da, #45475a);
+  display: flex;
+  flex-direction: column;
   width: min(280px, calc(100vw - 24px));
-  border: 1px solid var(--border);
+  max-height: var(--available-height);
+  border: 1px solid var(--code-border);
   border-radius: 8px;
-  background: var(--popover);
-  color: var(--popover-foreground);
   box-shadow: 0 8px 30px #2824291a;
   font:
     13px Inter,
@@ -63,28 +65,33 @@
 }
 .code-language-search {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--code-border);
+  color: var(--code-muted);
 }
 .code-language-search input {
   width: 100%;
   min-width: 0;
+  padding: 4px 6px;
   background: transparent;
   border: 0;
   outline: 0;
-  color: var(--foreground);
+  color: var(--code-text);
   font: inherit;
 }
+.code-language-search input::placeholder {
+  color: var(--code-muted);
+}
 .code-language-search input:focus-visible {
-  outline: 2px solid var(--foreground);
+  outline: 2px solid var(--code-text);
   outline-offset: -2px;
   border-radius: 3px;
 }
 .code-language-list {
-  max-height: min(300px, var(--available-height));
+  max-height: 300px;
   overflow-y: auto;
   padding: 4px;
   overscroll-behavior: contain;
@@ -100,12 +107,11 @@
   cursor: pointer;
 }
 .code-language-item[data-highlighted] {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--code-hover);
 }
 .code-language-empty {
   padding: 12px;
-  color: var(--muted-foreground);
+  color: var(--code-muted);
 }
 .code-language-empty:empty {
   display: none;

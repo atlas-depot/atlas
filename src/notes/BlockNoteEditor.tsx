@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { typedTable } from "./typed-table";
+import { TablePasteDialog } from "./TablePasteDialog";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { canImportGeneratedMarkdown } from "./generated-markdown";
 import { convertLegacyMarkdown, findLegacySourceBlock } from "./legacy-markdown";
@@ -18,6 +21,7 @@ import { BlockNoteEditor as CoreEditor } from "@blocknote/core";
 import { useCreateBlockNote, useEditorState } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/shadcn";
 import { redoDepth, redoNoScroll, undoDepth, undoNoScroll } from "@tiptap/pm/history";
+import { TextSelection } from "@tiptap/pm/state";
 import {
   blockNoteDocumentSchema,
   canonicalNoteContent,
@@ -173,6 +177,7 @@ function RichDocumentEditor({
   importedFromMarkdown = false,
 }: EditorProps & { document: BlockNoteDocument; importedFromMarkdown?: boolean }) {
   const contentId = useId();
+  const [paste, setPaste] = useState<string | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
   const [reviewAnnouncement, setReviewAnnouncement] = useState("");
   // Initialize with the actual content: importing through replaceBlocks would
@@ -182,7 +187,7 @@ function RichDocumentEditor({
     links,
     initialContent: document.blocks,
     extensions: [noteSyntaxHighlighting, PendingEditsExtension()],
-    pasteHandler: createCodePasteHandler(document.blocks),
+    pasteHandler: createCodePasteHandler(document.blocks, setPaste),
     domAttributes: {
       editor: {
         id: contentId,
@@ -192,6 +197,7 @@ function RichDocumentEditor({
       },
     },
   });
+  const [table, setTable] = useState(() => typedTable(editor.document));
   const { canUndo, canRedo } = useEditorState({
     editor,
     selector: ({ editor: current }) => {
@@ -300,6 +306,37 @@ function RichDocumentEditor({
       aria-label="Note editor"
       data-cited-block-id={highlightedBlockId}
       data-cited-range={citedRangeAttr}
+      onKeyDownCapture={(event) => {
+        // A click or End can move the DOM caret one event before selectionchange
+        // reaches ProseMirror. Structural commands must use the visible caret.
+        if (
+          disabled ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229 ||
+          (!event.key.startsWith("Arrow") &&
+            !["Enter", "Backspace", "Delete", "Tab", "Home", "End"].includes(event.key))
+        )
+          return;
+        const view = editor.prosemirrorView;
+        if (!view || view.isDestroyed || view.composing || !view.hasFocus()) return;
+        const { selection, doc } = view.state;
+        const caret = view.dom.ownerDocument.getSelection();
+        if (
+          !(selection instanceof TextSelection) ||
+          !caret?.isCollapsed ||
+          !caret.focusNode ||
+          !view.dom.contains(caret.focusNode)
+        )
+          return;
+        const pos = view.posAtDOM(caret.focusNode, caret.focusOffset);
+        if (
+          pos < 0 ||
+          (selection.empty && selection.head === pos) ||
+          !doc.resolve(pos).parent.inlineContent
+        )
+          return;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, pos)));
+      }}
       onClick={(event) => {
         if (!onOpenNoteLink) return;
         const anchor = (event.target as Element | null)?.closest("a[href]");
@@ -333,6 +370,7 @@ function RichDocumentEditor({
           const serialized = JSON.stringify(editor.document);
           if (serialized === lastDocument.current) return;
           lastDocument.current = serialized;
+          setTable(typedTable(editor.document));
           const parsed = blockNoteDocumentSchema.safeParse({
             format: "blocknote",
             schemaVersion: 1,
@@ -353,6 +391,45 @@ function RichDocumentEditor({
       >
         <AtlasEditorControls onOpenNoteLink={onOpenNoteLink} onAskAtlasToEdit={onAskAtlasToEdit} />
       </BlockNoteView>
+      {table && !disabled && !proposal && (
+        <div className="typed-table-action flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span role="status">{table.warning ?? "Markdown table detected."}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const current = typedTable(editor.document);
+              if (
+                !editor.isEditable ||
+                !current ||
+                JSON.stringify(current) !== JSON.stringify(table)
+              )
+                return;
+              editor.replaceBlocks(current.ids, [
+                {
+                  type: "table",
+                  content: { type: "tableContent", headerRows: 1, rows: current.rows },
+                },
+              ]);
+            }}
+          >
+            {table.warning ? "Fix and convert" : "Convert to table"}
+          </Button>
+        </div>
+      )}
+      {paste !== null && (
+        <TablePasteDialog
+          source={paste}
+          disabled={disabled}
+          onCancel={() => setPaste(null)}
+          onInsert={(markdown) => {
+            if (disabled || !editor.isEditable) return;
+            editor.pasteMarkdown(markdown);
+            setPaste(null);
+          }}
+        />
+      )}
       <p className="sr-only" aria-live="polite" data-test="pending-edits-announcement">
         {reviewAnnouncement}
       </p>
