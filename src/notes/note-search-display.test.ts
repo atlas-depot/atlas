@@ -1,5 +1,9 @@
 import { expect, it } from "vite-plus/test";
-import { createTitleSearch, selectSearchResults } from "./note-search-display.ts";
+import {
+  createTitleSearch,
+  groupSearchResults,
+  selectSearchResults,
+} from "./note-search-display.ts";
 
 it.each([
   ["Fidan dikimine ne kadar ödenek ayrıldı?", "Fidan dikimine baharda başlanacak.", false],
@@ -64,6 +68,50 @@ it("shows a weekday location paraphrase below a higher-scoring passage with no l
     match: "semantic" as const,
   };
   expect(selectSearchResults("Where is the Friday critique?", [lunch, review])).toEqual([review]);
+});
+
+it("keeps identical passages from other notes and groups only by note ID in rank order", () => {
+  const first = { source: { noteId: "a", blockId: "1" }, text: "Review notes" };
+  const other = { source: { noteId: "b", blockId: "1" }, text: "Review notes" };
+  const duplicate = { source: { noteId: "a", blockId: "2" }, text: " Review  notes " };
+  const second = { source: { noteId: "a", blockId: "3" }, text: "Confirm owners" };
+  expect(groupSearchResults([first, other, duplicate, second])).toEqual([
+    { noteId: "a", passages: [first, second] },
+    { noteId: "b", passages: [other] },
+  ]);
+});
+
+const verification = "How will we check whether answers use the right notes?";
+const procedure = {
+  source: { noteId: "plan", blockId: "a" },
+  match: "semantic",
+  score: 0.699619,
+  text: "Use 30 saved notes and 20 factual questions. Assign an expected passage to each question. Check whether a relevant note appears in the top three for each question. Include source links to the expected passages in answers.",
+};
+const criterion = {
+  source: { noteId: "plan", blockId: "b" },
+  match: "semantic",
+  score: 0.670721,
+  text: "Check whether a relevant note appears in the top three for at least 80 percent of 20 factual questions across 30 saved notes.",
+};
+
+it("leads with the matching threshold without reordering notes or losing the block target", () => {
+  const other = { ...procedure, source: { noteId: "other", blockId: "c" } };
+  expect(groupSearchResults([other, procedure, criterion], verification)).toEqual([
+    { noteId: "other", passages: [other] },
+    { noteId: "plan", passages: [criterion, procedure] },
+  ]);
+});
+
+it.each([
+  ["What steps should we take to check whether answers use the right notes?", procedure, criterion],
+  ["How will we check the notes?", procedure, criterion],
+  [verification, { ...procedure, match: "both" }, criterion],
+  [verification, procedure, { ...criterion, score: 0.55 }],
+  [verification, procedure, { ...criterion, text: "At least 80 percent of the budget." }],
+  [verification, procedure, { ...criterion, text: "Use 30 notes." }],
+])("preserves stronger or procedural results for %s", (query, first, second) => {
+  expect(groupSearchResults([first, second], query)[0].passages).toEqual([first, second]);
 });
 
 it("prioritizes exact titles, then prefixes, folding accents and Turkish i", () => {

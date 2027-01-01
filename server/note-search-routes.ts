@@ -9,6 +9,7 @@ import type { AuthEnv } from "./auth.ts";
 import { createQueryEmbeddingCache } from "./query-embedding-cache.ts";
 import { readJson } from "./request-body.ts";
 import { reportStorageFailure } from "./http-errors.ts";
+import { rankManualSearch } from "./db/note-search.ts";
 
 export interface NoteSearchService {
   candidates(
@@ -69,7 +70,7 @@ export function createNoteSearchRoutes(
       const result = await store.candidates(owner, { query, vector }, limit);
       return c.json(
         noteSearchResponseSchema.parse({
-          candidates: result.passages,
+          candidates: rankManualSearch(query, result.passages),
           semantic,
           coverage: result.coverage,
         }),

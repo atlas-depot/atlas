@@ -184,3 +184,71 @@ export function selectSearchResults<
     return topicTerms.some((term) => passageTerms.has(term));
   });
 }
+
+const criteriaQuestion =
+  /\b(?:(?:check|verify|test|determine|tell|know|assess|evaluate|measure) (?:whether|if)|success criteria|success threshold|basari (?:olcutu|kriteri|esigi))\b/;
+const measurableThreshold =
+  /\d\s*%|%\s*\d|\b\d+(?:\.\d+)?\s*(?:percent|per cent)\b|\b(?:at least|at most|fewer than|more than|less than|en az|en fazla|yuzde)\s+\d/;
+
+type DisplayPassage = {
+  source: { noteId: string };
+  text: string;
+  match?: string;
+  score?: number | null;
+};
+
+// For verification questions, a nearby measurable criterion can answer better
+// than the procedure. Only move a whole passage within its own note.
+function preferCriterion<T extends DisplayPassage>(passages: T[], terms: Set<string>) {
+  const lead = passages[0];
+  if (
+    lead.match !== "semantic" ||
+    lead.score == null ||
+    measurableThreshold.test(normalize(lead.text))
+  )
+    return;
+  for (let i = 1; i < passages.length; i++) {
+    const candidate = passages[i];
+    if (candidate.match !== "semantic") break;
+    if (candidate.score == null || candidate.score < lead.score - 0.05) continue;
+    const text = normalize(candidate.text);
+    if (
+      measurableThreshold.test(text) &&
+      text.match(/[a-z]{3,}/g)?.some((word) => terms.has(word))
+    ) {
+      passages.unshift(...passages.splice(i, 1));
+      break;
+    }
+  }
+}
+
+/** Keep the highest-ranked occurrence of each visible passage within its note. */
+export function groupSearchResults<T extends DisplayPassage>(candidates: readonly T[], query = "") {
+  const groups = new Map<string, Map<string, T>>();
+  for (const candidate of candidates) {
+    const { noteId } = candidate.source;
+    let passages = groups.get(noteId);
+    if (!passages) {
+      passages = new Map<string, T>();
+      groups.set(noteId, passages);
+    }
+    const text = candidate.text.trim().replace(/\s+/gu, " ");
+    if (!passages.has(text)) passages.set(text, candidate);
+  }
+  const question = normalize(query);
+  const terms =
+    criteriaQuestion.test(question) &&
+    !/\b(?:steps?|procedure|method|instructions?|adimlar|yontem)\b/.test(question)
+      ? new Set(
+          question
+            .replace(criteriaQuestion, " ")
+            .match(/[a-z]{3,}/g)
+            ?.filter((word) => word !== "use" && !genericQuestionTerms.has(word)),
+        )
+      : null;
+  return Array.from(groups, ([noteId, unique]) => {
+    const passages = Array.from(unique.values());
+    if (terms?.size && passages.length > 1) preferCriterion(passages, terms);
+    return { noteId, passages };
+  });
+}
