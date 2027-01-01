@@ -19,6 +19,7 @@ import { createNoteStore, noteTag } from "./notes.ts";
 import {
   noteCreateRequests,
   noteEnhancements,
+  noteHistory,
   noteIndexes,
   noteIndexIntents,
   notePassages,
@@ -154,7 +155,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await connectionA.db.execute(
-    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteEmbeddings}, ${noteIndexes}, ${noteEnhancements}, ${notes}`,
+    sql`TRUNCATE TABLE ${noteCreateRequests}, ${noteIndexIntents}, ${notePassages}, ${noteEmbeddings}, ${noteIndexes}, ${noteEnhancements}, ${noteHistory}, ${notes}`,
   );
 });
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { eq, sql } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
-import { setupIndexTestDatabase } from "./index-test-database.ts";
+import { setupIndexTestDatabase, upgradeFixture } from "./index-test-database.ts";
 import { conversationTurns } from "./conversation-schema.ts";
 import { createConversationStore } from "./conversations.ts";
 import { createConversationTurns } from "./conversation-turns.ts";
@@ -45,20 +45,7 @@ const database = setupIndexTestDatabase(async ({ db }) => {
   await db.execute(
     sql`INSERT INTO conversation_messages (id, conversation_id, operation_id, payload_hash, sequence, role, text, turn_id) VALUES (${answerId}, ${id}, ${randomUUID()}, 'synthetic', 2, 'assistant', 'An already delivered historical answer.', ${turnId})`,
   );
-  for (const name of [
-    "0010_conversation-context",
-    "0011_conversation-public-research",
-    "0012_organizer-inputs",
-    "0013_claim-citations",
-    "0014_conversation-title",
-    "0015_note-search-vector",
-    "0016_note-enhancements",
-    "0017_conversation-focus-note",
-    "0020_conversation-note-edits",
-  ])
-    await db.execute(
-      sql.raw(await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), "utf8")),
-    );
+  await upgradeFixture(db, "0009_conversation-delivery");
 });
 
 it("upgrades existing history without rewriting identities or inventing complete source provenance", async () => {

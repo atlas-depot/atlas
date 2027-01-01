@@ -6,6 +6,7 @@ import { noteContentSchema, noteIdSchema } from "../../shared/notes.ts";
 import { generatedDraftSchema, noteOriginSchema } from "../../shared/organize.ts";
 import type { openDatabase } from "./connection.ts";
 import { storedNote, type StoredNote } from "./notes.ts";
+import { saveNoteVersion } from "./note-versions.ts";
 import { requestNoteIndex } from "./note-index-intents.ts";
 import { draftSaveRequests, noteDrafts, notes, organizeRuns } from "./schema.ts";
 
@@ -269,6 +270,7 @@ export function createNoteDraftStore(db: Database) {
               updatedAt: sql`clock_timestamp()`,
             })
             .returning();
+          await saveNoteVersion(tx, note, "initial");
           await requestNoteIndex(tx, note);
           await tx
             .insert(draftSaveRequests)

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { eq, sql } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
-import { setupIndexTestDatabase } from "./index-test-database.ts";
+import { setupIndexTestDatabase, upgradeFixture } from "./index-test-database.ts";
 import { createNoteDraftStore, draftTag } from "./note-drafts.ts";
 import { createNoteStore } from "./notes.ts";
 import {
@@ -42,20 +42,7 @@ const database = setupIndexTestDatabase(async (connection) => {
         VALUES (${legacyId}, 'legacy-owner', ${input.title}, to_jsonb(${input.content}::text), 7, ${input.createdAt}, ${input.createdAt})`,
   );
   // Exercise backfill while bringing storage up to the schema required by current note writes.
-  for (const name of [
-    "0006_note-index",
-    "0007_search-admission",
-    "0008_conversation-records",
-    "0009_conversation-delivery",
-    "0010_conversation-context",
-    "0012_organizer-inputs",
-    "0017_conversation-focus-note",
-    "0020_conversation-note-edits",
-  ]) {
-    await connection.db.execute(
-      sql.raw(await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), "utf8")),
-    );
-  }
+  await upgradeFixture(connection.db, "0005_ai-note-drafts");
 });
 
 const intents = (id: string) =>
