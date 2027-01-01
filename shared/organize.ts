@@ -38,19 +38,50 @@ export const generatedDraftSchema = draftProposalSchema.partial({ title: true })
 });
 export type GeneratedDraft = z.infer<typeof generatedDraftSchema>;
 
+// A standalone request can need more information. Keep the model boundary
+// strict about extra fields, even when one or both strings are empty.
+export const organizerProposalSchema = z
+  .strictObject({
+    title: noteTextSchema.max(256),
+    markdown: noteTextSchema.max(100_000),
+  })
+  .refine((value) => value.title === "" || !!value.title.trim());
+export const organizerOutputSchema = generatedDraftSchema
+  .extend({
+    title: organizerProposalSchema.shape.title.optional(),
+    markdown: organizerProposalSchema.shape.markdown,
+  })
+  .refine((value) =>
+    value.title === undefined
+      ? !!value.markdown.trim()
+      : value.title === "" || !!value.title.trim(),
+  );
+export const editableDraftSchema = organizerOutputSchema.refine(
+  (value) => !!value.title?.trim() || !!value.markdown.trim(),
+);
+export const clarificationSchema = z.strictObject({
+  status: z.literal("clarification"),
+  prompt: z.literal("What title and content should the note have?"),
+});
+
 // Parsing projects only these public fields. Runtime identities and accounting stay private.
 const runStates = [
-  z.object({
-    status: z.literal("draft"),
-    draft: generatedDraftSchema,
-    source: z
-      .object({
-        noteId: z.uuid(),
-        revision: z.number().int().positive().safe(),
-        stale: z.boolean(),
-      })
-      .nullable(),
-  }),
+  clarificationSchema,
+  z
+    .object({
+      status: z.literal("draft"),
+      draft: editableDraftSchema,
+      source: z
+        .object({
+          noteId: z.uuid(),
+          revision: z.number().int().positive().safe(),
+          stale: z.boolean(),
+        })
+        .nullable(),
+    })
+    .refine((value) =>
+      value.source === null ? value.draft.title !== undefined : !!value.draft.markdown.trim(),
+    ),
   z.object({
     status: z.literal("running"),
     phase: z.enum(["starting", "researching", "writing"]),

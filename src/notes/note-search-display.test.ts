@@ -135,3 +135,31 @@ it("prioritizes exact titles, then prefixes, folding accents and Turkish i", () 
   expect(search("planı yaz")[0]?.title).toBe("Yaz Planı");
   expect(search("  ")).toEqual([]);
 });
+
+it("prefers a nearby target over a method repeating the same threshold for verification", () => {
+  const method = {
+    ...procedure,
+    source: { ...procedure.source, headingPath: ["Audit", "Method"] },
+    score: 0.6526,
+    text: "Run nightly checks. Record whether 95% of deliveries arrived on time.",
+  };
+  const goal = {
+    ...criterion,
+    source: { ...criterion.source, headingPath: ["Audit", "Success criteria"] },
+    score: 0.6395,
+    text: "At least 95% of deliveries must arrive on time.",
+  };
+  const query = "How do we check whether deliveries are on time?";
+  expect(groupSearchResults([method, goal], query)[0].passages).toEqual([goal, method]);
+  for (const other of [
+    { ...goal, score: 0.5 },
+    { ...goal, text: "95% of calls." },
+    { ...goal, source: { ...goal.source, headingPath: ["Results"] } },
+  ]) {
+    expect(groupSearchResults([method, other], query)[0].passages).toEqual([method, other]);
+  }
+  expect(
+    groupSearchResults([method, goal], "What steps check whether deliveries are on time?")[0]
+      .passages,
+  ).toEqual([method, goal]);
+});

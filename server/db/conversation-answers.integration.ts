@@ -374,7 +374,7 @@ it("answers without the open note when it is deleted before the question runs", 
   expect((await f.history()).at(-1)).toMatchObject({ role: "assistant", status: "no-support" });
 });
 
-it("treats an injected note as evidence only and fails an answer citing a source it never retrieved", async () => {
+it("treats an injected note as evidence only and reports no support for an unretrieved source", async () => {
   const f = await fixture();
   const other = await fixture();
   const owned = await f.note(malicious.title, malicious.content);
@@ -384,29 +384,41 @@ it("treats an injected note as evidence only and fails an answer citing a source
   f.fake.observe(f.result([owned], [{ source: foreign.source, excerpt: "door code is 4471" }]));
   await f.first.refresh(f.owner, f.id);
   expect((await f.history()).at(-1)).toMatchObject({
-    status: "incomplete",
-    reason: "failed",
-    text: "",
+    status: "no-support",
+    reason: null,
+    text: "There is not enough verified evidence to answer this question.",
     citations: [],
   });
   // The same evidence supports an honest answer, and later inputs keep the caller's policy.
   if (sent.status !== "saved") throw new Error("Input not saved");
-  const turnId = (await f.history()).at(-1);
-  if (turnId?.role !== "assistant") throw new Error("Missing answer");
   f.fake.observe(
     f.result([owned], [{ source: owned.source, excerpt: malicious.supportedExcerpt }]),
   );
-  expect(await f.first.retry(f.owner, f.id, turnId.turnId, randomUUID())).toMatchObject({
-    status: "saved",
+  const nextQuestion = await f.first.send(f.owner, f.id, randomUUID(), {
+    text: malicious.question,
   });
-  await f.first.refresh(f.owner, f.id);
+  if (nextQuestion.status !== "saved") throw new Error("Missing new question");
   expect((await f.history()).at(-1)).toMatchObject({
     status: "completed",
-    inputIds: [sent.value.id],
+    inputIds: [nextQuestion.value.id],
     citations: [{ excerpt: malicious.supportedExcerpt, source: { noteId: owned.noteId } }],
   });
   const next = await f.first.send(f.owner, f.id, randomUUID(), { text: "Thanks" });
   expect(next).toMatchObject({ status: "saved", value: { deliveryPolicy: "queue" } });
+});
+
+it("replaces a fabricated quote with a fixed no-support message and discards the claim", async () => {
+  const f = await fixture();
+  const note = await f.note("Meeting", "Tuesday");
+  await f.first.send(f.owner, f.id, randomUUID(), { text: "When do we meet?" });
+  f.fake.observe(f.result([note], [{ source: note.source, excerpt: "Friday" }], "On Friday."));
+  await f.second.refresh(f.owner, f.id);
+  expect((await f.history()).at(-1)).toMatchObject({
+    status: "no-support",
+    reason: null,
+    text: "There is not enough verified evidence to answer this question.",
+    citations: [],
+  });
 });
 
 it("publishes both Figure 6 answers across the conversation HTTP boundary", async () => {
@@ -568,16 +580,23 @@ it("suppresses an unpublished answer whose source was deleted and flags one whos
   await notes.delete(f.owner, deleted.noteId, deleted.revision);
   await f.first.refresh(f.owner, f.id);
   expect((await f.history()).at(-1)).toMatchObject({
-    status: "incomplete",
-    reason: "failed",
-    text: "",
+    status: "no-support",
+    reason: null,
+    text: "There is not enough verified evidence to answer this question.",
     citations: [],
   });
 
   f.fake.observe({ status: "running", text: "" });
   const edited = await f.note("Edited", "Rent is due on the 5th.");
-  // The source loss paused the queue, so the next question waits for an explicit resume.
+  expect(await f.store.read(f.owner, f.id)).toMatchObject({
+    conversation: { queuePaused: true },
+    recovery: { reason: "source_changed" },
+  });
   await f.first.resume(f.owner, f.id);
+  expect(await f.store.read(f.owner, f.id)).toMatchObject({
+    conversation: { queuePaused: false },
+    recovery: null,
+  });
   await f.first.send(f.owner, f.id, randomUUID(), { text: "When is rent due?" });
   f.fake.observe(f.result([edited], [{ source: edited.source, excerpt: "due on the 5th" }]));
   await notes.update(f.owner, edited.noteId, edited.revision, {
@@ -1876,4 +1895,46 @@ it("sends no context when its source is deleted before the runtime is prepared",
     recovery: { reason: "source_changed" },
     conversation: { queuePaused: true },
   });
+});
+
+it("asks for missing note fields without inventing content or starting a model turn", async () => {
+  for (const [text, title, content] of [
+    ["Create a note.", "", ""],
+    ["Create a note titled Checklist.", "Checklist", ""],
+    [
+      "Create a note with this content only: Bring the green suitcase. I have not chosen a title.",
+      "",
+      "Bring the green suitcase.",
+    ],
+  ] as const) {
+    const f = await fixture();
+    await f.first.send(f.owner, f.id, randomUUID(), { text });
+    await f.second.refresh(f.owner, f.id);
+    const last = (await f.history()).at(-1);
+    expect(last).toMatchObject({
+      role: "assistant",
+      status: "completed",
+      reason: null,
+      citations: [],
+    });
+    expect(f.fake.calls.allocate).toHaveLength(0);
+    if (last?.role !== "assistant") throw Error("Missing clarification");
+    if (!title && !content) {
+      expect(last.text).toContain("title and content");
+      expect(last.noteDraft).toBeUndefined();
+      continue;
+    }
+    expect(last.noteDraft).toMatchObject({ status: "draft", title, content, revision: 1 });
+    expect(last.text).toContain(title ? "content" : "title");
+    const update = { title, content, revision: 1, save: true };
+    await expect(f.store.updateNoteDraft(f.owner, f.id, last.id, update)).rejects.toThrow();
+    expect(await createNoteStore(database.db).list(f.owner)).toHaveLength(0);
+    expect(
+      await f.store.updateNoteDraft(f.owner, f.id, last.id, {
+        ...update,
+        title: title || "Reminder",
+        content: content || "Pack.",
+      }),
+    ).toMatchObject({ status: "ok", created: true });
+  }
 });

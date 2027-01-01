@@ -191,35 +191,44 @@ const measurableThreshold =
   /\d\s*%|%\s*\d|\b\d+(?:\.\d+)?\s*(?:percent|per cent)\b|\b(?:at least|at most|fewer than|more than|less than|en az|en fazla|yuzde)\s+\d/;
 
 type DisplayPassage = {
-  source: { noteId: string };
+  source: { noteId: string; headingPath?: readonly string[] };
   text: string;
   match?: string;
   score?: number | null;
 };
 
-// For verification questions, a nearby measurable criterion can answer better
-// than the procedure. Only move a whole passage within its own note.
+// Both a procedure and its objective may repeat the same target. A named
+// goal is a stronger signal only for close semantic hits in the same note.
+function isGoal(passage: DisplayPassage) {
+  const section = normalize(passage.source.headingPath?.at(-1) ?? "");
+  return /\b(?:objectives?|goals?|targets?|criteria|hedefler|hedef|amac|basari kriterleri)\b/.test(
+    section,
+  );
+}
+
 function preferCriterion<T extends DisplayPassage>(passages: T[], terms: Set<string>) {
   const lead = passages[0];
-  if (
-    lead.match !== "semantic" ||
-    lead.score == null ||
-    measurableThreshold.test(normalize(lead.text))
-  )
-    return;
+  if (lead.match !== "semantic" || lead.score == null) return;
+  const hasThreshold = measurableThreshold.test(normalize(lead.text));
+  if (hasThreshold && isGoal(lead)) return;
+  let preferred = 0;
   for (let i = 1; i < passages.length; i++) {
     const candidate = passages[i];
     if (candidate.match !== "semantic") break;
     if (candidate.score == null || candidate.score < lead.score - 0.05) continue;
     const text = normalize(candidate.text);
     if (
-      measurableThreshold.test(text) &&
-      text.match(/[a-z]{3,}/g)?.some((word) => terms.has(word))
-    ) {
-      passages.unshift(...passages.splice(i, 1));
+      !measurableThreshold.test(text) ||
+      !text.match(/[a-z]{3,}/g)?.some((word) => terms.has(word))
+    )
+      continue;
+    if (isGoal(candidate)) {
+      preferred = i;
       break;
     }
+    if (!hasThreshold && !preferred) preferred = i;
   }
+  if (preferred) passages.unshift(...passages.splice(preferred, 1));
 }
 
 /** Keep the highest-ranked occurrence of each visible passage within its note. */

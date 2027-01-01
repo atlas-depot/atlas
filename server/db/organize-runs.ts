@@ -4,8 +4,12 @@ import { z } from "zod";
 import { noteIdSchema, type OrganizerOriginal } from "../../shared/notes.ts";
 import { canonicalJson, organizerContent } from "../../shared/document.ts";
 import { organizeInputSchema, type OrganizeInput } from "../../shared/organize-input.ts";
-import type { OrganizeRunState as PublicOrganizeRunState } from "../../shared/organize.ts";
-import { generatedDraftSchema, organizeUsageSchema, type OrganizeUsage } from "../organize-note.ts";
+import {
+  clarificationSchema,
+  editableDraftSchema,
+  type OrganizeRunState as PublicOrganizeRunState,
+} from "../../shared/organize.ts";
+import { organizeUsageSchema, type OrganizeUsage } from "../organize-note.ts";
 import type { openDatabase } from "./connection.ts";
 import { noteTag, storedNote, type StoredNote } from "./notes.ts";
 import { createNoteDraftStore } from "./note-drafts.ts";
@@ -34,6 +38,7 @@ const runtimeUrlSchema = z.url().refine((value) => {
   );
 });
 const terminalSchema = z.union([
+  z.strictObject({ status: z.literal("failed"), reason: z.literal("missing_input") }),
   z.strictObject({ status: z.enum(["not_found", "cancelled", "expired"]) }),
   z.strictObject({
     status: z.literal("failed"),
@@ -42,9 +47,10 @@ const terminalSchema = z.union([
 ]);
 export type RunTerminalState = z.infer<typeof terminalSchema>;
 const stateSchema = z.union([
+  clarificationSchema,
   z.strictObject({
     status: z.literal("draft"),
-    draft: generatedDraftSchema,
+    draft: editableDraftSchema,
     source: z
       .strictObject({
         noteId: noteIdSchema,

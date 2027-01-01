@@ -5,6 +5,7 @@ import { readJson, readBody } from "./request-body.ts";
 import { Hono } from "hono";
 import { apiError, ifMatchSchema, revisionHeaders } from "../shared/http.ts";
 import {
+  noteCreationIssue,
   createNoteKeySchema,
   createNoteSchema,
   noteIdSchema,
@@ -79,11 +80,20 @@ export function createNoteRoutes(
   });
 
   routes.post("/", async (c) => {
-    if (!store) return c.json(unavailable(), 503);
+    if (!store)
+      return c.json(
+        apiError(
+          "SERVICE_UNAVAILABLE",
+          "Note creation is unavailable. No note was created by this request. Retry later with the same input and Idempotency-Key.",
+        ),
+        503,
+      );
     const key = createNoteKeySchema.safeParse(c.req.header("Idempotency-Key"));
     if (!key.success) return c.json(invalid(), 400);
     const input = createNoteSchema.safeParse(await readJson(c.req.raw));
     if (!input.success) return c.json(invalid(), 400);
+    const issue = noteCreationIssue(input.data);
+    if (issue) return c.json(apiError("VALIDATION_ERROR", issue), 400);
     try {
       const result = await store.createIdempotent(c.get("user").userId, key.data, input.data);
       if (result.status === "conflict") {
@@ -96,7 +106,13 @@ export function createNoteRoutes(
       return c.json(result.value.note, 201, revisionHeaders(etag(result.value)));
     } catch (error) {
       reportStorageFailure(c, error);
-      return c.json(unavailable(), 503);
+      return c.json(
+        apiError(
+          "SERVICE_UNAVAILABLE",
+          "Could not confirm note creation. The note may already exist. Retry with the same input and Idempotency-Key.",
+        ),
+        503,
+      );
     }
   });
 

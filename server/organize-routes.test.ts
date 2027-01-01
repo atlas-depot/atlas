@@ -409,3 +409,21 @@ describe("organizer HTTP boundary", () => {
     }
   });
 });
+
+it("UT-09 allows retry of the same run after a timeout without exposing details", async () => {
+  const backend = service();
+  backend.read.mockRejectedValueOnce(new DOMException("internal-only", "TimeoutError"));
+  const api = app(backend);
+  const path = "/api/organize-runs/" + runId;
+  const failed = await api.request(path);
+  expect(failed.status).toBe(504);
+  expect(await failed.json()).toEqual({
+    error: {
+      code: "SERVICE_UNAVAILABLE",
+      message:
+        "Checking draft generation timed out. This check did not change saved notes. Retry the same run.",
+    },
+  });
+  expect((await api.request(path)).status).toBe(200);
+  expect(backend.start).not.toHaveBeenCalled();
+});

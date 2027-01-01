@@ -908,3 +908,12 @@ await test("a draft preview relays only its own delivery's text until that deliv
     globalThis.fetch = original;
   }
 });
+
+await test("explicitly empty structured fields reach the standalone organizer for clarification or editing", async () => {
+  for (const title of ["", "Checklist"]) {
+    const events = [consumed, ...proposalEvents({ title, markdown: "" })];
+    const result = await fixture({ events }).adapter.inspect(reference);
+    assert.equal(result.status, "draft");
+    if (result.status === "draft") assert.equal(result.draft.title, title);
+  }
+});

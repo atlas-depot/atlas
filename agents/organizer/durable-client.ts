@@ -1,12 +1,8 @@
 import { generationFromEvents } from "./generation.ts";
 import type { SessionStreamEvent } from "eve/client";
 import { z } from "zod";
-import { draftProposalSchema } from "../../shared/organize.ts";
-import {
-  generatedDraftSchema,
-  type GeneratedDraft,
-  type OrganizeUsage,
-} from "../../server/organize-note.ts";
+import { organizerProposalSchema, organizerOutputSchema } from "../../shared/organize.ts";
+import { type GeneratedDraft, type OrganizeUsage } from "../../server/organize-note.ts";
 import {
   createEveTransport,
   deliveryReceiptSchema,
@@ -19,7 +15,7 @@ import { API_PRINCIPAL } from "./job.ts";
 import { researchResultSchema } from "./research.ts";
 
 const referenceSchema = deliveryReceiptSchema;
-const proposalOutputSchema = z.toJSONSchema(draftProposalSchema);
+const proposalOutputSchema = z.toJSONSchema(organizerProposalSchema);
 export type OrganizerReference = z.infer<typeof referenceSchema>;
 export type OrganizerAllocation = { sessionId: string; deliveryId: null };
 export type OrganizerObservation = (
@@ -471,7 +467,7 @@ function observeDraft(
     (turn.data as { error?: { code?: unknown } }).error?.code === NO_REPLY_CODE;
   if (turn.data.outcome !== "completed" && !noReply)
     return { status: "failed", reason: "generation_failed" };
-  let proposal: z.infer<typeof draftProposalSchema> | undefined;
+  let proposal: z.infer<typeof organizerProposalSchema> | undefined;
   const text: string[] = [];
   let replyRunId: string | undefined;
   for (const part of structured ? [structured] : reply) {
@@ -485,7 +481,7 @@ function observeDraft(
 
     replyRunId = part.data.runId;
     if (part.data.kind === "result") {
-      const parsed = draftProposalSchema.safeParse(part.data.value);
+      const parsed = organizerProposalSchema.safeParse(part.data.value);
       if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
       proposal = parsed.data;
     } else if (part.data.kind === "text" && typeof part.data.value === "string") {
@@ -498,13 +494,13 @@ function observeDraft(
   // A reply cut short is as malformed as an invalid one, never a body.
   if (written === "unfinished") return { status: "failed", reason: "invalid_draft" };
   if (written) {
-    const parsed = draftProposalSchema.safeParse(written.value);
+    const parsed = organizerProposalSchema.safeParse(written.value);
     if (!parsed.success) return { status: "failed", reason: "invalid_draft" };
     proposal = parsed.data;
   }
   const completedAt = Date.parse(turn.meta.at);
   if (!Number.isFinite(completedAt)) return { status: "failed", reason: "invalid_draft" };
-  const draft = generatedDraftSchema.safeParse({
+  const draft = organizerOutputSchema.safeParse({
     generation: generationFromEvents(scoped, replyRunId, completedAt),
     ...(proposal ?? { markdown: text.join("\n") }),
     sources: [...sources.values()],

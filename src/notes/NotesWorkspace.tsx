@@ -41,7 +41,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { noteContentSchema, type CreateNote, type NoteSummary } from "../../shared/notes";
+import {
+  noteCreationIssue,
+  noteContentSchema,
+  type CreateNote,
+  type NoteSummary,
+} from "../../shared/notes";
 import { SignInLink } from "@/auth/SignInLink";
 import { NoteContentView } from "./NoteContentView";
 import { NoteHistoryMenuItems, type NoteEditorHistory } from "./NoteHistoryMenuItems";
@@ -140,6 +145,14 @@ function replaceNotePath(noteId?: string) {
   }
 }
 
+function librarySourceStatus(note: NoteSummary, ownedIds: Set<string>) {
+  const origin = note.origin;
+  if (!origin) return "No source";
+  if (origin.sources.length || (origin.sourceNoteId && ownedIds.has(origin.sourceNoteId)))
+    return "Source linked";
+  return origin.sourceNoteId ? "Source unavailable" : "No source";
+}
+
 const NoteList = memo(function NoteList({
   notes,
   selectedId,
@@ -155,6 +168,7 @@ const NoteList = memo(function NoteList({
   onSelect: (noteId: string) => void;
   onRecoverDraft?: () => void;
 }) {
+  const ownedIds = new Set(notes.map((note) => note.id));
   return (
     <nav aria-label="Notes" className="workspace-note-list">
       <h2>Your notes</h2>
@@ -185,6 +199,8 @@ const NoteList = memo(function NoteList({
               </Button>
               <div className="note-list-meta">
                 <span data-authorship={getNoteAuthorship(note)}>{formatNoteAuthorship(note)}</span>
+                <span aria-hidden="true">·</span>
+                <span>{librarySourceStatus(note, ownedIds)}</span>
                 <span aria-hidden="true">·</span>
                 <time dateTime={note.updatedAt}>{formatNoteTimestamp(note.updatedAt)}</time>
               </div>
@@ -482,6 +498,12 @@ export function NotesWorkspace({
       return noteContentSchema.shape.title.safeParse(draft.title).success;
     return noteContentSchema.safeParse({ title: draft.title, content: draft.content }).success;
   }, [draft, editorValid]);
+  // A pending creation must replay the original snapshot even if the draft changed.
+  const creationIssue = useMemo(
+    () => (valid && draft && !saved && !pendingCreation ? noteCreationIssue(draft) : null),
+    [valid, draft, saved, pendingCreation],
+  );
+  const canSubmit = valid && !creationIssue;
   const busy =
     !requestsEnabled ||
     loadState === "loading" ||
@@ -952,7 +974,7 @@ export function NotesWorkspace({
   const save = useCallback(async (): Promise<NoteSnapshot | undefined> => {
     if (
       !draft ||
-      !valid ||
+      !canSubmit ||
       (!online && !example) ||
       (loadState !== "ready" && bootstrapPending.current) ||
       (deviceBase.current.id !== null && !saved) ||
@@ -1049,7 +1071,7 @@ export function NotesWorkspace({
     retireReplacementSource,
     pendingCreation,
     dirty,
-    valid,
+    canSubmit,
     saved,
     saveState,
     store,
@@ -1063,7 +1085,7 @@ export function NotesWorkspace({
       !deviceDrafts ||
       !online ||
       !dirty ||
-      !valid ||
+      !canSubmit ||
       busy ||
       writeBlocked ||
       loadState !== "ready" ||
@@ -1079,7 +1101,7 @@ export function NotesWorkspace({
     deviceDrafts,
     online,
     dirty,
-    valid,
+    canSubmit,
     busy,
     writeBlocked,
     loadState,
@@ -1659,7 +1681,7 @@ export function NotesWorkspace({
     canStart:
       draft !== null &&
       (saved !== null || dirty) &&
-      valid &&
+      canSubmit &&
       !busy &&
       !writeBlocked &&
       deleteFailure === null &&
@@ -1713,7 +1735,7 @@ export function NotesWorkspace({
           ? "Saving · Newer edits pending"
           : "Saving…"}
       </span>
-    ) : !busy && valid && dirty && saveState === "idle" ? (
+    ) : !busy && canSubmit && dirty && saveState === "idle" ? (
       <Button
         type="button"
         size="sm"
@@ -1980,7 +2002,7 @@ export function NotesWorkspace({
                         busy ||
                         writeBlocked ||
                         deleteFailure !== null ||
-                        !valid ||
+                        !canSubmit ||
                         saveState === "creation-conflict" ||
                         saveState === "conflict" ||
                         saveState === "missing"
@@ -2331,6 +2353,11 @@ export function NotesWorkspace({
                       }
                     />
                   </Suspense>
+                  {dirty && creationIssue && (
+                    <p aria-live="polite" className="text-sm text-muted-foreground">
+                      {creationIssue}
+                    </p>
+                  )}
                   {!valid && (
                     <p role="alert">
                       The text contains unsupported characters or is too long. Use up to 256

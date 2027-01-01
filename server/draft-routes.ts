@@ -1,7 +1,12 @@
 import { wakeNoteIndex, type NoteSaved } from "./note-index-routes.ts";
 import { Hono } from "hono";
 import { apiError, ifMatchSchema, revisionHeaders } from "../shared/http.ts";
-import { noteContentSchema, noteIdSchema, requestOriginPreference } from "../shared/notes.ts";
+import {
+  noteCreationIssue,
+  noteContentSchema,
+  noteIdSchema,
+  requestOriginPreference,
+} from "../shared/notes.ts";
 import type { AuthEnv } from "./auth.ts";
 import { noteTag } from "./db/notes.ts";
 import { withCompatibleOrigin } from "./notes.ts";
@@ -78,6 +83,10 @@ export function createDraftRoutes(service?: OrganizeService, onSaved?: NoteSaved
           action === "discard" ? undefined : noteContentSchema.safeParse(await readJson(c.req.raw));
         if (action === "discard" ? !(await hasEmptyBody(c.req.raw)) : !input?.success)
           return c.json(invalid(), 400);
+        if (action === "save" && input?.success) {
+          const issue = noteCreationIssue(input.data);
+          if (issue) return c.json(apiError("VALIDATION_ERROR", issue), 400);
+        }
         try {
           const owner = c.get("user").userId;
           const result =

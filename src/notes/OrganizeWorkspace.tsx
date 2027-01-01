@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { NoteDraft } from "../../shared/drafts";
 import type { OrganizeRunResponse } from "../../shared/organize";
 import { type OrganizeClient, type RecoverableRequestSummary } from "./organize-store";
-import type { NoteSnapshot } from "./notes-store";
+import { NotesRequestError, type NoteSnapshot } from "./notes-store";
 import { classifyFailure } from "./editor-state";
 import { AIDraftPanel } from "./AIDraftPanel";
 import "./organize-workspace.css";
@@ -294,7 +294,7 @@ function RunPanel({
   onFailed: () => void;
 }) {
   const [state, setState] = useState<OrganizeRunResponse | null>(null);
-  const [failedRead, setFailedRead] = useState(false);
+  const [failedRead, setFailedRead] = useState<false | "timeout" | "interrupted">(false);
   const [attempt, setAttempt] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const cancelLock = useRef(false);
@@ -334,7 +334,10 @@ function RunPanel({
         } else if (result.status === "running" || result.status === "cleaning")
           cancelNext = visibleTimeout(() => void poll(), 1_500);
         else {
-          if (result.status === "failed" && !reportedFailure.current) {
+          if (
+            (result.status === "failed" || result.status === "clarification") &&
+            !reportedFailure.current
+          ) {
             reportedFailure.current = true;
             onFailed();
           }
@@ -355,7 +358,10 @@ function RunPanel({
         } catch {
           /* Keep the same handle for a later reconnect. */
         }
-        if (active) setFailedRead(true);
+        if (active)
+          setFailedRead(
+            cause instanceof NotesRequestError && cause.status === 504 ? "timeout" : "interrupted",
+          );
       }
     };
     void poll();
@@ -373,7 +379,7 @@ function RunPanel({
       setState(await client.cancel(run.runId));
       setAttempt((value) => value + 1);
     } catch {
-      setFailedRead(true);
+      setFailedRead("interrupted");
     } finally {
       cancelLock.current = false;
       setCancelling(false);
@@ -381,29 +387,35 @@ function RunPanel({
   }
 
   const cleanupPending = state?.status === "failed" && state.reason === "cleanup_failed";
-  const progress = failedRead
-    ? "Connection interrupted. Reconnect to the same work."
-    : !state
-      ? "Reconnecting..."
-      : state.status === "running"
-        ? state.phase === "researching"
-          ? "Researching sources..."
-          : state.phase === "writing"
-            ? "Writing your draft..."
-            : "Starting..."
-        : state.status === "cleaning"
-          ? "Finishing cleanup..."
-          : state.status === "draft"
-            ? "Saving your temporary draft..."
-            : state.status === "cancelled"
-              ? "Generation cancelled."
-              : state.status === "expired"
-                ? "This draft is no longer available."
-                : cleanupPending
-                  ? "Cleanup is pending. Your original is unchanged."
-                  : "Generation failed. Your request text is preserved.";
+  const progress =
+    failedRead === "timeout"
+      ? "Checking draft generation timed out. This check did not change saved notes. Reconnect to the same run."
+      : failedRead
+        ? "Connection interrupted. Reconnect to the same work."
+        : !state
+          ? "Reconnecting..."
+          : state.status === "clarification"
+            ? state.prompt
+            : state.status === "running"
+              ? state.phase === "researching"
+                ? "Researching sources..."
+                : state.phase === "writing"
+                  ? "Writing your draft..."
+                  : "Starting..."
+              : state.status === "cleaning"
+                ? "Finishing cleanup..."
+                : state.status === "draft"
+                  ? "Saving your temporary draft..."
+                  : state.status === "cancelled"
+                    ? "Generation cancelled."
+                    : state.status === "expired"
+                      ? "This draft is no longer available."
+                      : cleanupPending
+                        ? "Cleanup is pending. Your original is unchanged."
+                        : "Generation failed. Your request text is preserved.";
   const failing = failedRead || state?.status === "failed";
   const terminal =
+    state?.status === "clarification" ||
     state?.status === "cancelled" ||
     state?.status === "expired" ||
     (state?.status === "failed" && !cleanupPending);

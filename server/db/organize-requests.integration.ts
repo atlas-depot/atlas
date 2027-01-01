@@ -158,3 +158,77 @@ it.each(["submit-expired", "inspect-expired", "missing-title"] as const)(
     expect(await store.recover(owner, result.runId)).toMatchObject({ text });
   },
 );
+
+it.each([
+  ["Create a note.", "", ""],
+  ["Create a note titled Checklist.", "Checklist", ""],
+  [
+    "Create a note with this content only: Bring the green suitcase. I have not chosen a title.",
+    "",
+    "Bring the green suitcase.",
+  ],
+])(
+  "UT-07 asks for missing fields without inventing text or allocating a model session (%s)",
+  async (request, title, content) => {
+    const owner = randomUUID();
+    const store = createOrganizeRunStore(database.db);
+    const runtimeFor = vi.fn((): DurableOrganizer => {
+      throw new Error("Incomplete requests must not start generation");
+    });
+    const service = createDurableOrganizeRuns({
+      store,
+      runtimeUrl,
+      runtimeFor,
+      resultRetentionMs: 60_000,
+    });
+    const app = createApp(async () => ({ userId: owner }), { organizer: service });
+    const result = await service.start(owner, {
+      key: randomUUID(),
+      input: { kind: "request", text: request },
+    });
+    if (!("runId" in result)) throw new Error("Expected request");
+    const { runId } = result;
+    const response = await app.request("/api/organize-runs/" + runId);
+    expect(response.status).toBe(200);
+    if (!title && !content) {
+      expect(await response.json()).toMatchObject({
+        status: "clarification",
+        prompt: "What title and content should the note have?",
+      });
+      expect(await store.recover(owner, runId)).toMatchObject({ text: request });
+      expect(await store.drafts.list(owner)).toHaveLength(0);
+    } else {
+      expect(await response.json()).toMatchObject({
+        status: "draft",
+        draft: { title, markdown: content },
+      });
+      const handoff = await app.request("/api/organize-runs/" + runId + "/handoff", {
+        method: "POST",
+      });
+      expect(handoff.status).toBe(200);
+      const draft = (await handoff.json()) as { etag: string };
+      expect(draft).toMatchObject({ title, content });
+      const headers = { "If-Match": draft.etag, "Content-Type": "application/json" };
+      const path = "/api/note-drafts/" + runId;
+      const invalid = await app.request(path + "/save", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title, content }),
+      });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({
+        error: { message: title ? "Add content before saving." : "Add a title before saving." },
+      });
+      const completed = { title: title || "Packing", content: content || "Check sources." };
+      const edit = await app.request(path, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(completed),
+      });
+      expect(edit.status).toBe(200);
+      expect(await edit.json()).toMatchObject(completed);
+    }
+    expect(runtimeFor).not.toHaveBeenCalled();
+    expect(await createNoteStore(database.db).list(owner)).toEqual([]);
+  },
+);

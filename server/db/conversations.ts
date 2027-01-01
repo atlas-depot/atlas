@@ -153,7 +153,10 @@ export function createConversationStore(db: Database) {
           .limit(1);
         return conversationReadSchema.parse({
           conversation: publicConversation(row),
-          recovery: latest?.recovery ? { turnId: latest.id, reason: latest.recovery } : null,
+          recovery:
+            row.queuePaused && latest?.recovery
+              ? { turnId: latest.id, reason: latest.recovery }
+              : null,
           activeTurn: turn
             ? {
                 id: turn.id,

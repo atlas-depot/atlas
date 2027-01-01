@@ -1,3 +1,5 @@
+import { incompleteNoteRequest } from "../shared/incomplete-note.ts";
+import { organizerOutputSchema } from "../shared/organize.ts";
 import type { OrganizeInput } from "../shared/organize-input.ts";
 import type {
   createOrganizeRunStore,
@@ -87,7 +89,40 @@ export function createDurableOrganizeRuns({
     // Allocate without note content first. A lost allocation can leave only an empty
     // idle session; never send a note until its fixed session identity is committed.
     await store.withRun(ownerId, runId, async (record, save, readSource) => {
-      if (!record.active || record.cleanupTarget || record.runtime) return;
+      if (
+        !record.active ||
+        record.cleanupTarget ||
+        record.runtime ||
+        record.state.status !== "running"
+      )
+        return;
+      // Resolve missing fields from the original request under the same lock as allocation.
+      // A generated placeholder would hide which field the user still needs to supply.
+      if (record.input && "request" in record.input) {
+        const partial = incompleteNoteRequest(record.input.request);
+        if (partial) {
+          if (!partial.title && !partial.content) {
+            await save({
+              ...record,
+              input: null,
+              state: { status: "cleaning" },
+              cleanupTarget: { status: "failed", reason: "missing_input" },
+            });
+          } else {
+            await save({
+              ...record,
+              input: null,
+              state: {
+                status: "draft",
+                draft: { title: partial.title, markdown: partial.content, sources: [] },
+                source: null,
+              },
+              expiresAt: now() + resultRetentionMs,
+            });
+          }
+          return;
+        }
+      }
       if (record.noteId !== null && !(await readSource())) {
         await save({
           ...record,
@@ -102,7 +137,13 @@ export function createDurableOrganizeRuns({
       await save({ ...record, runtime: reference });
     });
     return store.withRun(ownerId, runId, async (record, save, readSource) => {
-      if (!record.active || record.cleanupTarget || record.runtime?.deliveryId) return record;
+      if (
+        !record.active ||
+        record.cleanupTarget ||
+        record.runtime?.deliveryId ||
+        record.state.status !== "running"
+      )
+        return record;
       if (record.noteId !== null && !(await readSource())) {
         const missing: OrganizeRunRecord = {
           ...record,
@@ -202,7 +243,10 @@ export function createDurableOrganizeRuns({
         const retired: OrganizeRunRecord = {
           ...current,
           active: false,
-          state: cleanupTarget,
+          state:
+            cleanupTarget.status === "failed" && cleanupTarget.reason === "missing_input"
+              ? { status: "clarification", prompt: "What title and content should the note have?" }
+              : cleanupTarget,
           cleanupTarget: null,
           runtime: null,
           input: null,
@@ -258,8 +302,12 @@ export function createDurableOrganizeRuns({
         throw new Error("Organizer runtime identity is unavailable.");
       return { record, inspect: { ...record.runtime, deliveryId: record.runtime.deliveryId } };
     } else if (result.status === "draft") {
-      const draft = generatedDraftSchema.safeParse(result.draft);
-      if (!draft.success || (record.noteId === null && draft.data.title === undefined))
+      const draft = (
+        record.noteId === null ? organizerOutputSchema : generatedDraftSchema
+      ).safeParse(result.draft);
+      if (draft.success && !draft.data.title?.trim() && !draft.data.markdown.trim())
+        target = { status: "failed", reason: "missing_input" };
+      else if (!draft.success || (record.noteId === null && draft.data.title === undefined))
         target = { status: "failed", reason: "invalid_draft" };
       else {
         const expiresAt = (result.completedAt ?? now()) + resultRetentionMs;
@@ -326,7 +374,8 @@ export function createDurableOrganizeRuns({
     if (!found?.active) return view(found);
     if (found.cleanupTarget) return finishCleanup(ownerId, runId);
     // Runtime identity never changes once delivered, so this unlocked read is authoritative.
-    if (!found.runtime?.deliveryId) await ensureStarted(ownerId, runId);
+    if (found.state.status === "running" && !found.runtime?.deliveryId)
+      await ensureStarted(ownerId, runId);
     const prepared = await store.withRun(ownerId, runId, (record, save, readSource) =>
       settle(record, save, readSource),
     );

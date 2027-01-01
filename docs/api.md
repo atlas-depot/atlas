@@ -16,7 +16,7 @@ The Hono API serves JSON under `/api`. The Zod schemas in `shared/` are the sour
 - Every other route outside `/api/auth` needs a verified WorkOS Bearer token or browser session. Without one it returns `401` with a Bearer challenge.
 - Cookie-authenticated unsafe requests need an exact `Origin` match with `APP_ORIGIN`. A missing or mismatched origin returns `403`. Bearer requests are exempt.
 - Errors use `{ error: { code, message } }`. Messages never include provider details, credentials or submitted content.
-- IDs are UUIDs. An invalid ID or JSON body returns `400`. Absent and inaccessible resources return the same `404`. Storage and organizer failures return a sanitized `503`.
+- IDs are UUIDs. An invalid ID or JSON body returns `400`. Absent and inaccessible resources return the same `404`. Storage and organizer failures return a sanitized `503`, except for the run status timeout below.
 - Versioned note and draft responses carry an opaque strong origin tag in `Atlas-Revision` and `ETag`. Compression can weaken the transport `ETag`. Copy `Atlas-Revision` into `If-Match`; older servers provide a strong `ETag` instead. A missing `If-Match` is `428`, a malformed one is `400` and a stale one is `412`. Weak tags, lists and `*` are rejected.
 - Every response carries Hono's default `secureHeaders` security headers and `Cache-Control: no-store`.
 - JSON bodies are limited to 1 MiB and five seconds of upload time. Organize run requests and `DELETE` requests take no body and reject a non-empty one with `400`.
@@ -31,7 +31,9 @@ The Hono API serves JSON under `/api`. The Zod schemas in `shared/` are the sour
 | `PUT /api/notes/:id`, `{ title, content }` plus `If-Match` | `200` note and new ETag |
 | `DELETE /api/notes/:id`, empty body plus `If-Match` | `204` |
 
-The list is not an editable snapshot. Open a note with `GET /api/notes/:id` to get its content and the ETag for later writes.
+The list distinguishes authorship from source availability. A generated note may have no source, a link to an owned note or web source, or a reference to an unavailable note. Open a note with `GET /api/notes/:id` to get its content and the ETag for later writes.
+
+New notes require a nonblank title and content. A blank field returns `400 VALIDATION_ERROR` identifying the missing input before any write. Block documents are checked by their text, including table cells. Incomplete drafts can still be kept locally.
 
 Titles are at most 256 UTF-16 code units. Content is a legacy Markdown string or a versioned BlockNote document validated by [document schemas](../shared/document.ts). Create and update reject lone UTF-16 surrogates and NUL in title or content with `400`. `createdAt` is a UTC time in year 0001 or later and never changes. `PUT` replaces title and content.
 
@@ -93,6 +95,8 @@ search is rejected.
 | `POST /api/conversations/:id/resume`, empty body | `200 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/retry`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
 | `POST /api/conversations/:id/turns/:turnId/regenerate`, empty body plus UUID `Idempotency-Key` | `202 { conversation, activeTurn, recovery }` |
+
+For recognized English note requests with no fields, Atlas asks for a title and content. If only one field is supplied, Atlas preserves it in an editable draft and asks for the missing field. These cases skip model generation. Both fields are required to save.
 
 An explicit request to create a note can produce a [chat draft](../shared/chat-drafts.ts) on an assistant message. Send `PUT /api/conversations/:id/messages/:messageId/note-draft` with `{ title, content, revision, save }`. With `save: false`, the draft stays in the chat. With `save: true`, the server creates a separate note and replaces the draft with a receipt. Retrying the same save cannot duplicate the note. Conflicting edits return `409`. Chat drafts have no timer. Deleting the conversation removes the request and any unsaved draft. Saved notes survive. To discard an unsaved draft, submit `{ title, content, revision, save: false, discard: true }`.
 
@@ -188,16 +192,15 @@ replay, including when an existing citation becomes stale or its excerpt is reda
 answers omit the field and retain message-level citations.
 
 Every claim must cite note or web evidence returned by a tool for this attempt and quote its
-returned text exactly. The server derives source identities from the tool results. A malformed
-result, unknown source or fabricated excerpt becomes an `incomplete` answer with reason
-`failed`. Semantic support is assessed separately by the standalone answer-support evaluation.
-Runtime validation checks the citation mapping, source access and provenance.
-`no-support` means the attempt found
-no supporting retrieved evidence; it carries no citations. It is not proof that no note covers the
-question: note search returns a bounded candidate set and some notes may not be indexed yet. If a
-note source is deleted before publication, generated text is suppressed. History keeps an empty
-`incomplete` answer with reason `failed`. A source edited meanwhile keeps its old-revision citation,
-marked `stale`.
+returned text exactly. The server derives source identities from the tool results. Malformed
+results remain `incomplete` with reason `failed`. For an unknown source, a fabricated excerpt
+or a cited answer that loses source access before publication, Atlas discards the generated
+reply and stores a fixed `no-support` message without citations. Loss of access still pauses
+the queue. A source edited meanwhile keeps its old-revision citation, marked `stale`.
+
+`no-support` means the attempt lacked verifiable evidence. Search returns a bounded candidate
+set and some notes may not be indexed yet. Runtime validation checks citation mapping, source
+access and provenance. The standalone answer-support evaluation assesses semantic support.
 
 Stop cancels the running answer as `incomplete` with reason `cancelled`, ends its runtime
 session and pauses the queue. Queued inputs stay until resume. Retry starts a new attempt
@@ -265,6 +268,12 @@ All Organize and draft routes use the same authentication and cookie-origin chec
 | `POST /api/note-drafts/:id/save`, `{ title, content }` plus `If-Match` | `201` separate permanent note and ETag |
 
 Start returns `412` when the source changed since the supplied ETag and `409` while an unresolved draft or run blocks a new one. An owner can have at most three active runs. A start above that limit returns `429 RATE_LIMITED` with no `Retry-After` header. A run stays active while it is running, while its result waits for handoff and while cleanup is pending.
+
+For a standalone request, Atlas checks for missing input before allocating a model session.
+An explicit empty request returns `clarification`. A title or body alone opens an editable draft. Saving a draft with either field
+blank returns `400 VALIDATION_ERROR` and leaves the temporary draft available for editing.
+If checking the run times out, the status endpoint returns `504`. Retry the same GET with
+the original run ID to avoid submitting a second request.
 
 The browser hands off a completed result before editing it. Handoff records the temporary copy and cleanup intent in one transaction; cleanup failure cannot erase the copy and maintenance retries retirement. A source can have only one unresolved draft. Another Organize returns `409` until Save or Discard resolves it. A changed source is flagged stale; source deletion after handoff does not prevent saving the draft separately.
 

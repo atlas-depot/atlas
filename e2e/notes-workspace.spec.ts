@@ -148,6 +148,7 @@ test("empty and failed loading states have usable recovery", async ({ page }) =>
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
   await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("My first note");
+  await page.getByRole("textbox", { name: "Note content", exact: true }).fill("First draft");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
   await showNotesList(page);
@@ -179,6 +180,7 @@ test("a server-assigned note identity is used for subsequent updates, without du
   await expect(page.getByText("No notes yet. Create a new note to get started.")).toBeVisible();
   await page.getByRole("button", { name: "New note", exact: true }).click();
   await page.getByRole("textbox", { name: "Title", exact: true }).fill("New server note");
+  await page.getByRole("textbox", { name: "Note content", exact: true }).fill("First draft");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
   await page
@@ -265,7 +267,7 @@ test("notes workspace fits desktop and mobile and supports keyboard editing", as
   await page.screenshot({ path: testInfo.outputPath("mobile-long-content.png"), fullPage: true });
 });
 
-test("an untouched new note can be left without a warning or explicitly saved empty", async ({
+test("an untouched new note can be left without a warning but cannot be saved empty", async ({
   page,
 }) => {
   await page.goto("/");
@@ -280,10 +282,12 @@ test("an untouched new note can be left without a warning or explicitly saved em
   );
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.getByRole("button", { name: "New note", exact: true }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("Saved for this preview session");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+s");
   await showNotesList(page);
-  await expect(page.getByRole("button", { name: "Untitled note", exact: true })).toBeVisible();
+  await expect(
+    notesList(page).getByRole("button", { name: "Untitled note", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("expired-session save preserves the current text and removes other cached notes", async ({

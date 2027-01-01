@@ -3,6 +3,7 @@ import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { noteCreationIssue } from "../../shared/notes";
 import type { ChatNoteDraft, ChatNoteDraftUpdate } from "../../shared/chat-drafts";
 import { NoteContentView } from "./NoteContentView";
 import { buildInternalNoteHref, formatNoteTimestamp } from "./note-metadata";
@@ -69,7 +70,7 @@ export function ChatNoteDraftCard({
         <>
           <strong>{draft.title || "Untitled note"}</strong>
           <span className="text-xs text-muted-foreground">
-            AI-generated draft
+            {generation ? "AI-generated draft" : "Note draft"}
             {source && (
               <>
                 {" "}
@@ -147,7 +148,7 @@ export function ChatNoteDraftCard({
             <Button
               type="button"
               size="sm"
-              disabled={locked}
+              disabled={locked || !!noteCreationIssue(draft)}
               onClick={() => void commit(draft, true)}
             >
               Save as new note

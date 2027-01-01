@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { noteInputSchema, requestInputSchema } from "./organize-input.ts";
 import { draftGenerationSchema, noteOriginSchema } from "./organize.ts";
-import { documentContentSchema, noteTextSchema } from "./document.ts";
+import { documentContentSchema, noteContentPlainText, noteTextSchema } from "./document.ts";
 
 export const noteIdSchema = z.uuid();
 /** Opts into standalone AI provenance on note responses. Older clients require a source UUID. */
@@ -15,6 +15,15 @@ export const noteContentSchema = z.strictObject({
   /** Legacy Markdown or a versioned block document, never rendered HTML. */
   content: documentContentSchema,
 });
+
+/** Incomplete input may be kept on the device, but cannot create a server note. */
+export function noteCreationIssue(input: UpdateNote): string | null {
+  const title = input.title.trim();
+  const content = noteContentPlainText(input.content).trim();
+  if (title && content) return null;
+  const missing = title ? "content" : content ? "a title" : "a title and content";
+  return `Add ${missing} before saving.`;
+}
 
 /** The owner-visible source captured when an organizer run started. */
 export const savedNoteOriginalSchema = noteContentSchema.extend({

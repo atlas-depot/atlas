@@ -1,3 +1,5 @@
+import { incompleteNoteRequest } from "../shared/incomplete-note.ts";
+import { noteClarification } from "../shared/chat-drafts.ts";
 import type { z } from "zod";
 import type {
   ConversationStreamEndReason,
@@ -5,6 +7,7 @@ import type {
 } from "../shared/conversations.ts";
 import {
   resolveAnswer,
+  unverifiedAnswer,
   type AnswerObservation,
   type AnswerRuntime,
   automaticRetryOperation,
@@ -83,31 +86,32 @@ function finalization(
     observation.researchUnavailable,
     { openNote: observation.openNote, focus },
   );
-  // An invented source or a malformed result is a failed attempt, never a published answer.
-  // The reason is a fixed code: it names the check that refused, never any of the reply.
-  if (!resolved.ok)
+  if (!resolved.ok) {
+    // Log only the check that refused, never any of the reply.
     console.error("Conversation answer rejected.", { turnId: turn.id, reason: resolved.reason });
-  return resolved.ok
-    ? {
-        ...resolved.answer,
-        ...(resolved.answer.status === "completed" && resolved.answer.noteDraft && applyRequest
-          ? { noteDraft: applyRequest(resolved.answer.noteDraft) }
-          : {}),
-        ...(resolved.answer.status === "completed" &&
-        resolved.answer.noteDraft &&
-        observation.generation
-          ? { generation: observation.generation }
-          : {}),
-        expectedVersion: turn.checkpointVersion,
-        provenanceComplete: true,
-        sourceDependencies: mergeDependencies(
-          turn.sourceDependencies,
-          observation.evidence.flatMap(({ source }) =>
-            source.kind === "web" ? [] : [{ noteId: source.noteId, version: source.version }],
-          ),
-        ),
-      }
-    : incomplete("failed", "");
+    return resolved.reason === "unknown_source" || resolved.reason === "excerpt_mismatch"
+      ? unverifiedAnswer(turn.checkpointVersion)
+      : incomplete("failed", "");
+  }
+  return {
+    ...resolved.answer,
+    ...(resolved.answer.status === "completed" && resolved.answer.noteDraft && applyRequest
+      ? { noteDraft: applyRequest(resolved.answer.noteDraft) }
+      : {}),
+    ...(resolved.answer.status === "completed" &&
+    resolved.answer.noteDraft &&
+    observation.generation
+      ? { generation: observation.generation }
+      : {}),
+    expectedVersion: turn.checkpointVersion,
+    provenanceComplete: true,
+    sourceDependencies: mergeDependencies(
+      turn.sourceDependencies,
+      observation.evidence.flatMap(({ source }) =>
+        source.kind === "web" ? [] : [{ noteId: source.noteId, version: source.version }],
+      ),
+    ),
+  };
 }
 
 /**
@@ -147,6 +151,33 @@ export function createConversationAnswers({
     const state = await turns.dispatchState(owner, conversationId);
     if (!state) return undefined;
     const { turn, inputs } = state;
+    // Explicit partial requests do not need model inference. Never infer missing
+    // fields from a note, a selected passage, history or a batched instruction.
+    const input = inputs[0];
+    const partial =
+      input &&
+      inputs.length === 1 &&
+      !input.steer &&
+      !input.selectionBlockIds?.length &&
+      !turn.allocationOperationId
+        ? incompleteNoteRequest(input.text)
+        : null;
+    if (partial) {
+      const { title, content } = partial;
+      await turns.finalize(owner, conversationId, turn.id, {
+        status: "completed",
+        expectedVersion: turn.checkpointVersion,
+        text: title
+          ? "Add the note content before saving."
+          : content
+            ? "Add a title before saving."
+            : noteClarification,
+        citations: [],
+        provenanceComplete: true,
+        ...(title || content ? { noteDraft: { title, markdown: content } } : {}),
+      });
+      return { clarified: true } as const;
+    }
     let context;
     try {
       context = await contexts.prepare(owner, conversationId, turn.id, runtimeUrl);
@@ -353,7 +384,7 @@ export function createConversationAnswers({
       if (next.status !== "busy" && next.status !== "started") return;
       const bound = await dispatch(owner, conversationId);
       if (!bound) return;
-      if ("summaryPublished" in bound) continue;
+      if ("summaryPublished" in bound || "clarified" in bound) continue;
       const { turn, focus, runtime, sessionId, deliveryId, steerDeliveryIds } = bound;
       const observation = await runtime.inspect(sessionId, { deliveryId, steerDeliveryIds });
       if (observation.status === "running") {
